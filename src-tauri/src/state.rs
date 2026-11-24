@@ -1,0 +1,15 @@
+//! Shared app state handed to commands via `tauri::State`.
+
+use std::sync::Arc;
+
+use crate::clearstreet::HttpClient;
+use crate::safety::dialog::ConfirmDialog;
+use crate::session::Session;
+
+pub struct AppState {
+    pub session: Arc<Session>,
+    pub api: Arc<HttpClient>,
+    pub dialog: Arc<dyn ConfirmDialog>,
+    /// True when the key lives in the Linux encrypted file (changes dialog wording).
+    pub uses_key_file: bool,
+}

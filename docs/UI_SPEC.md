@@ -180,7 +180,7 @@ string-based formatter, or ask before adding a library).
 
 Routes: `/portfolio` (default), `/orders`, `/markets`, `/instrument/:id`, `/watchlists`,
 `/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options/:underlyingId`, `/research/:id`,
-`/alerts`, `/settings`, `/connect`, `/unlock`.
+`/alerts`, `/settings`, `/connect`, `/connect/passphrase`, `/unlock`.
 
 ---
 
@@ -204,6 +204,13 @@ visible).
   not editable".
 - Errors: 401 → "That key was rejected. Check it hasn't expired or been revoked."
   Network → "Couldn't reach ClearStreet. Check your connection and try again."
+
+### 5.1b Choose a passphrase (Linux fallback only, after Connect)
+- Shown when `connect_account` returns `needs_passphrase`. Title "Protect your key".
+  Body: "No system keychain was found, so your key will be saved in an encrypted file.
+  Choose a passphrase; you'll enter it each time InvestPro starts."
+- Inputs "Passphrase" and "Confirm passphrase" (must match; at least 10 characters:
+  "Use at least 10 characters."). Button "Save key" → `set_key_file_passphrase`.
 
 ### 5.2 Unlock (`/unlock`, Linux fallback only)
 - Title "Unlock your key". Body: "No system keychain was found, so your key is in an

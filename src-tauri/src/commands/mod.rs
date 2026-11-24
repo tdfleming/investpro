@@ -2,3 +2,4 @@
 //! call a service function, map errors.
 
 pub mod app;
+pub mod session;

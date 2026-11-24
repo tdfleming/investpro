@@ -138,6 +138,7 @@ type SubmitResult = {
 type SessionState =
   | { state: 'no_key' }
   | { state: 'locked' }                      // Linux encrypted file awaiting passphrase
+  | { state: 'needs_passphrase' }            // Linux: valid key pasted; choose a passphrase to save it
   | { state: 'connected'; host: string; build: 'mock' | 'prod';
       accountIds: number[]; selectedAccountId: number; keyExpiresAt?: string }
   | { state: 'expired' };                    // got 401
@@ -153,10 +154,10 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_session_state` | — | `SessionState` | Called on app start. |
-| `connect_account` | `key: string` | `SessionState` | Validates with `GET /v1/accounts`; stores key in keychain (or encrypted file on Linux fallback, then asks for a new passphrase via `set_key_file_passphrase`). Never echoes the key. |
-| `set_key_file_passphrase` | `passphrase: string` | `void` | Linux fallback only; min 10 chars. |
+| `connect_account` | `key: string` | `SessionState` | Validates with `GET /v1/accounts` (401/403 → `validation` "That key was rejected…"). Keychain: saves and returns `connected`. Linux fallback: returns `needs_passphrase`; the key is held in memory until `set_key_file_passphrase`. Never echoes the key. |
+| `set_key_file_passphrase` | `passphrase: string` | `SessionState` | Linux fallback only; min 10 chars (`validation` with `details.passphrase`). Encrypts the pending key to the file and returns `connected`. |
 | `unlock_key_file` | `passphrase: string` | `SessionState` | Errors: `validation` "Wrong passphrase…" with `details.triesLeft`, `blocked` with `details.retryInSeconds`. |
-| `forget_key` | — | `SessionState` | Raises native confirm, deletes keychain entry / file, stops pollers. |
+| `forget_key` | — | `SessionState` | Raises native confirm ("Disconnect ClearStreet?" / Linux: "Delete the encrypted key file?"); safe button → `cancelled_by_user`. Deletes keychain entry / file, stops pollers. |
 | `select_account` | `accountId: number` | `SessionState` | Restarts account pollers. |
 
 ### `commands/accounts.rs`

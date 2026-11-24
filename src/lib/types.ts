@@ -56,3 +56,18 @@ export function toAppError(value: unknown): AppError {
   if (isAppError(value)) return value;
   return { kind: "internal", message: "Something went wrong. This is a bug; please report it." };
 }
+
+/** Payload of get_session_state and the session-changed event (docs/IPC.md). */
+export type SessionState =
+  | { state: "no_key" }
+  | { state: "locked" } // Linux encrypted key file awaiting passphrase
+  | { state: "needs_passphrase" } // Linux: valid key pasted, choose a passphrase to save it
+  | {
+      state: "connected";
+      host: string;
+      build: "mock" | "prod";
+      accountIds: number[];
+      selectedAccountId: number;
+      keyExpiresAt?: string;
+    }
+  | { state: "expired" }; // got 401

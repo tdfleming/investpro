@@ -18,3 +18,18 @@ describe("ipc", () => {
     expect(invoke).toHaveBeenCalledWith("get_build_info");
   });
 });
+
+describe("session wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("pass arguments in camelCase", async () => {
+    const { connectAccount, selectAccount, unlockKeyFile } = await import("./ipc");
+    invoke.mockResolvedValue({ state: "no_key" });
+    await connectAccount("k");
+    await selectAccount(22070);
+    await unlockKeyFile("pass phrase!");
+    expect(invoke).toHaveBeenNthCalledWith(1, "connect_account", { key: "k" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "select_account", { accountId: 22070 });
+    expect(invoke).toHaveBeenNthCalledWith(3, "unlock_key_file", { passphrase: "pass phrase!" });
+  });
+});
