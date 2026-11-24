@@ -1,0 +1,157 @@
+{
+  "PerOrderError": {
+    "data": [
+      {
+        "id": "preview-1",
+        "preview": {
+          "account_id": 19816,
+          "amount": {
+            "gross_amount": "10000.00",
+            "net_amount": "10000.00"
+          },
+          "buying_power": {
+            "after": "190000.00",
+            "before": "200000.00",
+            "change": "-10000.00"
+          },
+          "currency": "USD",
+          "equity": {
+            "after": "100000.00",
+            "before": "100000.00",
+            "change": "0.00"
+          },
+          "errors": [
+
+          ],
+          "margin_details": {
+            "initial_margin_excess": {
+              "after": "95000.00",
+              "before": "100000.00",
+              "change": "-5000.00"
+            },
+            "initial_margin_requirement": {
+              "after": "5000.00",
+              "before": "0.00",
+              "change": "5000.00"
+            },
+            "maintenance_margin_excess": {
+              "after": "97500.00",
+              "before": "100000.00",
+              "change": "-2500.00"
+            },
+            "maintenance_margin_requirement": {
+              "after": "2500.00",
+              "before": "0.00",
+              "change": "2500.00"
+            },
+            "overnight_margin_excess": {
+              "after": "95000.00",
+              "before": "100000.00",
+              "change": "-5000.00"
+            },
+            "overnight_margin_requirement": {
+              "after": "5000.00",
+              "before": "0.00",
+              "change": "5000.00"
+            }
+          },
+          "positions": [
+            {
+              "instrument_id": "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8",
+              "quantity": {
+                "after": "100",
+                "before": "0",
+                "change": "100"
+              },
+              "symbol": "AAPL"
+            }
+          ]
+        }
+      },
+      {
+        "error": {
+          "code": 400,
+          "message": "Security not found: BADSYM"
+        },
+        "id": "preview-2"
+      }
+    ],
+    "metadata": {
+      "request_id": "d3e5b1a2-8c4f-4b6e-9d2a-1f0c9b8a7654"
+    }
+  },
+  "Preview": {
+    "data": [
+      {
+        "id": "preview-1",
+        "preview": {
+          "account_id": 19816,
+          "amount": {
+            "gross_amount": "10000.00",
+            "net_amount": "10000.00"
+          },
+          "buying_power": {
+            "after": "190000.00",
+            "before": "200000.00",
+            "change": "-10000.00"
+          },
+          "currency": "USD",
+          "equity": {
+            "after": "100000.00",
+            "before": "100000.00",
+            "change": "0.00"
+          },
+          "errors": [
+
+          ],
+          "margin_details": {
+            "initial_margin_excess": {
+              "after": "95000.00",
+              "before": "100000.00",
+              "change": "-5000.00"
+            },
+            "initial_margin_requirement": {
+              "after": "5000.00",
+              "before": "0.00",
+              "change": "5000.00"
+            },
+            "maintenance_margin_excess": {
+              "after": "97500.00",
+              "before": "100000.00",
+              "change": "-2500.00"
+            },
+            "maintenance_margin_requirement": {
+              "after": "2500.00",
+              "before": "0.00",
+              "change": "2500.00"
+            },
+            "overnight_margin_excess": {
+              "after": "95000.00",
+              "before": "100000.00",
+              "change": "-5000.00"
+            },
+            "overnight_margin_requirement": {
+              "after": "5000.00",
+              "before": "0.00",
+              "change": "5000.00"
+            }
+          },
+          "positions": [
+            {
+              "instrument_id": "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8",
+              "quantity": {
+                "after": "100",
+                "before": "0",
+                "change": "100"
+              },
+              "symbol": "AAPL"
+            }
+          ]
+        }
+      }
+    ],
+    "metadata": {
+      "request_id": "d3e5b1a2-8c4f-4b6e-9d2a-1f0c9b8a7654"
+    }
+  }
+}

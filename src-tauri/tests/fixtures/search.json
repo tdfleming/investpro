@@ -1,0 +1,54 @@
+{
+  "CompanyNameMatch": {
+    "data": [
+      {
+        "country_of_issue": "US",
+        "currency": "USD",
+        "easy_to_borrow": true,
+        "id": "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
+        "instrument_type": "COMMON_STOCK",
+        "is_fractionable": false,
+        "is_liquidation_only": false,
+        "is_marginable": true,
+        "is_new_issue": false,
+        "is_ptp": false,
+        "is_short_prohibited": false,
+        "is_threshold_security": false,
+        "is_tradable": true,
+        "name": "Apple Inc.",
+        "symbol": "AAPL",
+        "venue": "XNMS"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "6c7d8e9f-0a1b-2c3d-4e5f-6a7b8c9d0e1f"
+    }
+  },
+  "ExactSymbolMatch": {
+    "data": [
+      {
+        "country_of_issue": "US",
+        "currency": "USD",
+        "easy_to_borrow": true,
+        "id": "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
+        "instrument_type": "COMMON_STOCK",
+        "is_fractionable": false,
+        "is_liquidation_only": false,
+        "is_marginable": true,
+        "is_new_issue": false,
+        "is_ptp": false,
+        "is_short_prohibited": false,
+        "is_threshold_security": false,
+        "is_tradable": true,
+        "name": "Apple Inc.",
+        "symbol": "AAPL",
+        "venue": "XNMS"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "5b6c7d8e-9f0a-1b2c-3d4e-5f6a7b8c9d0e"
+    }
+  }
+}

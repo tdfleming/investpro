@@ -76,6 +76,9 @@ type OrderDraft = {
   timeInForce: Tif;
   expiresAt?: string;       // ISO UTC, only for GOOD_TILL_DATE
   strategy: Strategy;
+  dmaDestination?: string;  // required when strategy is DMA (API: {type:"DMA", destination})
+  strategyStartAt?: string; // optional ISO UTC for VWAP/TWAP
+  strategyEndAt?: string;
   extendedHours: boolean;
   source: 'ticket' | 'omni';
 };

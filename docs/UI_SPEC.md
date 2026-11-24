@@ -251,9 +251,11 @@ Order ticket fields, in order:
    Trailing offset + type PRICE/BPS (trailing types), Limit offset (TRAILING_STOP_LIMIT).
 6. Time in force: Day (default), Good till cancel, Good till date (+ date/time picker →
    `expires_at` UTC), Immediate or cancel, Fill or kill, At open, At close.
-7. Strategy: SOR (smart routing) (default), VWAP, TWAP, DMA. Options that are invalid
+7. Strategy: SOR (smart routing) (default), VWAP, TWAP, DMA. DMA shows a required
+   "Destination" text field; VWAP/TWAP show optional start/end times. (The API takes the
+   strategy as an object, e.g. `{"type":"DMA","destination":"XNAS"}`, not a string.) Options that are invalid
    for the chosen type/TIF are **disabled with a tooltip**, not hidden (rules in
-   `SAFETY.md` §3).
+   `SAFETY.md` §2).
 8. Checkbox "Extended hours" (disabled for VWAP/TWAP/DMA).
 9. Short callout (amber, only when the order opens a short), exact text:
    "**This opens a short of {N} shares.**" + when split: "You hold {H}, so this is split

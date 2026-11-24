@@ -1,0 +1,24 @@
+{
+  "PortfolioHistoryWithItems": {
+    "data": {
+      "segments": [
+        {
+          "bought_notional": "39800.00",
+          "date": "2026-04-15",
+          "day_pnl": "850.25",
+          "eod_equity": "100850.25",
+          "net_pnl": "850.25",
+          "position_pnl": "-350.25",
+          "realized_pnl": "1200.50",
+          "sod_equity": "100000.00",
+          "sold_notional": "42500.00",
+          "unrealized_pnl": "-350.25"
+        }
+      ]
+    },
+    "error": null,
+    "metadata": {
+      "request_id": "f076d6f6-10c9-42a0-98c5-18cebc427e80"
+    }
+  }
+}

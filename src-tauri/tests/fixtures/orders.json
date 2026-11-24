@@ -1,0 +1,56 @@
+{
+  "ListOfOrders": {
+    "data": [
+      {
+        "account_id": 19816,
+        "average_fill_price": "47.95",
+        "client_order_id": "my-ref-id-20251001-001",
+        "created_at": "2025-10-31 13:30:00 UTC",
+        "filled_quantity": "5",
+        "id": "0195f6c7-4f64-7e3c-8b0a-1d8e4f5e6a7b",
+        "instrument_id": "d4d5d6d7-e4e5-f4f5-a4a5-a6a7a8a9aaab",
+        "instrument_type": "COMMON_STOCK",
+        "leaves_quantity": "5",
+        "limit_price": "48.00",
+        "order_type": "LIMIT",
+        "quantity": "10",
+        "side": "BUY",
+        "status": "PARTIALLY_FILLED",
+        "stop_price": null,
+        "symbol": "TSLA",
+        "time_in_force": "DAY",
+        "updated_at": "2025-10-31 13:35:10 UTC",
+        "venue": "XNAS"
+      },
+      {
+        "account_id": 19816,
+        "average_fill_price": "50.03",
+        "client_order_id": "my-ref-id-20251001-002",
+        "created_at": "2025-10-31 14:00:00 UTC",
+        "filled_quantity": "10",
+        "id": "0195f6c8-1a2b-7c3d-8e4f-5a6b7c8d9e0f",
+        "instrument_id": "d4d5d6d7-e4e5-f4f5-a4a5-a6a7a8a9aaab",
+        "instrument_type": "COMMON_STOCK",
+        "leaves_quantity": "0",
+        "limit_price": null,
+        "order_type": "MARKET",
+        "quantity": "10",
+        "side": "SELL",
+        "status": "FILLED",
+        "stop_price": null,
+        "symbol": "TSLA",
+        "time_in_force": "DAY",
+        "updated_at": "2025-10-31 14:00:05 UTC",
+        "venue": "XNAS"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "next_page_token": "cGFnZT0yJmxhc3RfaWQ9b3JkXzRjRDVlNkY3ZzhIOWkwSjE=",
+      "page_number": 1,
+      "request_id": "d9a4f5b6-c3d4-6e5f-0a1b-7c8d9e0f1a2b",
+      "total_items": 25,
+      "total_pages": 3
+    }
+  }
+}

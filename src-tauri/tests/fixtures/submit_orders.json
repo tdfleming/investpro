@@ -1,0 +1,57 @@
+{
+  "FullSuccess": {
+    "data": [
+      {
+        "account_id": 19816,
+        "client_order_id": "my-ref-id-20251003-001",
+        "created_at": "2025-10-03 14:01:15 UTC",
+        "filled_quantity": "0",
+        "id": "0195f6d0-a1b2-7c3d-8e4f-5a6b7c8d9e01",
+        "instrument_id": "d4d5d6d7-e4e5-f4f5-a4a5-a6a7a8a9aaab",
+        "instrument_type": "COMMON_STOCK",
+        "leaves_quantity": "1",
+        "order_type": "MARKET",
+        "quantity": "1",
+        "side": "BUY",
+        "status": "PENDING_NEW",
+        "symbol": "TSLA",
+        "time_in_force": "DAY",
+        "updated_at": "2025-10-03 14:01:15 UTC",
+        "venue": "XNAS"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "ea0b1c2d-3e4f-5a6b-7c8d-9e0f1a2b3c4d"
+    }
+  },
+  "TrailingStopLimitAccepted": {
+    "data": [
+      {
+        "account_id": 19816,
+        "client_order_id": "my-ref-id-20251003-002",
+        "created_at": "2025-10-03 14:01:15 UTC",
+        "filled_quantity": "0",
+        "id": "0195f6d0-a1b2-7c3d-8e4f-5a6b7c8d9e01",
+        "instrument_id": "d4d5d6d7-e4e5-f4f5-a4a5-a6a7a8a9aaab",
+        "instrument_type": "COMMON_STOCK",
+        "leaves_quantity": "1",
+        "limit_offset": "0.50",
+        "order_type": "TRAILING_STOP_LIMIT",
+        "quantity": "1",
+        "side": "BUY",
+        "status": "PENDING_NEW",
+        "symbol": "TSLA",
+        "time_in_force": "DAY",
+        "trailing_offset": "2.00",
+        "trailing_offset_type": "PRICE",
+        "updated_at": "2025-10-03 14:01:15 UTC",
+        "venue": "XNAS"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "ea0b1c2d-3e4f-5a6b-7c8d-9e0f1a2b3c4d"
+    }
+  }
+}

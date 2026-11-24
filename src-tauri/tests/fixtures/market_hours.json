@@ -1,0 +1,167 @@
+{
+  "EarlyClose": {
+    "data": [
+      {
+        "current_time": "2025-11-28 11:00:00 -0500",
+        "date": "2025-11-28",
+        "market": "us_equities",
+        "market_name": "US Equities",
+        "next_sessions": {
+          "after_hours": {
+            "close": "2025-12-01 20:00:00 -0500",
+            "open": "2025-12-01 16:00:00 -0500"
+          },
+          "pre_market": {
+            "close": "2025-12-01 09:30:00 -0500",
+            "open": "2025-12-01 04:00:00 -0500"
+          },
+          "regular": {
+            "close": "2025-12-01 16:00:00 -0500",
+            "open": "2025-12-01 09:30:00 -0500"
+          }
+        },
+        "status": {
+          "current_session": "regular",
+          "day_type": "EARLY_CLOSE",
+          "is_open": true
+        },
+        "timezone": "America/New_York",
+        "today_sessions": {
+          "pre_market": {
+            "close": "2025-11-28 09:30:00 -0500",
+            "open": "2025-11-28 04:00:00 -0500"
+          },
+          "regular": {
+            "close": "2025-11-28 13:00:00 -0500",
+            "open": "2025-11-28 09:30:00 -0500",
+            "time_until_close": "PT2H"
+          }
+        }
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "3d4e5f6a-7b8c-9d0e-1f2a-3b4c5d6e7f8a"
+    }
+  },
+  "Holiday": {
+    "data": [
+      {
+        "current_time": "2025-12-25 10:00:00 -0500",
+        "date": "2025-12-25",
+        "market": "us_equities",
+        "market_name": "US Equities",
+        "next_sessions": {
+          "after_hours": {
+            "close": "2025-12-26 20:00:00 -0500",
+            "open": "2025-12-26 16:00:00 -0500"
+          },
+          "pre_market": {
+            "close": "2025-12-26 09:30:00 -0500",
+            "open": "2025-12-26 04:00:00 -0500"
+          },
+          "regular": {
+            "close": "2025-12-26 16:00:00 -0500",
+            "open": "2025-12-26 09:30:00 -0500"
+          }
+        },
+        "status": {
+          "day_type": "HOLIDAY",
+          "is_open": false
+        },
+        "timezone": "America/New_York",
+        "today_sessions": {
+        }
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "2c3d4e5f-6a7b-8c9d-0e1f-2a3b4c5d6e7f"
+    }
+  },
+  "RegularTradingDay": {
+    "data": [
+      {
+        "current_time": "2025-10-15 14:30:45 -0400",
+        "date": "2025-10-15",
+        "market": "us_equities",
+        "market_name": "US Equities",
+        "next_sessions": {
+          "after_hours": {
+            "close": "2025-10-16 20:00:00 -0400",
+            "open": "2025-10-16 16:00:00 -0400"
+          },
+          "pre_market": {
+            "close": "2025-10-16 09:30:00 -0400",
+            "open": "2025-10-16 04:00:00 -0400"
+          },
+          "regular": {
+            "close": "2025-10-16 16:00:00 -0400",
+            "open": "2025-10-16 09:30:00 -0400"
+          }
+        },
+        "status": {
+          "current_session": "regular",
+          "day_type": "TRADING_DAY",
+          "is_open": true
+        },
+        "timezone": "America/New_York",
+        "today_sessions": {
+          "after_hours": {
+            "close": "2025-10-15 20:00:00 -0400",
+            "open": "2025-10-15 16:00:00 -0400",
+            "time_until_open": "PT1H29M15S"
+          },
+          "pre_market": {
+            "close": "2025-10-15 09:30:00 -0400",
+            "open": "2025-10-15 04:00:00 -0400"
+          },
+          "regular": {
+            "close": "2025-10-15 16:00:00 -0400",
+            "open": "2025-10-15 09:30:00 -0400",
+            "time_until_close": "PT1H29M15S"
+          }
+        }
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "1b2c3d4e-5f6a-7b8c-9d0e-1f2a3b4c5d6e"
+    }
+  },
+  "Weekend": {
+    "data": [
+      {
+        "current_time": "2025-10-18 12:00:00 -0400",
+        "date": "2025-10-18",
+        "market": "us_equities",
+        "market_name": "US Equities",
+        "next_sessions": {
+          "after_hours": {
+            "close": "2025-10-20 20:00:00 -0400",
+            "open": "2025-10-20 16:00:00 -0400"
+          },
+          "pre_market": {
+            "close": "2025-10-20 09:30:00 -0400",
+            "open": "2025-10-20 04:00:00 -0400"
+          },
+          "regular": {
+            "close": "2025-10-20 16:00:00 -0400",
+            "open": "2025-10-20 09:30:00 -0400"
+          }
+        },
+        "status": {
+          "day_type": "WEEKEND",
+          "is_open": false
+        },
+        "timezone": "America/New_York",
+        "today_sessions": {
+        }
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "4e5f6a7b-8c9d-0e1f-2a3b-4c5d6e7f8a9b"
+    }
+  }
+}

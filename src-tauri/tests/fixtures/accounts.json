@@ -1,0 +1,39 @@
+{
+  "ActiveAndInactiveAccounts": {
+    "data": [
+      {
+        "account_holder_entity_id": 987654321,
+        "account_holder_entity_kind": "NATURAL_PERSON",
+        "full_name": "Test Trading Account",
+        "id": 19816,
+        "open_date": "2023-01-15",
+        "options_level": 1,
+        "short_name": "TST-ACCOUNT-01",
+        "status": "ACTIVE",
+        "subtype": "MARGIN",
+        "type": "CUSTOMER"
+      },
+      {
+        "account_holder_entity_id": 987654322,
+        "account_holder_entity_kind": "LEGAL_ENTITY",
+        "close_date": "2024-08-01",
+        "full_name": "Old Test Account",
+        "id": 19817,
+        "open_date": "2021-05-20",
+        "options_level": 0,
+        "short_name": "TST-ACCOUNT-02-CLOSED",
+        "status": "CLOSED",
+        "subtype": "CASH",
+        "type": "CUSTOMER"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "next_page_token": "cGFnZT0yJmxhc3RfaWQ9MTk4MTc=",
+      "page_number": 1,
+      "request_id": "a1b2c3d4-e5f6-7890-1234-567890abcdef",
+      "total_items": 25,
+      "total_pages": 3
+    }
+  }
+}

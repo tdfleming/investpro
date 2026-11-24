@@ -1,0 +1,19 @@
+{
+  "AllAccepted": {
+    "data": [
+      {
+        "account_id": 122503,
+        "client_instruction_id": "ui-20260424-001",
+        "id": "0195f6d0-a1b2-7c3d-8e4f-5a6b7c8d9e02",
+        "instruction_type": "EXERCISE",
+        "instrument_id": "0195f6d0-a1b2-7c3d-8e4f-5a6b7c8d9e01",
+        "quantity": "1",
+        "status": "SENT",
+        "symbol": "AAPL  280121C00195000"
+      }
+    ],
+    "metadata": {
+      "request_id": "0a5c9ebf-a9a7-4f2d-9c7e-f2b5f0b1bd01"
+    }
+  }
+}

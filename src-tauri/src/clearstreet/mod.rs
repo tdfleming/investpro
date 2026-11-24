@@ -3,6 +3,7 @@
 pub mod api;
 pub mod client;
 pub mod envelope;
+pub mod models;
 pub mod pagination;
 pub mod rate_limit;
 

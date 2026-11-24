@@ -1,0 +1,53 @@
+{
+  "ResponseSnapshot": {
+    "data": {
+      "content": {
+        "parts": [
+          {
+            "text": "[AAPL](ticker:AAPL) is currently trading at $192.35, up 1.2% on the day.",
+            "type": "text"
+          },
+          {
+            "thoughts": [
+              "Fetching current market data for AAPL..."
+            ],
+            "type": "thinking"
+          }
+        ]
+      },
+      "id": "019dbafd-db54-7523-a412-ec9195cc5d99",
+      "output_message_id": "019dbafd-db61-73a0-8bd9-d4034d132f81",
+      "output_message_seq": 2,
+      "status": "succeeded",
+      "thread_id": "019dbafd-db54-7523-a412-ec8a292246ad",
+      "user_message_id": "019dbafd-db56-78a2-8a91-d54a39f44174",
+      "user_message_seq": 1
+    },
+    "metadata": {
+      "request_id": "abc16101-2cbc-475a-84ef-98c8c588dcbb"
+    }
+  },
+  "SteeredResponse": {
+    "data": {
+      "content": {
+        "parts": [
+          {
+            "text": "[AAPL](ticker:AAPL) is currently trading at $192.35. Checking the latest earnings next.",
+            "type": "text"
+          }
+        ]
+      },
+      "continued_in_response_id": "019dbafe-2c41-7b8e-9d3a-61f0c2a4b7e5",
+      "id": "019dbafd-db54-7523-a412-ec9195cc5d99",
+      "output_message_id": "019dbafd-db61-73a0-8bd9-d4034d132f81",
+      "output_message_seq": 2,
+      "status": "steered",
+      "thread_id": "019dbafd-db54-7523-a412-ec8a292246ad",
+      "user_message_id": "019dbafd-db56-78a2-8a91-d54a39f44174",
+      "user_message_seq": 1
+    },
+    "metadata": {
+      "request_id": "5f2b8c1e-7d3a-4e9b-a6c4-0b1d2e3f4a5b"
+    }
+  }
+}

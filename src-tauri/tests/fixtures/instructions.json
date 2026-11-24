@@ -1,0 +1,24 @@
+{
+  "PositionInstructions": {
+    "data": [
+      {
+        "accepted_quantity": null,
+        "account_id": 122503,
+        "client_instruction_id": "ui-20260424-001",
+        "created_at": "2026-04-24 14:30:00 UTC",
+        "id": "0195f6d0-a1b2-7c3d-8e4f-5a6b7c8d9e08",
+        "instruction_type": "EXERCISE",
+        "instrument_id": "0195f6d0-a1b2-7c3d-8e4f-5a6b7c8d9e01",
+        "quantity": "1",
+        "rejection_reason": null,
+        "status": "SENT",
+        "symbol": "AAPL  280121C00195000",
+        "updated_at": "2026-04-24 14:30:00 UTC"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "request_id": "0a5c9ebf-a9a7-4f2d-9c7e-f2b5f0b1bd07"
+    }
+  }
+}

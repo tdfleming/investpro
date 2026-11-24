@@ -54,6 +54,7 @@ exact (it is shown under the field).
 | V-15 | OTC common stock: strategy must be `SOR` | strategy | "OTC stocks only support smart routing (SOR)." (OTC = instrument `venue` is an OTC venue; if unsure, let the broker reject it and show its error) |
 | V-16 | Prices have at most 4 decimals (or the instrument's tick rules if present) | limitPrice/stopPrice | "Too many decimal places." |
 | V-17 | Short checks (S-7) | — | blocked callout (UI_SPEC §5.4) |
+| V-18 | `DMA` needs a non-empty `dmaDestination` | dmaDestination | "DMA needs a destination." |
 
 Rust validation returns `ValidationResult` (see `IPC.md`) and never panics on bad input.
 
