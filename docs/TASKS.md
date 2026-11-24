@@ -61,16 +61,16 @@ results, anything you couldn't verify, and any doc you think is wrong.
 - **Read**: CLAUDE.md (commands), UI_SPEC.md §1–§3
 - **Files**: `package.json` scripts, `.eslintrc.cjs` (or flat config), `.prettierrc`,
   `vitest.config.ts`, `src/test/setup.ts`, `vite.config.ts` (add the `@tailwindcss/vite` plugin; Tailwind 4 needs no `tailwind.config.ts` or PostCSS config),
-  `src/styles/tokens.css`, `src/styles/global.css`, `src/assets/fonts/*.woff2`,
+  `src/styles/tokens.css`, `src/styles/global.css`, `src/main.tsx` (font imports),
   `src-tauri/rustfmt.toml`, `src-tauri/clippy.toml` (optional)
 - **Steps**:
   1. Scripts: `test` (vitest run), `lint` (eslint . --max-warnings 0), `typecheck`
      (tsc --noEmit), `format` (prettier --write .), `gen:api` (openapi-typescript
      docs/clearstreet-openapi.yaml -o src/api-types/clearstreet.ts), plus the `mock*`
      scripts from TESTING.md §3.
-  2. Write `tokens.css` exactly as UI_SPEC §1, including `@font-face` for bundled Inter
-     and JetBrains Mono (download the official woff2 files from the fonts' GitHub
-     releases; both are OFL licensed; add their licence files next to them).
+  2. Write `tokens.css` exactly as UI_SPEC §1. Fonts come from the Fontsource packages
+     `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` (OFL),
+     imported in `src/main.tsx` (decided by the user instead of hand-downloaded files).
   3. Tailwind 4 is configured in CSS: in `global.css`, `@import "tailwindcss";` then an `@theme` block mapping colours/fonts/radii to the token variables; reset the default palette with `--color-*: initial;`
   4. `global.css`: Tailwind layers, `body { background: var(--bg); color: var(--text);
      font-family: var(--font-ui); }`, focus-visible outline rule from UI_SPEC §3.

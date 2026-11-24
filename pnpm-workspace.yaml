@@ -1,4 +1,4 @@
 # Build scripts of dependencies are blocked unless listed here.
 allowBuilds:
   # Telemetry ping pulled in by @stoplight/prism-cli; never allowed to run.
-  '@scarf/scarf': false
+  "@scarf/scarf": false

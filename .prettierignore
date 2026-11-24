@@ -1,0 +1,7 @@
+dist
+node_modules
+src-tauri
+src/api-types
+docs
+pnpm-lock.yaml
+CLAUDE.md

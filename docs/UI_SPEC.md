@@ -54,8 +54,8 @@ Create `src/styles/tokens.css` with exactly these variables, and import it once 
   --focus: var(--accent-text);
 
   /* type */
-  --font-ui:   "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-num:  "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-ui:   "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-num:  "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   /* radius */
   --r-sm: 6px;   /* inputs, buttons */
@@ -65,9 +65,10 @@ Create `src/styles/tokens.css` with exactly these variables, and import it once 
 }
 ```
 
-Fonts: bundle Inter (400, 500, 600, 700, 800) and JetBrains Mono (400, 500, 600) as local
-`woff2` files under `src/assets/fonts/` with `@font-face` in `tokens.css`. **Do not load
-Google Fonts at runtime**: the main window's CSP blocks remote resources.
+Fonts: bundled from the `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
+packages (variable fonts, all weights), imported once in `src/main.tsx`. Vite copies the woff2
+files into the app. Their family names are `"Inter Variable"` and `"JetBrains Mono Variable"`.
+**Do not load Google Fonts at runtime**: the main window's CSP blocks remote resources.
 
 Tailwind (v4, configured in CSS): in `src/styles/global.css` use an `@theme` block to map colours to the variables
 (`--color-bg: var(--bg); --color-s1: var(--s1); … --color-gain: var(--gain);`), map

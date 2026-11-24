@@ -1,0 +1,72 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+/* Tailwind 4 theme: utilities map to the tokens. The default palette, fonts and radii are
+   cleared so only token-based classes exist (bg-s1, text-muted, rounded-md, font-num…). */
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--bg);
+  --color-bg-side: var(--bg-side);
+  --color-s1: var(--s1);
+  --color-s2: var(--s2);
+  --color-s3: var(--s3);
+  --color-row-alt: var(--row-alt);
+  --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-accent-soft: var(--accent-soft);
+  --color-chart-line: var(--chart-line);
+  --color-gain: var(--gain);
+  --color-gain-soft: var(--gain-soft);
+  --color-loss: var(--loss);
+  --color-loss-text: var(--loss-text);
+  --color-loss-soft: var(--loss-soft);
+  --color-loss-line: var(--loss-line);
+  --color-live: var(--live);
+  --color-live-text: var(--live-text);
+  --color-live-soft: var(--live-soft);
+  --color-live-line: var(--live-line);
+  --color-danger: var(--danger);
+  --color-white: #ffffff;
+  --color-transparent: transparent;
+
+  /* Same names as the tokens, so the values are repeated literally here (a
+     `var(--font-ui)` would point the variable at itself). Keep in sync with tokens.css. */
+  --font-*: initial;
+  --font-ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-num:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --radius-*: initial;
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-pill: var(--r-pill);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* UI_SPEC §3: visible focus ring on every focusable element */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+}

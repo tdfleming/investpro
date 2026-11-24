@@ -88,7 +88,7 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 **Frontend**
 - React 19 + TypeScript, Vite; `@tauri-apps/api`
 - `zustand`, `@tanstack/react-query`, `react-router-dom`
-- `tailwindcss`; `react-hook-form` + `zod`
+- `tailwindcss` (v4); `react-hook-form` + `zod`; fonts via `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
 - Charts: free **TradingView Advanced Chart widget**, loaded in the isolated chart window (§4.5)
 - Money values stay **strings** in TypeScript (never `number`); format for display only
 - `vitest` + Testing Library

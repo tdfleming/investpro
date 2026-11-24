@@ -1,0 +1,51 @@
+/* InvestPro design tokens. Source of truth: docs/UI_SPEC.md §1. Dark only in v1.
+   Fonts are bundled from @fontsource-variable packages (imported in src/main.tsx);
+   nothing is loaded from the network at runtime. */
+:root {
+  /* surfaces */
+  --bg: #0b0e13; /* window background */
+  --bg-side: #0e1218; /* side nav, right rail, Omni panel */
+  --s1: #12161d; /* panels, cards, top bar, status bar */
+  --s2: #181d26; /* secondary buttons, hover */
+  --s3: #202733; /* selected row, active nav item, active segment */
+  --row-alt: #141921; /* zebra rows */
+  --line: #2a3240; /* borders */
+  --line-soft: #1e2430; /* row dividers */
+
+  /* text */
+  --text: #e7ebf1;
+  --text-2: #c3cad5; /* secondary values */
+  --muted: #95a0b0; /* labels, meta, column headers */
+
+  /* accent */
+  --accent: #2f6bea; /* primary button bg, logo tile */
+  --accent-text: #7fb0ff; /* links, focus ring, accent text */
+  --accent-soft: #14223a; /* NEW / info badge bg */
+  --chart-line: #5b9bff;
+
+  /* signals */
+  --gain: #3dd68c;
+  --gain-soft: #10261c;
+  --loss: #ff7b5c;
+  --loss-text: #ff9b82; /* loss text on dark tinted bg */
+  --loss-soft: #2e1712;
+  --loss-line: #6b2c20;
+  --live: #f2b544; /* live trading, shorts, unknown-outcome, stale */
+  --live-text: #f5d9a0; /* body text inside live callouts */
+  --live-soft: #2e2410;
+  --live-line: #5a4618;
+  --danger: #c93035; /* Cancel all button ONLY */
+
+  --focus: var(--accent-text);
+
+  /* type */
+  --font-ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-num:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* radius */
+  --r-sm: 6px; /* inputs, buttons */
+  --r-md: 10px; /* cards, callouts */
+  --r-lg: 14px; /* dialogs, large cards */
+  --r-pill: 999px;
+}
