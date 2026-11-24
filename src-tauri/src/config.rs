@@ -1,0 +1,59 @@
+//! Build-profile configuration (PLAN.md §4.7).
+//!
+//! The ClearStreet base URL is fixed at compile time by the `prod` cargo feature. There is
+//! deliberately no environment variable, setting or command that can change it, and the
+//! development API host is never used.
+
+/// Base URL for every ClearStreet request.
+#[cfg(feature = "prod")]
+pub const BASE_URL: &str = "https://api.clearstreet.com";
+/// Base URL for every ClearStreet request: the local stateful mock (docs/TESTING.md §4).
+#[cfg(not(feature = "prod"))]
+pub const BASE_URL: &str = "http://localhost:4011";
+
+/// Build profile name shown in the UI and logs.
+#[cfg(feature = "prod")]
+pub const BUILD: &str = "prod";
+/// Build profile name shown in the UI and logs.
+#[cfg(not(feature = "prod"))]
+pub const BUILD: &str = "mock";
+
+/// App version from Cargo.toml.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Host (and port, if any) of [`BASE_URL`], for display, e.g. `localhost:4011`.
+pub fn host() -> String {
+    let url = url::Url::parse(BASE_URL).expect("BASE_URL is a valid URL constant");
+    match (url.host_str(), url.port()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        (Some(h), None) => h.to_string(),
+        // Unreachable for the constants above; keep a readable fallback.
+        (None, _) => BASE_URL.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(feature = "prod"))]
+    #[test]
+    fn mock_build_points_at_localhost() {
+        assert_eq!(BASE_URL, "http://localhost:4011");
+        assert_eq!(BUILD, "mock");
+        assert_eq!(host(), "localhost:4011");
+    }
+
+    #[cfg(feature = "prod")]
+    #[test]
+    fn prod_build_points_at_production_over_https() {
+        assert_eq!(BASE_URL, "https://api.clearstreet.com");
+        assert_eq!(BUILD, "prod");
+        assert_eq!(host(), "api.clearstreet.com");
+    }
+
+    #[test]
+    fn version_matches_cargo() {
+        assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+    }
+}
