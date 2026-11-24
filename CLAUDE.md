@@ -65,7 +65,7 @@ InvestPro/
 
 ## Tooling and commands
 
-Package manager: **pnpm**. Node 20 LTS. Rust stable (latest), edition 2021.
+Package manager: **pnpm** (v12). Node 22+ (developed on 26). Rust stable (latest), edition 2024. React 19, Vite 8, TypeScript 6, Tailwind CSS 4.
 
 | Purpose | Command |
 |---|---|

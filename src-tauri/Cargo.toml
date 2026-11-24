@@ -1,0 +1,55 @@
+[package]
+name = "investpro"
+version = "0.1.0"
+description = "Desktop trading client for the ClearStreet Trading API"
+authors = ["Tony Fleming"]
+edition = "2024"
+
+[lib]
+# The `_lib` suffix keeps the lib name distinct from the bin name (cargo#8519 on Windows).
+name = "investpro_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Production build profile: points the client at api.clearstreet.com (task P0-03).
+prod = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-store = "2"
+tauri-plugin-notification = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2", "charset"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rust_decimal = { version = "1", features = ["serde-with-str"] }
+rust_decimal_macros = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
+keyring = "4"  # default features: macOS Keychain, Windows Credential Manager, Linux Secret Service
+argon2 = "0.6"
+chacha20poly1305 = "0.11"
+secrecy = "0.10"
+zeroize = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+rand = "0.10"
+async-trait = "0.1"
+url = "2"
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

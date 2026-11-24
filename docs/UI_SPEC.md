@@ -69,9 +69,9 @@ Fonts: bundle Inter (400, 500, 600, 700, 800) and JetBrains Mono (400, 500, 600)
 `woff2` files under `src/assets/fonts/` with `@font-face` in `tokens.css`. **Do not load
 Google Fonts at runtime**: the main window's CSP blocks remote resources.
 
-Tailwind: in `tailwind.config.ts`, map colours to the variables
-(`colors: { bg: 'var(--bg)', s1: 'var(--s1)', …, gain: 'var(--gain)', … }`), map
-`fontFamily.ui`/`fontFamily.num`, `borderRadius.sm/md/lg/pill`. Don't use Tailwind's
+Tailwind (v4, configured in CSS): in `src/styles/global.css` use an `@theme` block to map colours to the variables
+(`--color-bg: var(--bg); --color-s1: var(--s1); … --color-gain: var(--gain);`), map
+`--font-ui`/`--font-num` and `--radius-sm/md/lg/pill`, and clear the defaults with `--color-*: initial;`. Don't use Tailwind's
 default palette anywhere (`bg-blue-500` etc. is a review failure).
 
 ### Colour rules

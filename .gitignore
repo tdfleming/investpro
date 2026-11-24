@@ -1,6 +1,27 @@
+# Proprietary API spec (never commit)
 clearstreet-openapi.yaml
+
+# Secrets
+.env
+.env.*
+
+# Dependencies and build output
 node_modules/
 dist/
+dist-ssr/
 src-tauri/target/
-.env
+*.local
+
+# Logs
+logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea
 .DS_Store
+*.suo
+*.sw?

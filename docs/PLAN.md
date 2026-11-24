@@ -86,7 +86,7 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 - `tauri-plugin-updater` (later)
 
 **Frontend**
-- React 18 + TypeScript, Vite; `@tauri-apps/api`
+- React 19 + TypeScript, Vite; `@tauri-apps/api`
 - `zustand`, `@tanstack/react-query`, `react-router-dom`
 - `tailwindcss`; `react-hook-form` + `zod`
 - Charts: free **TradingView Advanced Chart widget**, loaded in the isolated chart window (§4.5)
