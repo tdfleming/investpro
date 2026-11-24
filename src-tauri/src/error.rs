@@ -1,0 +1,229 @@
+//! The one error type every command returns (docs/IPC.md § Errors).
+//!
+//! Serialised to the UI as `{ kind, message, requestId?, details? }`. `message` is a
+//! user-facing sentence; technical detail goes to the logs, never into `message`.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+/// What went wrong, as the UI sees it. Serialised in `snake_case` to match IPC.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    /// 401: key expired or revoked.
+    Unauthorized,
+    /// 403: key not allowed to do this.
+    Forbidden,
+    /// Our own validation failed; `details` holds field errors.
+    Validation,
+    /// ClearStreet 4xx with an envelope error.
+    Api,
+    /// 429.
+    RateLimited,
+    /// Timeout, DNS, TLS or connection failure.
+    Network,
+    /// ClearStreet 5xx after retries (GET only).
+    Server,
+    /// A safety gate refused the action (live off, short not allowed, token expired…).
+    Blocked,
+    /// The user pressed the safe button in a native dialog.
+    CancelledByUser,
+    /// An order-changing request timed out; see SAFETY.md §5.
+    OutcomeUnknown,
+    /// No API key loaded.
+    NotConnected,
+    /// A bug or unexpected state on our side.
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
+#[serde(rename_all = "camelCase")]
+#[error("{message}")]
+pub struct AppError {
+    pub kind: ErrorKind,
+    pub message: String,
+    /// ClearStreet `metadata.request_id`, when there was a response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Extra structured detail, e.g. `{ "limitPrice": "Required for limit orders." }`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<BTreeMap<String, String>>,
+}
+
+impl AppError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            request_id: None,
+            details: None,
+        }
+    }
+
+    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = Some(request_id.into());
+        self
+    }
+
+    pub fn with_details(mut self, details: BTreeMap<String, String>) -> Self {
+        self.details = Some(details);
+        self
+    }
+
+    pub fn unauthorized() -> Self {
+        Self::new(
+            ErrorKind::Unauthorized,
+            "Key expired or revoked. Paste a new key to reconnect.",
+        )
+    }
+
+    pub fn forbidden(api_message: &str) -> Self {
+        Self::new(
+            ErrorKind::Forbidden,
+            format!("ClearStreet says this key isn't allowed to do that. ({api_message})"),
+        )
+    }
+
+    pub fn validation(details: BTreeMap<String, String>) -> Self {
+        Self::new(ErrorKind::Validation, "Some fields need attention.").with_details(details)
+    }
+
+    pub fn api(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Api, message)
+    }
+
+    pub fn rate_limited() -> Self {
+        Self::new(
+            ErrorKind::RateLimited,
+            "ClearStreet is rate limiting requests. Updates are slowed down.",
+        )
+    }
+
+    pub fn network(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Network, message)
+    }
+
+    pub fn server() -> Self {
+        Self::new(
+            ErrorKind::Server,
+            "ClearStreet had a problem. Try again in a moment.",
+        )
+    }
+
+    pub fn blocked(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Blocked, message)
+    }
+
+    pub fn cancelled_by_user() -> Self {
+        Self::new(ErrorKind::CancelledByUser, "Cancelled. Nothing was sent.")
+    }
+
+    pub fn outcome_unknown() -> Self {
+        Self::new(
+            ErrorKind::OutcomeUnknown,
+            "ClearStreet didn't confirm in time. Checking whether it went through.",
+        )
+    }
+
+    pub fn not_connected() -> Self {
+        Self::new(
+            ErrorKind::NotConnected,
+            "Connect your ClearStreet account first.",
+        )
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Internal, message)
+    }
+}
+
+impl From<reqwest::Error> for AppError {
+    fn from(err: reqwest::Error) -> Self {
+        // Technical detail goes to the log only; the UI gets a plain sentence.
+        tracing::warn!(error = %err, "http request failed");
+        if err.is_timeout() {
+            AppError::network(
+                "ClearStreet didn't respond in time. Check your connection and try again.",
+            )
+        } else {
+            AppError::network("Couldn't reach ClearStreet. Check your connection and try again.")
+        }
+    }
+}
+
+impl From<serde_json::Error> for AppError {
+    fn from(err: serde_json::Error) -> Self {
+        tracing::error!(error = %err, "unexpected JSON shape");
+        AppError::internal("Got an unexpected response. This is a bug; please report it.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn kind_of(err: AppError) -> serde_json::Value {
+        serde_json::to_value(err).expect("serialisable")["kind"].clone()
+    }
+
+    #[test]
+    fn every_constructor_serialises_the_right_kind() {
+        let cases = [
+            (AppError::unauthorized(), "unauthorized"),
+            (AppError::forbidden("nope"), "forbidden"),
+            (AppError::validation(BTreeMap::new()), "validation"),
+            (AppError::api("bad"), "api"),
+            (AppError::rate_limited(), "rate_limited"),
+            (AppError::network("down"), "network"),
+            (AppError::server(), "server"),
+            (AppError::blocked("no"), "blocked"),
+            (AppError::cancelled_by_user(), "cancelled_by_user"),
+            (AppError::outcome_unknown(), "outcome_unknown"),
+            (AppError::not_connected(), "not_connected"),
+            (AppError::internal("bug"), "internal"),
+        ];
+        for (err, kind) in cases {
+            assert_eq!(kind_of(err), json!(kind));
+        }
+    }
+
+    #[test]
+    fn optional_fields_are_omitted_when_absent() {
+        let v = serde_json::to_value(AppError::api("Bad request")).expect("serialisable");
+        assert_eq!(v, json!({ "kind": "api", "message": "Bad request" }));
+    }
+
+    #[test]
+    fn request_id_and_details_use_camel_case() {
+        let mut details = BTreeMap::new();
+        details.insert(
+            "limitPrice".to_string(),
+            "Required for limit orders.".to_string(),
+        );
+        let v = serde_json::to_value(AppError::validation(details).with_request_id("ea0b1c2d"))
+            .expect("serialisable");
+        assert_eq!(v["requestId"], json!("ea0b1c2d"));
+        assert_eq!(
+            v["details"]["limitPrice"],
+            json!("Required for limit orders.")
+        );
+    }
+
+    #[test]
+    fn display_is_the_user_message() {
+        assert_eq!(AppError::api("Bad request").to_string(), "Bad request");
+    }
+
+    #[tokio::test]
+    async fn reqwest_errors_become_network() {
+        // Port 9 (discard) on localhost is closed on CI and dev machines alike.
+        let err = reqwest::Client::new()
+            .get("http://127.0.0.1:9/")
+            .send()
+            .await
+            .expect_err("connection should fail");
+        assert_eq!(AppError::from(err).kind, ErrorKind::Network);
+    }
+}

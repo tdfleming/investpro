@@ -1,0 +1,266 @@
+//! Logging setup (CLAUDE.md, DB_SCHEMA.md § Where other data lives).
+//!
+//! - stdout in debug builds, plus a daily-rotated file `investpro.<date>.log` in the app
+//!   log directory, keeping 7 files.
+//! - Every field whose name looks secret (`authorization`, `key`, `token`, `passphrase`,
+//!   `password`, `secret`) is written as `[redacted]`, and any `Bearer <value>` inside
+//!   other values is masked too. This is a safety net; code must still never log secrets.
+
+use std::fmt;
+use std::path::Path;
+
+use tracing::field::{Field, Visit};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::field::{MakeVisitor, VisitFmt, VisitOutput};
+use tracing_subscriber::fmt::format::{DefaultFields, Writer};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
+
+pub const REDACTED: &str = "[redacted]";
+
+const SENSITIVE_NAMES: [&str; 6] = [
+    "authorization",
+    "key",
+    "token",
+    "passphrase",
+    "password",
+    "secret",
+];
+
+fn is_sensitive(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SENSITIVE_NAMES.iter().any(|s| name.contains(s))
+}
+
+/// Replaces the value after every `Bearer ` (case-insensitive) with `[redacted]`.
+pub fn mask_bearer(input: &str) -> String {
+    const NEEDLE: &str = "bearer ";
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while let Some(pos) = lower[i..].find(NEEDLE) {
+        let start = i + pos + NEEDLE.len();
+        out.push_str(&input[i..start]);
+        out.push_str(REDACTED);
+        // Skip the token: everything up to the next whitespace or quote.
+        let rest = &input[start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',')
+            .unwrap_or(rest.len());
+        i = start + end;
+    }
+    out.push_str(&input[i..]);
+    out
+}
+
+/// Field formatter that wraps tracing-subscriber's default one and redacts secrets.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RedactingFields;
+
+impl<'a> MakeVisitor<Writer<'a>> for RedactingFields {
+    type Visitor = RedactingVisitor<<DefaultFields as MakeVisitor<Writer<'a>>>::Visitor>;
+
+    fn make_visitor(&self, target: Writer<'a>) -> Self::Visitor {
+        RedactingVisitor(DefaultFields::new().make_visitor(target))
+    }
+}
+
+pub struct RedactingVisitor<V>(V);
+
+impl<V: Visit> Visit for RedactingVisitor<V> {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if is_sensitive(field.name()) {
+            self.0.record_str(field, REDACTED);
+        } else {
+            let text = format!("{value:?}");
+            let masked = mask_bearer(&text);
+            if masked == text {
+                self.0.record_debug(field, value);
+            } else {
+                self.0.record_debug(field, &format_args!("{masked}"));
+            }
+        }
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if is_sensitive(field.name()) {
+            self.0.record_str(field, REDACTED);
+        } else {
+            self.0.record_str(field, &mask_bearer(value));
+        }
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        if is_sensitive(field.name()) {
+            self.0.record_str(field, REDACTED);
+        } else {
+            self.0.record_i64(field, value);
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if is_sensitive(field.name()) {
+            self.0.record_str(field, REDACTED);
+        } else {
+            self.0.record_u64(field, value);
+        }
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        if is_sensitive(field.name()) {
+            self.0.record_str(field, REDACTED);
+        } else {
+            self.0.record_bool(field, value);
+        }
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.record_debug(field, &format_args!("{value}"));
+    }
+}
+
+impl<V: VisitOutput<fmt::Result>> VisitOutput<fmt::Result> for RedactingVisitor<V> {
+    fn finish(self) -> fmt::Result {
+        self.0.finish()
+    }
+}
+
+impl<V: VisitFmt> VisitFmt for RedactingVisitor<V> {
+    fn writer(&mut self) -> &mut dyn fmt::Write {
+        self.0.writer()
+    }
+}
+
+fn env_filter() -> EnvFilter {
+    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,investpro_lib=debug"))
+}
+
+/// Installs the global subscriber. Keep the returned guard alive for the app's lifetime,
+/// or buffered file logs are lost on exit.
+pub fn init(log_dir: &Path) -> Result<WorkerGuard, crate::error::AppError> {
+    std::fs::create_dir_all(log_dir).map_err(|e| {
+        crate::error::AppError::internal(format!("Couldn't create the log folder: {e}"))
+    })?;
+
+    let appender = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("investpro")
+        .filename_suffix("log")
+        .max_log_files(7)
+        .build(log_dir)
+        .map_err(|e| {
+            crate::error::AppError::internal(format!("Couldn't open the log file: {e}"))
+        })?;
+    let (file_writer, guard) = tracing_appender::non_blocking(appender);
+
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_writer(file_writer)
+        .with_ansi(false)
+        .fmt_fields(RedactingFields)
+        .with_filter(env_filter());
+
+    let stdout_layer = cfg!(debug_assertions).then(|| {
+        tracing_subscriber::fmt::layer()
+            .fmt_fields(RedactingFields)
+            .with_filter(env_filter())
+    });
+
+    tracing_subscriber::registry()
+        .with(file_layer)
+        .with(stdout_layer)
+        .try_init()
+        .map_err(|e| {
+            crate::error::AppError::internal(format!("Logging was already set up: {e}"))
+        })?;
+
+    Ok(guard)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Buf {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn capture(f: impl FnOnce()) -> String {
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .fmt_fields(RedactingFields)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buf.0.lock().expect("lock").clone();
+        String::from_utf8(bytes).expect("utf8")
+    }
+
+    #[test]
+    fn s15_authorization_field_is_redacted() {
+        let out = capture(|| tracing::info!(authorization = "Bearer abc", "request sent"));
+        assert!(out.contains("authorization=\"[redacted]\""), "{out}");
+        assert!(!out.contains("abc"), "{out}");
+    }
+
+    #[test]
+    fn s15_other_sensitive_names_are_redacted() {
+        let out = capture(|| {
+            tracing::info!(
+                api_key = "k-123",
+                passphrase = "hunter2",
+                token = 42_u64,
+                "x"
+            );
+        });
+        assert!(
+            !out.contains("k-123") && !out.contains("hunter2") && !out.contains("token=42"),
+            "{out}"
+        );
+        assert_eq!(out.matches(REDACTED).count(), 3, "{out}");
+    }
+
+    #[test]
+    fn s15_bearer_inside_other_values_is_masked() {
+        let out = capture(|| {
+            let header = "Authorization: Bearer eyJabc.def.ghi";
+            tracing::warn!(raw = header, "dump");
+            tracing::warn!(dbg = ?header, "dump");
+            tracing::warn!("message with Bearer eyJxyz inside");
+        });
+        assert!(!out.contains("eyJ"), "{out}");
+        assert!(out.contains("Bearer [redacted]"), "{out}");
+    }
+
+    #[test]
+    fn ordinary_fields_are_untouched() {
+        let out = capture(|| tracing::info!(request_id = "ea0b1c2d", status = 200, "ok"));
+        assert!(
+            out.contains("request_id=\"ea0b1c2d\"") || out.contains("request_id=ea0b1c2d"),
+            "{out}"
+        );
+        assert!(out.contains("status=200"), "{out}");
+    }
+
+    #[test]
+    fn mask_bearer_cases() {
+        assert_eq!(mask_bearer("Bearer abc"), "Bearer [redacted]");
+        assert_eq!(mask_bearer("x bearer abc y"), "x bearer [redacted] y");
+        assert_eq!(mask_bearer("\"Bearer abc\""), "\"Bearer [redacted]\"");
+        assert_eq!(mask_bearer("no secrets here"), "no secrets here");
+    }
+}
