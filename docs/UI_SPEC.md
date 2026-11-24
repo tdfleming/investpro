@@ -1,0 +1,477 @@
+# InvestPro: UI spec
+
+The visual reference is the Claude Design canvas:
+https://claude.ai/artifact/Vg9sMB93gjBft5HWiocAV1 (boards: Foundations, Dashboard, Orders,
+Native dialogs, Omni panel, Connect and key states). This file turns it into exact values
+so you can build without opening the canvas. Where the canvas and this file differ, this
+file wins.
+
+All tickers and numbers on the canvas are sample data.
+
+---
+
+## 1. Design tokens
+
+Create `src/styles/tokens.css` with exactly these variables, and import it once in
+`src/main.tsx`. The app is **dark only** in v1.
+
+```css
+:root {
+  /* surfaces */
+  --bg:        #0B0E13;  /* window background */
+  --bg-side:   #0E1218;  /* side nav, right rail, Omni panel */
+  --s1:        #12161D;  /* panels, cards, top bar, status bar */
+  --s2:        #181D26;  /* secondary buttons, hover */
+  --s3:        #202733;  /* selected row, active nav item, active segment */
+  --row-alt:   #141921;  /* zebra rows */
+  --line:      #2A3240;  /* borders */
+  --line-soft: #1E2430;  /* row dividers */
+
+  /* text */
+  --text:      #E7EBF1;
+  --text-2:    #C3CAD5;  /* secondary values */
+  --muted:     #95A0B0;  /* labels, meta, column headers */
+
+  /* accent */
+  --accent:      #2F6BEA; /* primary button bg, logo tile */
+  --accent-text: #7FB0FF; /* links, focus ring, accent text */
+  --accent-soft: #14223A; /* NEW / info badge bg */
+  --chart-line:  #5B9BFF;
+
+  /* signals */
+  --gain:       #3DD68C;
+  --gain-soft:  #10261C;
+  --loss:       #FF7B5C;
+  --loss-text:  #FF9B82;  /* loss text on dark tinted bg */
+  --loss-soft:  #2E1712;
+  --loss-line:  #6B2C20;
+  --live:       #F2B544;  /* live trading, shorts, unknown-outcome, stale */
+  --live-text:  #F5D9A0;  /* body text inside live callouts */
+  --live-soft:  #2E2410;
+  --live-line:  #5A4618;
+  --danger:     #C93035;  /* Cancel all button ONLY */
+
+  --focus: var(--accent-text);
+
+  /* type */
+  --font-ui:   "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-num:  "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* radius */
+  --r-sm: 6px;   /* inputs, buttons */
+  --r-md: 10px;  /* cards, callouts */
+  --r-lg: 14px;  /* dialogs, large cards */
+  --r-pill: 999px;
+}
+```
+
+Fonts: bundle Inter (400, 500, 600, 700, 800) and JetBrains Mono (400, 500, 600) as local
+`woff2` files under `src/assets/fonts/` with `@font-face` in `tokens.css`. **Do not load
+Google Fonts at runtime**: the main window's CSP blocks remote resources.
+
+Tailwind: in `tailwind.config.ts`, map colours to the variables
+(`colors: { bg: 'var(--bg)', s1: 'var(--s1)', …, gain: 'var(--gain)', … }`), map
+`fontFamily.ui`/`fontFamily.num`, `borderRadius.sm/md/lg/pill`. Don't use Tailwind's
+default palette anywhere (`bg-blue-500` etc. is a review failure).
+
+### Colour rules
+- Blue (`--accent`) is for the one primary action per view, links and focus.
+- Amber (`--live*`) is only for: live trading on, an order that opens a short, unknown
+  order outcome, stale data, key expiring soon.
+- Red `--danger` is only the **Cancel all** button. Errors use `--loss*`.
+- Gain/loss is never colour alone: always a sign (`+`/`−`, use U+2212 minus) and, in
+  tables and tiles, an arrow (▲/▼ or the triangle icons).
+- Text contrast is at least 4.5:1 against its background. Use `--muted` (not darker) for
+  small grey text.
+
+---
+
+## 2. Typography
+
+| Role | Font | Size / weight | Use |
+|---|---|---|---|
+| Display | UI | 28 / 700, tracking −0.01em | Large page values (rarely) |
+| Page title | UI | 22 / 700 | "Portfolio", "Orders" |
+| Section title | UI | 15 / 600 | Card headers |
+| Body | UI | 14 / 400 | Text, inputs |
+| Small | UI | 13 / 400–500 | Table text, buttons in tables |
+| Label | UI | 12 / 600 | Form labels (`--muted`) |
+| Column header | UI | 11 / 600, caps, tracking 0.06em | Table headers (`--muted`) |
+| Figure L | Num | 22–24 / 600 | Tile values |
+| Figure | Num | 13 / 400–500 | Every price, quantity, money, %, time, ID |
+
+Every number uses `--font-num` with `font-variant-numeric: tabular-nums`. Numeric table
+columns are right-aligned.
+
+### Number formatting (`src/lib/format.ts`)
+
+Implement these pure functions with tests. Inputs are API strings; never convert to
+`number`.
+
+| Function | Input → Output |
+|---|---|
+| `fmtMoney("148203.17")` | `$148,203.17` |
+| `fmtMoney("-3564.8")` | `−$3,564.80` |
+| `fmtSignedMoney("1204.55")` | `+$1,204.55` (adds `+`; negative uses `−`) |
+| `fmtPrice("212.4800")` | `212.48` (min 2 decimals; keep up to 4 if non-zero, e.g. `0.0525`) |
+| `fmtQty("120")` / `fmtQty("0.5")` | `120` / `0.5` (no trailing zeros; thousands commas) |
+| `fmtPct("0.0065")` | `+0.65%` (API ratios ×100; sign always) — check each field: if the API already gives a percent, use `fmtPctRaw` |
+| `fmtTime(iso)` | `10:42:17` local time |
+| `fmtAgo(iso, now)` | `2s ago`, `41s`, `3m`, `1h` |
+| `fmtAccount(id)` | `••••9816` (last 4) |
+| `fmtClientId("ip-0193…")` | `ip-0193…a7f2` (first 7 + `…` + last 4) |
+
+Use a decimal-string helper (e.g. `big.js` is **not** in the stack; write a small
+string-based formatter, or ask before adding a library).
+
+---
+
+## 3. Spacing, sizes, density
+
+- 4 px grid. Common gaps: 4, 8, 12, 16, 20, 24, 32.
+- Minimum window: **1280 × 800**. Default: 1440 × 900.
+- Top bar height 52 px (10 px padding + 32 px controls). Status bar 28 px.
+- Side nav 200–220 px. Right rail 300–340 px. Order ticket panel 360–420 px.
+- Table rows: 36 px (compact, default) or 44 px when the row has action buttons.
+- Buttons: 40 px (forms), 44 px (primary action in a panel/dialog), 32 px (top bar,
+  in-table). Inputs 40 px (44 in Connect/Unlock).
+- Focus: `outline: 2px solid var(--focus); outline-offset: 2px` on every focusable.
+
+---
+
+## 4. Main window layout
+
+```
+┌ Top bar ─────────────────────────────────────────────────────────────────────┐
+│ [logo] [Account ▾] [ Search ⌘K ……… ] ● Market open  [LIVE OFF] [Cancel all (n)] [✦] │
+├──────────┬───────────────────────────────────────────────┬───────────────────┤
+│ Side nav │  Content area (route)                         │ Right rail        │
+│          │                                               │ (Dashboard only)  │
+├──────────┴───────────────────────────────────────────────┴───────────────────┤
+│ Status bar: ● Connected · host | Quotes 2s ago | Portfolio 6s | Orders 1s | Key expires in N days │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Logo**: 26 px rounded tile (`--accent`, radius 8/32 of size) with a white "IP"
+  monogram, then the wordmark "Invest" (`--text`) + "Pro" (`--accent-text`), Inter 800
+  17 px, tracking −0.02em. The SVG is in the canvas's Main board; copy it to
+  `src/assets/logo.svg`. App icons (all OSes) are generated from the same tile at
+  1024 px.
+- **Account picker**: `<select>`; hidden when there's only one account. Label "Account"
+  (visually hidden). Option text `Margin · ••••9816` (type from balances `margin_type`:
+  `NONE` → "Cash", otherwise "Margin").
+- **Search**: opens a results popover; ⌘K / Ctrl+K focuses it. Enter on a result opens
+  the instrument page.
+- **Market status**: dot + text. Open: `--gain` dot, "Market open · closes 16:00 ET".
+  Closed: `--muted` hollow dot, "Market closed · opens Mon 09:30 ET". Pre/after hours:
+  `--live` dot, "Pre-market" / "After hours".
+- **Live trading toggle**: see §6.1.
+- **Cancel all (n)**: `--danger` button, white text, n = open orders count. Disabled
+  (40% opacity, `aria-disabled`) when n = 0. Click → `cancel_all_orders` (native dialog
+  is raised by Rust).
+- **Omni ✦**: icon button, `aria-label="Open Omni AI"`, toggles the Omni dock (§5.8).
+- **Side nav** items in order: Portfolio, Orders, Markets, Watchlists, Screeners, Options,
+  Research, Alerts, then a divider and Settings. Active item: `--s3` bg, `--text`, 600.
+- **Status bar**: connection dot (`--gain` connected, `--live` degraded/backing off,
+  `--loss` disconnected/401), host name, per-poller "last updated", key expiry. When a
+  poller is older than 3× its interval, its text turns `--live` and reads "Quotes stale
+  · 41s".
+
+Routes: `/portfolio` (default), `/orders`, `/markets`, `/instrument/:id`, `/watchlists`,
+`/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options/:underlyingId`, `/research/:id`,
+`/alerts`, `/settings`, `/connect`, `/unlock`.
+
+---
+
+## 5. Screens
+
+For each screen: what it shows, data source (`IPC.md` command or event), and states.
+**Every data view must implement four states**: loading (skeleton rows/tiles in `--s2`,
+no spinners over 300 ms without text), empty (one sentence + one action), error (message
++ request ID + "Retry"), stale (amber "last updated" in the status bar; data stays
+visible).
+
+### 5.1 Connect (`/connect`): canvas "Connect and key states"
+- Shown when no key is stored. Card 480 px wide, centred.
+- Title "Connect your ClearStreet account". Body: "Paste the API key from your
+  ClearStreet dashboard. It's stored in your system keychain and never shown again or
+  sent anywhere except ClearStreet."
+- Password input labelled "API key". Under it, after paste, "Expires YYYY-MM-DD (read
+  from the key)" if the JWT has `exp`.
+- Primary button "Connect" → `connect_account`. On success go to `/portfolio`.
+- Footer: build badge `MOCK BUILD` + host, or `PRODUCTION` + host; text "Set per build,
+  not editable".
+- Errors: 401 → "That key was rejected. Check it hasn't expired or been revoked."
+  Network → "Couldn't reach ClearStreet. Check your connection and try again."
+
+### 5.2 Unlock (`/unlock`, Linux fallback only)
+- Title "Unlock your key". Body: "No system keychain was found, so your key is in an
+  encrypted file. This is weaker than a keychain; installing GNOME Keyring or KWallet is
+  safer."
+- Input "Passphrase". Wrong: red border, "Wrong passphrase. N tries left before a
+  30-second wait." Locked: "Too many tries. Try again in 27 s." (live countdown, input
+  disabled).
+- Link "Forgot passphrase" → native dialog "Delete the encrypted key file? You'll need
+  to paste your API key again." → deletes and goes to `/connect`.
+- Button "Unlock" → `unlock_key_file`.
+
+### 5.3 Portfolio (`/portfolio`): canvas "Dashboard"
+- Header "Portfolio" + range segmented control 1D / 1W / 1M / YTD (affects history
+  chart only).
+- Four tiles (grid, min 200 px each):
+  NET LIQUIDATION = `equity`; DAY P&L = `daily_pnl` (signed, coloured, arrow, sub-line
+  "+0.82% today" = daily_pnl / sod equity); BUYING POWER = `buying_power` (sub-line
+  "Reg T · 2× margin" from `margin_type` + `multiplier`); MARGIN USED (from
+  `margin_details`; if absent show "—").
+- Portfolio history: line chart of `eod_equity` per segment (inline SVG or a tiny chart
+  helper; **no chart library**), `--chart-line` 2 px, fill `--accent` at 12%.
+- Positions table columns: SYMBOL (+ kind: Stock/ETF/Call/Put in `--muted`), QTY
+  (negative = short, coloured `--live`), AVG COST, LAST, MKT VALUE, DAY P&L, UNREALISED.
+  Zebra rows. Row click → `/instrument/:id`. Option rows show the full OSI symbol.
+- Right rail: first watchlist (6–10 rows: symbol, last, % change) and "Recent fills"
+  (last 5 executions: side coloured, qty, symbol, price; meta line time · strategy ·
+  client ID).
+- Data: `get_balances`, `get_positions`, `get_portfolio_history`, events
+  `position-update`, `market-data`, `order-update`.
+- Empty positions: "No positions yet. Search for a symbol to place your first order."
+
+### 5.4 Orders (`/orders`): canvas "Orders"
+Left: **Order ticket** panel. Right: **Batch preview** card, then **Order lists** card.
+
+Order ticket fields, in order:
+1. Symbol (search-as-you-type). Under it a quote strip from ClearStreet snapshot:
+   `Bid 89.11 × 300   Ask 89.13 × 500   ClearStreet · 2s`.
+2. Side: two-button segmented control Buy / Sell. Selected Buy: `--gain-soft` bg,
+   `--gain` text. Selected Sell: `#3A1D16` bg, `--loss-text`.
+3. Quantity (decimal string; integer only for options).
+4. Order type: Limit (default), Market, Stop, Stop limit, Trailing stop, Trailing stop
+   limit.
+5. Conditional fields: Limit price (LIMIT, STOP_LIMIT), Stop price (STOP, STOP_LIMIT),
+   Trailing offset + type PRICE/BPS (trailing types), Limit offset (TRAILING_STOP_LIMIT).
+6. Time in force: Day (default), Good till cancel, Good till date (+ date/time picker →
+   `expires_at` UTC), Immediate or cancel, Fill or kill, At open, At close.
+7. Strategy: SOR (smart routing) (default), VWAP, TWAP, DMA. Options that are invalid
+   for the chosen type/TIF are **disabled with a tooltip**, not hidden (rules in
+   `SAFETY.md` §3).
+8. Checkbox "Extended hours" (disabled for VWAP/TWAP/DMA).
+9. Short callout (amber, only when the order opens a short), exact text:
+   "**This opens a short of {N} shares.**" + when split: "You hold {H}, so this is split
+   into two orders: `SELL {H} · CLOSE` and `SELL {N} · OPEN`." + "{Easy to borrow} ·
+   borrow rate {r}% · {Rule 201 line}". Rule 201 line: `true` → "Rule 201 active: the
+   short may be rejected at or below the bid."; `null` → "Rule 201 status unknown: the
+   order may be rejected at or below the bid."; `false` → "Rule 201 not active."
+   Blocked short (red callout, Preview disabled): "Can't short {SYM}: {reason}." Reasons:
+   "it's hard to borrow (locates aren't supported)", "it isn't shortable", "short selling
+   is prohibited for it", "this is a cash account".
+10. Estimate block: "Estimated cost" (buy) / "Estimated proceeds" (sell), "Buying power
+    after"; note "Assumes a full fill at the limit price. Not a guarantee of fill or
+    final cost." (market orders: "…at the current price.")
+11. Buttons: "Add to batch" (secondary), "Preview batch" (primary, 44 px). Note under:
+    "Preview never sends. Submitting opens a system confirmation dialog."
+- Header shows "Batch: {n} of 50".
+
+Batch preview card: header "Batch preview · {r} ready, {x} rejected", buttons "Remove
+rejected" (secondary) and "Submit {r} orders…" (primary; disabled when live trading is
+off, tooltip "Turn on live trading to submit"). Each row: badge READY (`--gain-soft`/
+`--gain`) or REJECTED (`--loss-soft`/`--loss-text`), the order in mono
+(`SELL 40 XLE LMT 89.40 DAY · CLOSE`), and the note (READY: "Proceeds $… · BP after $…";
+REJECTED: `{error.type}: {description}`). Preview expires after 60 s: show "Preview
+expired. Preview again." and disable Submit.
+
+Order lists card: tabs "Open · n", "Fills today · n", "All orders". Open columns:
+STATUS badge, ORDER, FILLED (`80 / 200`), TIF · STRATEGY, CLIENT ID, ACTIONS
+("Replace", "Cancel"). UNKNOWN rows: badge "UNKNOWN · CHECKING" (amber), actions "Check
+now", "Dismiss"; footnote: "UNKNOWN means the submit timed out. The app looks the order
+up by its client ID and never resubmits on its own; if it isn't found, you choose
+whether to send it again."
+
+Status badge colours: NEW, PENDING_NEW, QUEUED, PENDING_TRIGGER, PARTIALLY_FILLED →
+accent-soft/accent-text; FILLED → gain; REJECTED, EXPIRED, STOPPED, SUSPENDED → loss;
+CANCELED, REPLACED, DONE_FOR_DAY, PENDING_CANCEL, PENDING_REPLACE, CALCULATED, OTHER →
+`--s3`/`--text-2`; UNKNOWN → live. Badge text is the enum with `_` kept.
+
+Replace: opens the ticket pre-filled in "Replace order" mode (only quantity, limit,
+stop, trailing fields editable), button "Preview replace". Cancel (single): native dialog
+via `cancel_order`.
+
+### 5.5 Instrument page (`/instrument/:id`)
+- Header: symbol (mono 22/600), name, exchange, badges (EASY TO BORROW / HARD TO BORROW /
+  NOT SHORTABLE, MARGINABLE, FRACTIONABLE).
+- Quote block: last (Figure L), change and %, bid/ask/size, volume, previous close,
+  "ClearStreet · Ns ago".
+- Buttons: "Buy", "Sell" (open the ticket pre-filled), "Add to watchlist", "Open chart"
+  (opens the chart window, §5.9), "Option chain", "Research".
+- Tabs below: Overview (fundamentals summary), News, Events.
+
+### 5.6 Watchlists, Screeners, Options chain, Research, Alerts
+Not drawn on the canvas; build them from the same components:
+- **Watchlists**: left list of watchlists (create / delete; the API has no rename), right table: SYMBOL,
+  LAST, CHG, CHG %, BID, ASK, VOLUME; row actions "Trade", "Remove". "Add symbol" search.
+- **Screeners**: filter builder generated from `/screener/catalog` (one row per filter:
+  field select → operator select → value input; "Add filter"), "Run", results table with
+  columns from the response, "Save screener", "Send to watchlist…".
+- **Options chain**: expiry tabs, strikes down the middle, calls left / puts right,
+  columns BID, ASK, LAST, IV, DELTA, OI. ITM cells get `--s2` bg. Click a price → ticket.
+  Held contracts show an "Instruction…" button (§5.7).
+- **Research**: tabs Fundamentals, Income statement, Balance sheet, Cash flow, Analysts,
+  Transcripts, Events, News. Statements as right-aligned mono tables by period.
+- **Alerts**: table of rules (SYMBOL, CONDITION, STATUS, LAST FIRED), "New alert" form:
+  type (price above / price below / % move / position P&L), value, repeat once/every
+  time. Fired alerts use the OS notification and a row highlight.
+
+### 5.7 Option instruction (dialog in the main window, then native confirm)
+- Form: contract (read-only OSI), type radio: Exercise / Do not exercise / Contrary
+  exercise, quantity (≤ held). Button "Review instruction…" → `submit_option_instruction`
+  (Rust raises the native confirm).
+- Rejection (from POST response) is shown immediately in a red callout and kept in the
+  "Instructions" list with status REJECTED and the reason.
+
+### 5.8 Omni dock: canvas "Omni panel"
+- Right-side dock, 460 px, resizable 380–640 px, toggled from the top bar. Pushes the
+  content area (doesn't overlay).
+- Header: "Omni", thread select (+ "New thread"), close button.
+- Message list: user bubbles right (`#1B2A45`, radius 12/12/4/12); assistant text left,
+  plain. Thinking parts: checklist lines (`--muted`, green check when done). While
+  polling: three-dot indicator + latest thinking line.
+- Structured action cards (bordered `--accent`, bg `#111A2B`):
+  PREFILL_ORDER new → title "SUGGESTED ORDER", order line in mono, short warning if any,
+  buttons "Open in order ticket" (primary) / "Dismiss". Modify → "SUGGESTED CHANGE",
+  "Open in replace". Cancel → "SUGGESTED CANCEL", "Review cancel…" (goes through the
+  native dialog). OPEN_CHART → chip "Open {SYM} chart". OPEN_SCREENER → chip "Open
+  screener". OPEN_ENTITLEMENT_CONSENT → opens the consent screen.
+- Card footnote: "Omni only fills in the form. Nothing is sent without your preview and
+  system confirmation."
+- Composer: textarea (2 rows, grows to 6), send button 44 px (`aria-label="Send
+  message"`), Enter sends, Shift+Enter newline. Footer: "AI responses can be wrong. Not
+  investment advice."
+- Not entitled: panel body shows "Omni needs access to your account data." + button
+  "Review and enable…" → consent screen (agreements list with links, "Enable", "Not
+  now"; settings has "Turn off Omni access" → opt-out).
+
+### 5.9 Chart window (separate Tauri window)
+- Title "Chart: {SYMBOL}". Contains only the TradingView Advanced Chart widget and a
+  footer "Chart data: TradingView. May differ from ClearStreet prices."
+- If symbol mapping fails: "No chart available for {SYMBOL}." Options never open a chart
+  (open the underlying instead).
+
+### 5.10 Settings (`/settings`)
+Sections: Account (connected account, "Replace API key…", "Disconnect"), Trading (row
+density compact/comfortable, default order type, default TIF), Polling (show intervals,
+read-only in v1), Notifications (alerts on/off, expiry-day reminders on/off, tray mode
+on/off), Omni (access status, opt-out), About (version, build profile, "Open logs
+folder").
+
+---
+
+## 6. Global states and banners
+
+### 6.1 Live trading toggle (top bar)
+- Off (default at every launch): `--s2` bg, `--line` border, hollow dot, text "LIVE
+  TRADING OFF" (12/600 caps, `--text-2`), `aria-pressed="false"`.
+- On: `--live-soft` bg, `--live` border and text, filled dot, "LIVE TRADING ON" (12/700),
+  `aria-pressed="true"`.
+- Clicking Off→On calls `set_live_trading(true)`; Rust shows the native dialog; the UI
+  updates only from the `live-trading-changed` event. On→Off calls
+  `set_live_trading(false)`, no dialog.
+
+### 6.2 Banners (top of content area, full width, dismissible unless noted)
+| Trigger | Style | Text | Action |
+|---|---|---|---|
+| 401 from any call | loss, `role="alert"`, not dismissible | "**Key expired or revoked.** Live updates are paused. Paste a new key to reconnect." | "Paste new key" → `/connect` |
+| Key expires ≤ 7 days | live | "Your API key expires in {n} days." | "Replace key" |
+| 403 | loss | "ClearStreet says this key isn't allowed to do that. ({message})" | — |
+| Rate limited (429) | live | "ClearStreet is rate limiting requests. Updates are slowed down." | — |
+| Offline / network errors | live | "Can't reach ClearStreet. Retrying…" | — |
+| Mock build | accent-soft, not dismissible | "Mock build: no real orders, sample data." | — |
+
+### 6.3 Native dialog copy (Rust, `tauri-plugin-dialog`)
+Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
+
+**Submit batch**
+- Title: `Send {n} live order(s)?`
+- Message: `Account {Margin|Cash} ••••{last4}` blank line, one line per order
+  `{SIDE} {QTY} {SYMBOL} {TYPE} {PRICE} {TIF} {CLOSE|OPEN (short)}`, blank line,
+  `Est. proceeds|cost  ${x}` and `BP after  ${y}`, blank line, `Assumes a full fill at
+  the limit price. Not a guarantee of fill or final cost. Real money.`
+- Buttons: `Cancel` / `Send {n} order(s)`.
+
+**Turn on live trading**
+- Title: `Turn on live trading?`
+- Message: `Orders and option instructions will go to ClearStreet and use real money.
+  Account {…}. Every order still needs its own confirmation. You can turn this off at any
+  time from the top bar.`
+- Buttons: `Keep off` / `Turn on`.
+
+**Cancel all**
+- Title: `Cancel all {n} open orders?`
+- Message: one line per order, blank line, `Filled shares are not reversed.`
+- Buttons: `Keep orders` / `Cancel all`.
+
+**Cancel one** — Title `Cancel this order?`, message = the order line, buttons
+`Keep order` / `Cancel order`.
+
+**Replace** — Title `Replace this order?`, message `Before: …` / `After: …`, buttons
+`Keep current` / `Replace`.
+
+**Option instruction** — Title `{Exercise|Do not exercise|Contrary exercise} {qty}
+contract(s)?`, message: OSI symbol, quantity, `This instruction is sent to ClearStreet
+and may not be reversible.`, buttons `Cancel` / `Send instruction`.
+
+---
+
+## 7. Components (`src/components/`)
+
+Build these first (task P2-00); screens compose them. Each gets a vitest + Testing
+Library test for its states.
+
+| Component | Props (TS) | Notes |
+|---|---|---|
+| `Button` | `variant: 'primary'\|'secondary'\|'ghost'\|'danger'; size: 'sm'\|'md'\|'lg'` | sm 32, md 40, lg 44 px |
+| `IconButton` | `label: string` (→ aria-label), `icon` | 32 px square |
+| `Field` | `label, id, error?, hint?` + child input | label above, error below in `--loss-text` |
+| `TextInput`, `NumberInput`, `Select`, `Checkbox` | standard | NumberInput keeps a string value, mono font |
+| `Segmented` | `options, value, onChange, ariaLabel` | `role="group"`, `aria-pressed` |
+| `Badge` | `tone: 'info'\|'gain'\|'loss'\|'live'\|'neutral'\|'outline'` | 11–12 px 600–700, pill |
+| `StatusBadge` | `status: OrderStatus \| 'UNKNOWN'` | maps tones per §5.4 |
+| `Change` | `value: string; pct?: string; arrow?: boolean` | sign + arrow + colour |
+| `Money`, `Price`, `Qty` | `value: string` | wrap the formatters, mono |
+| `Callout` | `tone: 'live'\|'loss'\|'info'; title?` | triangle / circle icon |
+| `Card` | `title?, actions?` | `--s1`, border, `--r-md` |
+| `DataTable<T>` | `columns, rows, rowKey, onRowClick?, density` | sticky header, zebra, right-aligned numeric, horizontal scroll box |
+| `Tile` | `label, value, sub?, tone?` | dashboard tiles |
+| `Skeleton` | `w, h` | `--s2` pulse (disable with `prefers-reduced-motion`) |
+| `EmptyState` | `text, action?` | |
+| `ErrorState` | `error: AppError; onRetry` | shows `requestId` in mono |
+| `LastUpdated` | `at: string; intervalMs` | turns amber when stale |
+| `Banner` | `tone, children, onDismiss?` | §6.2 |
+
+Icons: inline SVG components, 1.6–1.8 px stroke, `currentColor`, `aria-hidden` when
+decorative. No emoji anywhere. No icon font.
+
+---
+
+## 8. Keyboard shortcuts
+
+| Keys (mac / win+linux) | Action |
+|---|---|
+| ⌘K / Ctrl+K | Focus search |
+| ⌘1…⌘8 / Ctrl+1…8 | Side nav items in order |
+| ⌘J / Ctrl+J | Toggle Omni |
+| B / S (when focus is not in an input, on an instrument page) | Open ticket as Buy / Sell |
+| ⌘Enter / Ctrl+Enter (in ticket) | Preview batch |
+| Esc | Close popover / dock |
+
+There is **no** shortcut that submits an order, turns on live trading, or cancels all.
+
+---
+
+## 9. Motion and accessibility
+- Transitions 120–160 ms ease-out on hover/press/dock open. No animated numbers; a price
+  change may flash its cell background (`--gain-soft`/`--loss-soft`, 600 ms) unless
+  `prefers-reduced-motion`.
+- All interactive elements reachable by Tab in visual order; dialogs and popovers trap
+  focus and restore it on close.
+- Tables use `<table>` with `<th scope>`; the positions table caption is visually hidden
+  ("Positions").
+- Live regions: order status changes and alert fires are announced via one polite
+  `aria-live` region.

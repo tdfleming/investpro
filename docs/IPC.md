@@ -1,0 +1,305 @@
+# InvestPro: IPC contract (Rust core ↔ React UI)
+
+This is the complete list of Tauri commands and events. **Do not add, rename or change a
+command or event without updating this file in the same change** (and say so in your
+report). Names are exact.
+
+- Commands are `#[tauri::command] async fn` in `src-tauri/src/commands/<group>.rs`,
+  registered in `lib.rs`, and allowed for the `main` window only in
+  `src-tauri/capabilities/main.json`. The `chart` window gets **no** commands.
+- The UI calls them only through typed wrappers in `src/lib/ipc.ts`
+  (`export const getBalances = () => invoke<Balances>('get_balances')`).
+- Argument names: Rust `snake_case` params are passed from TS as **camelCase** keys
+  (Tauri v2 default). E.g. Rust `fn get_snapshots(instrument_ids: Vec<String>)` ⇢ TS
+  `invoke('get_snapshots', { instrumentIds })`.
+- Return payloads are serialised with `#[serde(rename_all = "camelCase")]` for our own
+  types. API objects passed through unchanged keep the API's snake_case and are typed in
+  TS from `src/api-types/clearstreet.ts` (generated).
+- Money/quantity fields are `string` on both sides of the bridge (Rust holds `Decimal`,
+  serialises with `rust_decimal::serde::str`).
+
+---
+
+## Errors
+
+Every command returns `Result<T, AppError>`. On the TS side the promise rejects with:
+
+```ts
+type AppError = {
+  kind:
+    | 'unauthorized'      // 401 → also emits session-changed {state:'expired'}
+    | 'forbidden'         // 403
+    | 'validation'        // our own validation failed (details has field errors)
+    | 'api'               // ClearStreet 4xx with envelope error
+    | 'rate_limited'      // 429
+    | 'network'           // timeout / DNS / TLS / connection
+    | 'server'            // ClearStreet 5xx after retries (GET only)
+    | 'blocked'           // safety gate refused (live off, short not allowed, token expired…)
+    | 'cancelled_by_user' // user pressed the safe button in a native dialog
+    | 'outcome_unknown'   // submit/cancel/replace/instruction timed out; see SAFETY.md
+    | 'not_connected'     // no key loaded
+    | 'internal';
+  message: string;          // user-facing sentence, no jargon
+  requestId?: string;       // ClearStreet metadata.request_id when there was a response
+  details?: Record<string, string>; // e.g. { limitPrice: 'Required for LIMIT orders' }
+};
+```
+
+Rust: `src-tauri/src/error.rs` defines `AppError` with the same variants and
+`impl Serialize` producing exactly this shape.
+
+---
+
+## Shared types (`src/lib/types.ts` mirrors `src-tauri/src/types.rs`)
+
+```ts
+type Side = 'BUY' | 'SELL';
+type OrderType = 'MARKET' | 'LIMIT' | 'STOP' | 'STOP_LIMIT' | 'TRAILING_STOP' | 'TRAILING_STOP_LIMIT';
+type Tif = 'DAY' | 'GOOD_TILL_CANCEL' | 'IMMEDIATE_OR_CANCEL' | 'FILL_OR_KILL'
+         | 'GOOD_TILL_DATE' | 'AT_OPEN' | 'AT_CLOSE';
+type Strategy = 'SOR' | 'VWAP' | 'TWAP' | 'DMA';
+type PositionIntent = 'OPEN' | 'CLOSE';
+
+// What the ticket builds. Rust turns it into one or two API NewOrderRequests.
+type OrderDraft = {
+  draftId: string;          // UI-generated uuid, for matching results to rows
+  symbol: string;           // ticker or OSI symbol, exact
+  instrumentId?: string;    // uuid when known
+  side: Side;
+  quantity: string;
+  orderType: OrderType;
+  limitPrice?: string;
+  stopPrice?: string;
+  trailingOffset?: string;
+  trailingOffsetType?: 'PRICE' | 'BPS';
+  limitOffset?: string;
+  timeInForce: Tif;
+  expiresAt?: string;       // ISO UTC, only for GOOD_TILL_DATE
+  strategy: Strategy;
+  extendedHours: boolean;
+  source: 'ticket' | 'omni';
+};
+
+type ShortAnalysis = {
+  heldLong: string;         // long qty held
+  openSellQty: string;      // qty already in open SELL orders
+  shortQty: string;         // qty this draft would open short ("0" if none)
+  closeQty: string;         // qty that closes the long
+  allowed: boolean;
+  blockReason?: 'hard_to_borrow' | 'not_shortable' | 'short_prohibited' | 'cash_account' | 'unknown_shortability';
+  shortableAttribute?: 'EASY_TO_BORROW' | 'HARD_TO_BORROW' | 'NOT_SHORTABLE' | null;
+  rule201: boolean | null;  // snapshot short_sale_restricted
+  borrowRate?: string;      // from /locates/rates, percent string
+};
+
+// One API order Rust will actually send (after splitting).
+type PlannedOrder = {
+  draftId: string;
+  clientOrderId: string;    // "ip-<uuidv7>", sent as `id`
+  side: Side;
+  quantity: string;
+  positionIntent: PositionIntent;
+  summary: string;          // "SELL 40 XLE LMT 89.40 DAY · CLOSE"
+};
+
+type ValidationResult = {
+  ok: boolean;
+  fieldErrors: Record<string, string>;  // keys are OrderDraft field names
+  planned: PlannedOrder[];              // 1 or 2 entries when ok
+  short: ShortAnalysis | null;          // null for BUY / non-equity
+};
+
+type PreviewEntry =
+  | { clientOrderId: string; draftId: string; ok: true;
+      summary: string; netAmount: string; grossAmount: string;
+      buyingPowerAfter: string; buyingPowerChange: string; equityAfter: string;
+      errors: { type: string; description: string }[] }   // preview.errors (warnings)
+  | { clientOrderId: string; draftId: string; ok: false;
+      summary: string; errorType: string; errorMessage: string };
+
+type PreviewResult = {
+  token: string;            // one-time, expires at expiresAt or on any edit
+  expiresAt: string;        // ISO, now + 60 s
+  entries: PreviewEntry[];
+  readyCount: number;
+  rejectedCount: number;
+};
+
+type SubmitResult = {
+  accepted: { clientOrderId: string; orderId: string; status: string }[];
+  rejected: { clientOrderId: string; errorType: string; message: string }[];
+  unknown:  { clientOrderId: string }[];   // timed out → reconciliation running
+  requestId?: string;
+};
+
+type SessionState =
+  | { state: 'no_key' }
+  | { state: 'locked' }                      // Linux encrypted file awaiting passphrase
+  | { state: 'connected'; host: string; build: 'mock' | 'prod';
+      accountIds: number[]; selectedAccountId: number; keyExpiresAt?: string }
+  | { state: 'expired' };                    // got 401
+```
+
+---
+
+## Commands
+
+Grouped by file. "Gate" = goes through the `safety/` module and may raise a native dialog.
+
+### `commands/session.rs`
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `get_session_state` | — | `SessionState` | Called on app start. |
+| `connect_account` | `key: string` | `SessionState` | Validates with `GET /v1/accounts`; stores key in keychain (or encrypted file on Linux fallback, then asks for a new passphrase via `set_key_file_passphrase`). Never echoes the key. |
+| `set_key_file_passphrase` | `passphrase: string` | `void` | Linux fallback only; min 10 chars. |
+| `unlock_key_file` | `passphrase: string` | `SessionState` | Errors: `validation` "Wrong passphrase…" with `details.triesLeft`, `blocked` with `details.retryInSeconds`. |
+| `forget_key` | — | `SessionState` | Raises native confirm, deletes keychain entry / file, stops pollers. |
+| `select_account` | `accountId: number` | `SessionState` | Restarts account pollers. |
+
+### `commands/accounts.rs`
+| Command | Args | Returns | API |
+|---|---|---|---|
+| `list_accounts` | — | `Account[]` | `GET /v1/accounts` |
+| `get_balances` | — | `AccountBalances` | `GET /v1/accounts/{id}/balances` |
+| `get_positions` | — | `Position[]` (all pages) | `GET …/positions` |
+| `get_portfolio_history` | `range: '1D'\|'1W'\|'1M'\|'YTD'` | `PortfolioHistorySegment[]` | `GET …/portfolio-history?start_date&end_date` |
+| `get_executions` | `pageToken?: string` | `{ items: Execution[]; nextPageToken?: string }` | `GET …/executions` |
+
+### `commands/market.rs`
+| Command | Args | Returns | API |
+|---|---|---|---|
+| `search_instruments` | `q: string` | `InstrumentCore[]` (max 20) | `GET /v1/instruments/search?q=` |
+| `get_instrument` | `instrumentId: string` | `Instrument` | `GET /v1/instruments/{id}` |
+| `get_snapshots` | `instrumentIds: string[]` | `MarketDataSnapshot[]` | `GET /v1/market-data/snapshot`, chunks of 100 |
+| `get_option_expiries` | `underlyingId: string` | `string[]` (dates) | `GET /v1/instruments/options/contracts` (distinct `expiry`) |
+| `get_option_chain` | `underlyingId: string, expiry: string` | `{ contracts: OptionsContract[]; snapshots: MarketDataSnapshot[] }` | contracts + snapshot with `underlying_instrument_id`+`expiry` |
+| `get_market_status` | — | `MarketHoursDetail` | `GET /v1/calendars/market-hours` |
+| `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}` |
+| `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. |
+
+### `commands/orders.rs` (Gate for everything that changes orders)
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `list_orders` | `filter: { status?: 'open'\|'today'\|'all'; pageToken?: string }` | `{ items: Order[]; nextPageToken?: string }` | `open` = statuses PENDING_NEW, QUEUED, PENDING_TRIGGER, NEW, PARTIALLY_FILLED, PENDING_CANCEL, PENDING_REPLACE. Includes local UNKNOWN rows from SQLite with `status: 'UNKNOWN'`. |
+| `validate_order` | `draft: OrderDraft` | `ValidationResult` | Pure + reads cached positions/open orders/instrument. Called on every ticket change (debounce 250 ms). Never errors for bad input; returns `ok:false`. |
+| `preview_batch` | `drafts: OrderDraft[]` (1–50) | `PreviewResult` | Refreshes positions + open orders first, re-validates (SAFETY.md §2), splits, assigns client IDs, calls `POST …/orders/preview`, stores the batch under a token. |
+| `submit_batch` | `token: string` | `SubmitResult` | Gate: live trading on → token valid & unexpired → native dialog → `POST …/orders` with exactly the stored orders. `cancelled_by_user` if the safe button is pressed. |
+| `preview_replace` | `orderId: string, changes: { quantity?; limitPrice?; stopPrice?; trailingOffset?; trailingOffsetType?; limitOffset? }` | `{ token: string; expiresAt: string; before: string; after: string }` | Validates against the order type. |
+| `submit_replace` | `token: string` | `Order` | Gate + native dialog → `PATCH …/orders/{id}`. |
+| `cancel_order` | `orderId: string` | `void` | Native dialog → `DELETE …/orders/{id}`. Allowed with live trading off. |
+| `cancel_all_orders` | — | `{ requested: number }` | Native dialog → `DELETE …/orders`. Allowed with live trading off. |
+| `check_unknown_order` | `clientOrderId: string` | `{ found: boolean; order?: Order }` | `GET …/orders?order_ids=<clientOrderId>`; updates SQLite. |
+| `dismiss_unknown_order` | `clientOrderId: string` | `void` | Only allowed after a check returned `found:false`; marks it `not_submitted`. |
+| `resubmit_unknown_order` | `clientOrderId: string` | `PreviewResult` | Creates a **new** preview (new client ID) from the stored draft; the user must submit it normally. |
+
+### `commands/live.rs`
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `get_live_trading` | — | `boolean` | |
+| `set_live_trading` | `on: boolean` | `boolean` | `true` raises the native dialog; result also emitted as `live-trading-changed`. `false` no dialog. In-memory only (off at every launch). |
+
+### `commands/instructions.rs`
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `list_option_instructions` | — | `{ remote: PositionInstruction[]; localRejected: LocalInstruction[] }` | Merge of `GET …/positions/instructions` and SQLite rejections. |
+| `submit_option_instruction` | `req: { instrumentId: string; osiSymbol: string; instructionType: 'EXERCISE'\|'DO_NOT_EXERCISE'\|'CONTRARY_EXERCISE'; quantity: string }` | `{ status: 'accepted'\|'rejected'\|'unknown'; instruction?: PositionInstruction; rejection?: { reason: string; description: string } }` | Gate: live on → native dialog → `POST …/positions/instructions` with `client_instruction_id = "ipi-<uuidv7>"`. Records every result in SQLite. |
+
+### `commands/watchlists.rs`
+`list_watchlists() → WatchlistEntry[]`, `get_watchlist(id) → WatchlistDetail`,
+`create_watchlist(name) → WatchlistEntry`, `delete_watchlist(id) → void` (native confirm),
+`add_watchlist_item(watchlistId, instrumentIdOrSymbol) → void`,
+`remove_watchlist_item(watchlistId, itemId) → void`.
+
+### `commands/screeners.rs`
+`get_screener_catalog() → Catalog` (cache 24 h in memory),
+`run_screener(req: ScreenerSearchRequest) → ScreenerRowList`,
+`list_saved_screeners() → ScreenerEntry[]`, `save_screener(req: CreateScreenerRequest) → ScreenerEntry`,
+`update_saved_screener(id, req: PatchScreenerRequest) → ScreenerEntry`,
+`delete_saved_screener(id) → void`.
+
+### `commands/research.rs`
+`get_research(instrumentId, kind: 'fundamentals'|'income'|'balance'|'cashflow'|'analysts'|'transcripts'|'events') → unknown JSON typed per kind`,
+`get_news(params: { instrumentIds?: string[]; pageToken?: string }) → { items: NewsItem[]; nextPageToken?: string }`.
+
+### `commands/omni.rs`
+| Command | Args | Returns | API |
+|---|---|---|---|
+| `omni_entitlement_status` | — | `{ enabled: boolean }` | `GET /v1/omni-ai/entitlement-status` (code `omni.account_data`) |
+| `omni_agreements` | — | `EntitlementAgreementResource[]` | `GET …/entitlement-agreements` |
+| `omni_enable` | `agreementKeys: string[]` | `void` | `POST …/entitlements` |
+| `omni_opt_out` | — | `void` | `POST …/entitlements/opt-out` |
+| `omni_list_threads` | — | `Thread[]` | `GET …/threads` |
+| `omni_get_messages` | `threadId: string` | `Message[]` | `GET …/threads/{id}/messages` |
+| `omni_send` | `threadId?: string, text: string` | `{ threadId: string; responseId: string }` | New thread: `POST …/threads` (`type: "instant"`, `capabilities: [PREFILL_ORDER, OPEN_CHART, OPEN_SCREENER, OPEN_ENTITLEMENT_CONSENT]`, `account_id`). Existing: `POST …/threads/{id}/messages`. Starts the Omni poller for `responseId`. |
+| `omni_cancel` | `responseId: string` | `void` | `DELETE …/responses/{id}` |
+| `omni_feedback` | `messageId: string, rating: 'up'\|'down', comment?: string` | `void` | `POST …/messages/{id}/feedback` |
+| `omni_action_to_drafts` | `responseId: string, actionId: string` | `OrderDraft[]` | Converts a stored PREFILL_ORDER (new) into drafts (`source:'omni'`). Modify/cancel variants return `{ kind:'modify'\|'cancel'; orderIds: string[] }` instead (see SAFETY.md §6). |
+
+### `commands/alerts.rs`
+`list_alerts() → AlertRule[]`, `save_alert(rule: AlertRuleInput) → AlertRule`,
+`delete_alert(id) → void`. Types in `DB_SCHEMA.md` (`alert_rules`).
+
+### `commands/app.rs`
+`get_settings() → Settings`, `update_settings(patch: Partial<Settings>) → Settings`,
+`open_chart_window(symbol: string, exchange: string, interval?: string) → void`,
+`open_logs_folder() → void`, `get_build_info() → { version: string; build: 'mock'|'prod'; host: string }`.
+
+```ts
+type Settings = {
+  density: 'compact' | 'comfortable';
+  defaultOrderType: OrderType;
+  defaultTif: Tif;
+  notificationsAlerts: boolean;
+  notificationsExpiry: boolean;
+  trayMode: boolean;
+  omniDockWidth: number;
+  selectedAccountId?: number;
+};
+```
+`liveTrading` is deliberately **not** in Settings.
+
+---
+
+## Events (Rust → UI, `app.emit(name, payload)`)
+
+Payloads use camelCase for our wrapper fields; embedded API objects keep snake_case.
+
+| Event | Payload | Emitted by | UI reaction |
+|---|---|---|---|
+| `session-changed` | `SessionState` | session, client on 401 | Route to `/connect`, `/unlock`, or show 401 banner. |
+| `market-data` | `{ at: string; snapshots: MarketDataSnapshot[] }` | quote poller | `queryClient.setQueryData(['snapshot', id], …)` per snapshot. |
+| `position-update` | `{ at: string; balances: AccountBalances; positions: Position[] }` | portfolio poller | Update `['balances']`, `['positions']`. |
+| `order-update` | `{ at: string; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller | Update `['orders','open']`, fills, unknown rows; announce status changes. |
+| `omni-response` | `{ responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string }` | Omni poller | Render parts; when `final` stop spinner. |
+| `market-status` | `{ at: string; isOpen: boolean; session: 'overnight'\|'pre_market'\|'regular'\|'after_hours'\|null; nextChange?: string }` | clock poller | Top-bar status; poll pacing. |
+| `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |
+| `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string }` | every poller | Status bar. |
+| `rate-limited` | `{ until: string }` | client | Banner. |
+| `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine | Highlight row, live region. (OS notification is sent from Rust.) |
+| `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+
+The UI must call `unlisten()` for every `listen()` on unmount (wrap in a `useTauriEvent`
+hook in `src/lib/events.ts`).
+
+---
+
+## Window capabilities
+
+`src-tauri/capabilities/main.json` (window label `main`): core defaults, `dialog` is
+**not** granted to the webview (dialogs are raised from Rust only), `notification`
+not granted to the webview either, plus `allow-<command>` for every command above.
+
+`src-tauri/capabilities/chart.json` (window label `chart`): **no permissions at all**.
+
+CSP (`tauri.conf.json` → `app.security.csp`):
+- main: `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost`
+- chart window: Tauri v2's CSP setting is **app-wide**, so the main window's CSP must
+  not be loosened for TradingView. Task P2-01 (spike) decides between:
+  A. the chart window loads a local `chart.html` and the CSP for that asset is relaxed
+     only for `https://s3.tradingview.com` and `https://*.tradingview.com`
+     (scripts, frames, connect), if Tauri allows it per asset; or
+  B. the chart window loads TradingView's hosted widget page as an **external URL**
+     (`WebviewUrl::External`), which has no IPC access because no capability lists
+     remote URLs.
+  Whichever works, record it here and in `PLAN.md` §4.5. Never add TradingView domains
+  to the main window's CSP.

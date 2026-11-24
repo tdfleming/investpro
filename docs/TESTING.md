@@ -1,0 +1,158 @@
+# InvestPro: testing and mock server
+
+There is no ClearStreet sandbox. Everything except the final manual live checks runs
+against fakes or a local mock. **No test, script or CI job may ever reach
+`api.clearstreet.com` or `api-dev.clearstreet.com`.**
+
+## 1. Test layers
+
+| Layer | Tool | Where | Talks to |
+|---|---|---|---|
+| Rust unit | `cargo test` | `#[cfg(test)] mod tests` next to the code | `FakeApi`, `FakeDialog`, `FakeClock`, in-memory SQLite |
+| Rust contract | `cargo test --features mock-it -- --ignored` | `src-tauri/tests/contract_*.rs` | Prism mock on `localhost:4010` |
+| Frontend unit | `pnpm test` (vitest + Testing Library + jsdom) | `*.test.ts(x)` beside the file | mocked `src/lib/ipc.ts` |
+| App manual | `pnpm mock` + `pnpm tauri dev` | — | stateful mock on `localhost:4011` |
+| Live manual | the user only | — | production, tiny orders (SAFETY.md §8) |
+
+CI (GitHub Actions, once a remote exists) runs Rust unit + frontend unit + lint on
+Windows, macOS and Linux. Contract tests run on Linux only (needs Node for Prism).
+
+## 2. Rust test seams
+
+All three are traits injected through app state, so production code never checks "am I in
+a test?".
+
+```rust
+// src-tauri/src/clearstreet/api.rs
+#[async_trait::async_trait]
+pub trait ClearStreetApi: Send + Sync {
+    async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Envelope<serde_json::Value>, AppError>;
+    async fn send_json(&self, method: Method, path: &str, body: Option<serde_json::Value>,
+                       guard: Option<&TradingGuard>,  // SAFETY.md S-1
+                       timeout: Duration) -> Result<Envelope<serde_json::Value>, AppError>;
+}
+// Typed helpers (get_positions, preview_orders, …) are free functions taking &dyn ClearStreetApi.
+
+// src-tauri/src/safety/dialog.rs
+pub trait ConfirmDialog: Send + Sync {
+    /// Returns true only if the user pressed the confirm (non-default) button.
+    fn confirm(&self, title: &str, message: &str, safe_label: &str, confirm_label: &str) -> bool;
+}
+
+// src-tauri/src/clock.rs
+pub trait Clock: Send + Sync { fn now(&self) -> DateTime<Utc>; }
+```
+
+`async-trait` is acceptable as a dev convenience; if you'd rather avoid it, use native
+async fn in traits with `Box<dyn …>` replaced by generics. Pick one and stay consistent.
+
+**FakeApi** (`src-tauri/src/testing/fake_api.rs`, `#[cfg(test)]`):
+- `FakeApi::new()` with builder methods: `.with_positions(vec![…])`,
+  `.with_open_orders(vec![…])`, `.with_instrument(core)`, `.with_balances(b)`,
+  `.on_submit(SubmitBehaviour::Ok | Timeout | Drop | RiskReject{subject_index, type} | Status(422))`.
+- Records every call (`calls() -> Vec<RecordedCall { method, path, query, body }>`) so tests
+  can assert "exactly one POST /orders with this body".
+- Fixtures live in `src-tauri/tests/fixtures/*.json`, copied from the spec's examples
+  (small hand-written JSON is fine; don't paste the spec).
+
+**FakeDialog**: scripted answers queue: `FakeDialog::answers([true, false])`; records the
+title/message it was shown so tests can assert dialog text.
+
+**FakeClock**: settable time, `advance(Duration)`.
+
+## 3. Prism (spec-driven mock)
+
+Dev dependency: `@stoplight/prism-cli` (pinned version) in `package.json`.
+
+```json
+"scripts": {
+  "mock:prism": "prism mock -p 4010 --dynamic=false docs/clearstreet-openapi.yaml",
+  "mock:state": "node mock/stateful.mjs",
+  "mock": "concurrently -k \"pnpm mock:prism\" \"pnpm mock:state\""
+}
+```
+(`concurrently` is a dev dependency.) `--dynamic=false` makes Prism return the spec's
+examples, so responses are stable for tests.
+
+Prism checks requests against the spec: a 422 from Prism means **our request is wrong**,
+fix the code, not the mock. It ignores auth content, so any `Bearer` value works.
+
+Phase 1 contract check against real responses (only when the user runs it, with their
+key, never in CI):
+```bash
+prism proxy docs/clearstreet-openapi.yaml https://api.clearstreet.com -p 4020 --errors
+```
+then point a debug build at `http://localhost:4020` and use the app read-only. Prism logs
+any response that doesn't match the spec; copy mismatches into a note for the user.
+
+## 4. Stateful order mock (`mock/stateful.mjs`)
+
+Prism can't remember orders or simulate timeouts, so a tiny Node server (built-in
+`node:http` only, **no dependencies**, ~300 lines) sits in front of it.
+
+- Listens on `http://localhost:4011`. The `mock` build profile's base URL is this.
+- **Handles itself** (in-memory state, per account id):
+  - `POST /v1/accounts/{id}/orders/preview` → one `{ id, preview: {...} }` entry per
+    order; deterministic amounts = quantity × (limit_price or 100.00).
+  - `POST /v1/accounts/{id}/orders` → stores orders with status `NEW`, generates `id`
+    (uuid), copies request `id` into `client_order_id`, returns `{ data: Order[], error:
+    null, metadata: { request_id } }`.
+  - `GET /v1/accounts/{id}/orders` → stored orders; supports `status` and `order_ids`
+    (matching `id` or `client_order_id`) filters.
+  - `PATCH /v1/accounts/{id}/orders/{order_id}` → updates fields, status `NEW`.
+  - `DELETE /v1/accounts/{id}/orders/{order_id}` and `DELETE /v1/accounts/{id}/orders` →
+    status `CANCELED`.
+  - `GET /v1/accounts/{id}/positions` → seeded positions (below), updated when an order
+    is "filled" via the control endpoint.
+  - `POST /v1/accounts/{id}/positions/instructions` → accept, or reject per scenario.
+- **Everything else** is proxied unchanged to Prism on `localhost:4010`.
+- **Control endpoints** (only on the mock):
+  - `POST /__mock/scenario` body `{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false }`
+    - `timeout`: store the orders, then never respond (socket held 60 s) → app must
+      reconcile and find them.
+    - `drop`: store the orders, then destroy the socket → same.
+    - `risk_reject_first`: respond 400 with `details[0].subject = "order:<first id>"`,
+      `type: "BUYING_POWER"`; store the other orders (so reconcile finds them).
+    - `rateLimit: true`: every request returns 429 with `Retry-After: 5`.
+  - `POST /__mock/fill` body `{ "client_order_id": "...", "quantity": "..." }` → partial/
+    full fill, creates an execution and updates positions.
+  - `POST /__mock/reset` → reseed.
+  - `POST /__mock/expire-key` → every request returns 401 until reset.
+- Seed state: account `19816` (margin, `margin_type: REG_T`) with positions AAPL 120 long,
+  XLE 40 short, one TSLA call 2 long; account `22070` (cash, `margin_type: NONE`) empty.
+  Instruments: XLE `EASY_TO_BORROW`, GME `HARD_TO_BORROW`, a `NOT_SHORTABLE` symbol, one
+  `is_short_prohibited: true` symbol. (Instrument/snapshot responses for these symbols are
+  served by the stateful mock too, so short-sale scenarios are testable end to end.)
+
+Write a short `mock/README.md` listing the control endpoints with `curl` examples.
+
+## 5. Frontend tests
+
+- `src/lib/format.test.ts`: every row of UI_SPEC §2's formatting table + negatives,
+  zero, very large values, 4-decimal prices.
+- `src/features/orders/schema.test.ts`: every V-rule (mirrors Rust).
+- Components: each component in UI_SPEC §7 renders its states; `StatusBadge` maps every
+  `OrderStatus`; `Change` shows sign + arrow; `LastUpdated` turns amber when stale.
+- Screens: mock `ipc.ts` with `vi.mock('../lib/ipc')`; assert loading → data, empty, error
+  (shows request ID + Retry).
+- Event hooks: a fake `listen` that captures handlers; assert Query cache updates and
+  that `unlisten` is called on unmount.
+- Accessibility smoke: `@testing-library/jest-dom` + check every button has an accessible
+  name (`getAllByRole('button')` names non-empty).
+
+## 6. Manual test scripts (run before calling a phase done)
+
+**Mock smoke (every phase from 2 on)**
+1. `pnpm mock`, `pnpm tauri dev`. Connect with any key → dashboard shows account 19816.
+2. Search "AAPL" → instrument page → quote updates every few seconds.
+3. Turn on live trading (dialog) → ticket: BUY 1 AAPL LMT 150 → Preview → Submit →
+   dialog → order appears under Open.
+4. `curl -X POST localhost:4011/__mock/scenario -d '{"submit":"timeout"}'` → submit
+   again → row shows UNKNOWN · CHECKING → becomes NEW within ~30 s.
+5. SELL 100 XLE (hold −40 short already) → callout says adds a short; SELL 10 GME →
+   blocked (hard to borrow). Switch to account 22070 → any short blocked (cash account).
+6. Cancel all → dialog lists open orders → all CANCELED.
+7. `curl -X POST localhost:4011/__mock/expire-key` → 401 banner, pollers stop, live
+   trading turns off.
+
+**Live (user only, Phase 3)**: see SAFETY.md §8.

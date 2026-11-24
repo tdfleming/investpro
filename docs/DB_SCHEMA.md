@@ -1,0 +1,147 @@
+# InvestPro: local database
+
+One SQLite file, owned by the Rust core (`src-tauri/src/db.rs`, crate `rusqlite` with the
+`bundled` feature). The webview never touches it.
+
+- Path: `<app_data_dir>/investpro.sqlite3` (`app.path().app_data_dir()`), created with
+  `0600` permissions on Unix.
+- Open once at startup; wrap in `Arc<Mutex<Connection>>` (low traffic; no pool needed).
+  Run DB work in `tokio::task::spawn_blocking`.
+- Pragmas on open: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`.
+- **Never store**: the API key, the passphrase, full account numbers beyond the numeric
+  `account_id` the API returns, or raw `Authorization` headers.
+- Timestamps: TEXT, RFC 3339 UTC (`2026-11-23T14:01:15.123Z`). Money/quantities: TEXT
+  decimal strings. Booleans: INTEGER 0/1.
+
+## Migrations
+
+Files in `src-tauri/migrations/NNNN_name.sql`, embedded with `include_str!`, applied in
+order inside a transaction at startup. Track with `PRAGMA user_version` (set to the last
+applied number). Never edit an applied migration; add a new one.
+
+## `0001_init.sql`
+
+```sql
+-- Orders whose submit outcome is unknown (SAFETY.md §5)
+CREATE TABLE unknown_orders (
+  client_order_id   TEXT PRIMARY KEY,           -- ip-<uuidv7>
+  account_id        INTEGER NOT NULL,
+  draft_json        TEXT NOT NULL,              -- OrderDraft that produced it
+  request_json      TEXT NOT NULL,              -- exact NewOrderRequest sent
+  summary           TEXT NOT NULL,              -- "SELL 10 SPY LMT 575.00 GTC · CLOSE"
+  state             TEXT NOT NULL CHECK (state IN ('checking','found','not_found','dismissed','resubmitted')),
+  attempts          INTEGER NOT NULL DEFAULT 0,
+  broker_order_id   TEXT,                       -- set when found
+  last_error        TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+);
+CREATE INDEX idx_unknown_orders_state ON unknown_orders(state);
+
+-- Every option instruction we sent, including rejections (only returned by POST)
+CREATE TABLE option_instructions (
+  client_instruction_id TEXT PRIMARY KEY,       -- ipi-<uuidv7>
+  account_id            INTEGER NOT NULL,
+  instrument_id         TEXT NOT NULL,
+  osi_symbol            TEXT NOT NULL,          -- exact, padded
+  instruction_type      TEXT NOT NULL CHECK (instruction_type IN ('EXERCISE','DO_NOT_EXERCISE','CONTRARY_EXERCISE')),
+  quantity              TEXT NOT NULL,
+  status                TEXT NOT NULL,          -- API PositionInstructionStatus, or 'REJECTED' / 'UNKNOWN'
+  broker_instruction_id TEXT,
+  rejection_reason      TEXT,
+  rejection_description TEXT,
+  request_id            TEXT,
+  created_at            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
+);
+
+-- Client-side alert rules (PLAN.md §6.9)
+CREATE TABLE alert_rules (
+  id              TEXT PRIMARY KEY,             -- uuid
+  instrument_id   TEXT,                          -- null for portfolio-level rules
+  symbol          TEXT,
+  kind            TEXT NOT NULL CHECK (kind IN ('price_above','price_below','pct_move','position_pnl_above','position_pnl_below')),
+  value           TEXT NOT NULL,                 -- decimal string (price, % as "5" for 5%, or money)
+  repeat          TEXT NOT NULL CHECK (repeat IN ('once','every_time')),
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  last_fired_at   TEXT,
+  last_value      TEXT,                          -- value that fired it
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+-- Append-only audit trail of gated actions (SAFETY.md S-16). Never UPDATE except to
+-- fill outcome columns of the row this process just inserted; never DELETE.
+CREATE TABLE audit_log (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  at              TEXT NOT NULL,
+  account_id      INTEGER,
+  action          TEXT NOT NULL CHECK (action IN (
+                    'preview','submit_started','submit_finished','replace','cancel','cancel_all',
+                    'instruction','live_on','live_off','dialog_declined','reconcile','key_connected','key_forgotten')),
+  token           TEXT,                          -- preview token, if any
+  client_ids      TEXT,                          -- JSON array of client order/instruction ids
+  summary         TEXT,                          -- human-readable lines
+  outcome         TEXT,                          -- 'ok' | 'rejected' | 'unknown' | 'error' | 'declined'
+  request_id      TEXT,
+  detail_json     TEXT                           -- redacted response/error detail
+);
+CREATE INDEX idx_audit_at ON audit_log(at);
+
+-- Small key/value store for non-secret Rust-side state (not user settings)
+CREATE TABLE kv (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+-- Keys used: 'last_expiry_reminder_date' (YYYY-MM-DD)
+```
+
+## Where other data lives
+
+| Data | Where |
+|---|---|
+| API key | OS keychain via `keyring` (service `com.investpro.app`, user `clearstreet-api-key`); Linux fallback file `<app_data_dir>/key.enc` (Argon2id + XChaCha20-Poly1305, 0600) |
+| User settings (`Settings` in `IPC.md`) | `tauri-plugin-store`, file `settings.json` |
+| Live trading flag | memory only |
+| Preview tokens / stored batches | memory only (`HashMap<String, StoredBatch>` behind a `Mutex`), swept every 10 s |
+| Watchlists, saved screeners | ClearStreet (server side) |
+| Logs | `<app_log_dir>/investpro.log`, rotated daily, keep 7 files; key and `Authorization` redacted |
+
+## Retention
+- `audit_log`: keep forever (it's small). Settings has no "clear" for it in v1.
+- `unknown_orders`: rows in `found`/`dismissed`/`resubmitted` older than 30 days are
+  deleted at startup.
+- `option_instructions`: keep 1 year.
+
+## Rust API (`db.rs`)
+
+Implement these functions (one file, plain SQL, each with a unit test using an in-memory
+DB `Connection::open_in_memory()` + migrations):
+
+```rust
+pub fn open(path: &Path) -> Result<Db, AppError>;
+pub fn migrate(conn: &mut Connection) -> Result<(), AppError>;
+
+pub fn insert_unknown_order(db: &Db, row: &UnknownOrder) -> Result<(), AppError>;
+pub fn update_unknown_order_state(db: &Db, client_order_id: &str, state: UnknownState,
+                                  broker_order_id: Option<&str>, attempts: u32) -> Result<(), AppError>;
+pub fn list_unknown_orders(db: &Db, states: &[UnknownState]) -> Result<Vec<UnknownOrder>, AppError>;
+
+pub fn insert_instruction(db: &Db, row: &OptionInstructionRow) -> Result<(), AppError>;
+pub fn update_instruction(db: &Db, client_instruction_id: &str, status: &str,
+                          broker_id: Option<&str>, rejection: Option<(&str, &str)>) -> Result<(), AppError>;
+pub fn list_instructions(db: &Db, account_id: i64) -> Result<Vec<OptionInstructionRow>, AppError>;
+
+pub fn list_alerts(db: &Db) -> Result<Vec<AlertRule>, AppError>;
+pub fn upsert_alert(db: &Db, rule: &AlertRule) -> Result<(), AppError>;
+pub fn delete_alert(db: &Db, id: &str) -> Result<(), AppError>;
+pub fn mark_alert_fired(db: &Db, id: &str, at: &str, value: &str) -> Result<(), AppError>;
+
+pub fn audit(db: &Db, entry: &AuditEntry) -> Result<i64, AppError>;           // returns row id
+pub fn audit_outcome(db: &Db, id: i64, outcome: &str, request_id: Option<&str>,
+                     detail_json: Option<&str>) -> Result<(), AppError>;
+
+pub fn kv_get(db: &Db, key: &str) -> Result<Option<String>, AppError>;
+pub fn kv_set(db: &Db, key: &str, value: &str) -> Result<(), AppError>;
+pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError>;
+```
