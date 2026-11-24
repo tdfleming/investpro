@@ -1,7 +1,9 @@
+pub mod clearstreet;
 pub mod commands;
 pub mod config;
 pub mod error;
 pub mod logging;
+pub mod safety;
 
 use tauri::Manager;
 

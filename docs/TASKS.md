@@ -124,7 +124,11 @@ results, anything you couldn't verify, and any doc you think is wrong.
      (session module will stop pollers). 403 → `Forbidden`. 429 → `RateLimited`, honour
      `Retry-After` seconds if present else 5 s; the shared limiter pauses all requests
      until then and emits `rate-limited`.
-  5. `send_json` (POST/PATCH/DELETE) never retries; timeout passed by caller.
+  5. `send_json` (POST/PATCH/DELETE) never retries; timeout passed by caller. It takes
+     `guard: Option<&TradingGuard>` and refuses the five order-changing endpoints
+     without one (SAFETY.md S-1); `TradingGuard` lives in `safety/mod.rs`. 4xx other than
+     401/403/429 return `Ok(envelope)` with `http_status` set so callers can read
+     `error.details`.
   6. Shared rate limiter: token bucket, default 8 requests/s, burst 16, every request
      awaits it.
   7. `pagination.rs`: `async fn fetch_all<T>(api, path, query, page_size) -> Vec<T>`
@@ -408,7 +412,7 @@ account and balance.
 - **Depends on**: P3-04, P3-05, P0-07
 - **Read**: SAFETY.md §4 (all), §1 S-1/S-4/S-5/S-16, UI_SPEC §6.3
 - **Files**: `src-tauri/src/safety/{submit.rs,trading.rs}`, `src-tauri/src/commands/orders.rs` (`submit_batch`)
-- **Done when**: `TradingGuard` exists per SAFETY.md S-1 (send_json in P0-05 gains the guard check now); tests `s1_*`, `s2_*`, `s4_*`, `s5_*`, `s12_*` and all four response-mapping
+- **Done when**: `TradingGuard` is used per SAFETY.md S-1 (the guard type and the client check already exist since P0-05; `safety/trading.rs` is the first real caller of `TradingGuard::new`); tests `s1_*`, `s2_*`, `s4_*`, `s5_*`, `s12_*` and all four response-mapping
   tests; audit rows written; module privacy makes `trading.rs` unreachable outside
   `safety` (a compile-fail comment/test isn't required, but grep shows no other caller).
 

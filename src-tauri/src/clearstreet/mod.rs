@@ -1,0 +1,15 @@
+//! ClearStreet Trading API client (PLAN.md §5).
+
+pub mod api;
+pub mod client;
+pub mod envelope;
+pub mod pagination;
+pub mod rate_limit;
+
+#[cfg(test)]
+pub(crate) mod test_server;
+
+pub use api::ClearStreetApi;
+pub use client::HttpClient;
+pub use envelope::{ApiError, Envelope, ResponseMetadata};
+pub use rate_limit::RateLimiter;

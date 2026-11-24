@@ -31,6 +31,9 @@ pub trait ClearStreetApi: Send + Sync {
                        guard: Option<&TradingGuard>,  // SAFETY.md S-1
                        timeout: Duration) -> Result<Envelope<serde_json::Value>, AppError>;
 }
+// send_json: Ok(envelope) whenever ClearStreet answered with 2xx or a 4xx other than
+// 401/403/429 (envelope.error + envelope.http_status tell which); Err for 401, 403, 429,
+// 5xx, transport errors and Blocked (no TradingGuard). Never retried.
 // Typed helpers (get_positions, preview_orders, …) are free functions taking &dyn ClearStreetApi.
 
 // src-tauri/src/safety/dialog.rs
