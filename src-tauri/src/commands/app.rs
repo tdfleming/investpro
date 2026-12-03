@@ -1,9 +1,13 @@
-//! `commands/app.rs` group (docs/IPC.md). More commands (settings, chart window, logs)
-//! arrive in later tasks.
+//! `commands/app.rs` group (docs/IPC.md). More commands (chart window, logs) arrive in
+//! later tasks.
 
 use serde::Serialize;
+use tauri::State;
 
 use crate::config;
+use crate::error::AppError;
+use crate::settings::{Settings, SettingsPatch};
+use crate::state::AppState;
 
 /// Payload of `get_build_info`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -28,6 +32,23 @@ pub fn build_info() -> BuildInfo {
 #[tauri::command]
 pub fn get_build_info() -> BuildInfo {
     build_info()
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings.get()
+}
+
+#[tauri::command]
+pub async fn update_settings(
+    patch: SettingsPatch,
+    state: State<'_, AppState>,
+) -> Result<Settings, AppError> {
+    let settings = state.settings.clone();
+    // Saving writes settings.json: keep the file IO off the async runtime.
+    tokio::task::spawn_blocking(move || settings.update(&patch))
+        .await
+        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
 }
 
 #[cfg(test)]

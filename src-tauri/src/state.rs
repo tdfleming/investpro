@@ -5,11 +5,13 @@ use std::sync::Arc;
 use crate::clearstreet::HttpClient;
 use crate::safety::dialog::ConfirmDialog;
 use crate::session::Session;
+use crate::settings::SettingsService;
 
 pub struct AppState {
     pub session: Arc<Session>,
     pub api: Arc<HttpClient>,
     pub dialog: Arc<dyn ConfirmDialog>,
+    pub settings: Arc<SettingsService>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }
