@@ -92,8 +92,29 @@ real account and refreshes.
 
 ## Findings
 
-_(filled in after the run)_
+Run on 2026-12-05 (Saturday, market closed) against a new, unfunded account with no
+trades.
+
+**Pass A (Prism proxy):** every call returned 200 from production, and Prism logged no
+spec violations. Covered: `GET /v1/accounts`, `/balances`, `/positions`, `/executions`,
+`/portfolio-history` (all four ranges: 1D, 1W, 1M, YTD) and
+`/v1/calendars/market-hours`. The app logged no decode errors or warnings.
+
+**Pass B (prod build):** connected to `api.clearstreet.com`, and the user confirmed the
+account number is correct. The app logged no errors or warnings.
+
+**No model changes needed.**
+
+**Not yet covered**, because the account has no money, positions or fills:
+
+- How real non-empty `positions` and `executions` items decode (including OSI symbols).
+- Non-zero balance fields.
+- History values.
+- Seeing the open-market 5 s refresh.
+
+Re-run Pass A once the account is funded and has a position. That's a 2-minute check,
+and the Phase 3 manual testing will exercise it anyway.
 
 | Endpoint | Field | Spec says | Live API returns | Fix |
 |---|---|---|---|---|
-| | | | | |
+| (none found) | | | | |
