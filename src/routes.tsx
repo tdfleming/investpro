@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
@@ -7,6 +8,12 @@ import { useSessionStore } from "./features/shell/sessionStore";
 import { fmtAccount, fmtMoney, fmtSignedMoney } from "./lib/format";
 import { getBalances } from "./lib/ipc";
 import { toAppError } from "./lib/types";
+
+// Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
+// production builds, so this lazy import (and the gallery code) is dropped from the bundle.
+const ComponentGallery = import.meta.env.DEV
+  ? lazy(() => import("./features/dev/ComponentGallery"))
+  : null;
 
 /** Temporary Portfolio page for P0-12 (replaced by full dashboard in P1-04). */
 function TempPortfolioPage() {
@@ -124,6 +131,16 @@ export function AppRoutes() {
       <Route path="/connect" element={<ConnectPage />} />
       <Route path="/connect/passphrase" element={<PassphrasePage />} />
       <Route path="/unlock" element={<UnlockPage />} />
+      {ComponentGallery && (
+        <Route
+          path="/dev/components"
+          element={
+            <Suspense fallback={null}>
+              <ComponentGallery />
+            </Suspense>
+          }
+        />
+      )}
 
       <Route element={<Shell />}>
         <Route path="/" element={<Navigate to="/portfolio" replace />} />
