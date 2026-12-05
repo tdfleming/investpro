@@ -298,12 +298,31 @@ not granted to the webview either, plus `allow-<command>` for every command abov
 CSP (`tauri.conf.json` → `app.security.csp`):
 - main: `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost`
 - chart window: Tauri v2's CSP setting is **app-wide**, so the main window's CSP must
-  not be loosened for TradingView. Task P2-01 (spike) decides between:
-  A. the chart window loads a local `chart.html` and the CSP for that asset is relaxed
-     only for `https://s3.tradingview.com` and `https://*.tradingview.com`
-     (scripts, frames, connect), if Tauri allows it per asset; or
-  B. the chart window loads TradingView's hosted widget page as an **external URL**
-     (`WebviewUrl::External`), which has no IPC access because no capability lists
-     remote URLs.
-  Whichever works, record it here and in `PLAN.md` §4.5. Never add TradingView domains
-  to the main window's CSP.
+  not be loosened for TradingView. **Decided in P2-01: option A, served from Rust**
+  (details and evidence in `docs/notes/p2-01-chart-spike.md`):
+  - Tauri config has no per-asset CSP, so the chart page is not a Vite/`tauri://`
+    asset. `src-tauri/src/chart.rs` serves it from its own URI scheme, registered with
+    `register_uri_scheme_protocol("chart", …)`: `chart://localhost/?symbol=NASDAQ:AAPL[&interval=D]`
+    (Windows/Android: `http://chart.localhost/…`). Tauri's `app.security.csp` never
+    applies to that scheme; the response carries its own header:
+    `default-src 'none'; script-src https://s3.tradingview.com; frame-src https://www.tradingview-widget.com https://s.tradingview.com; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`
+  - The page has no script of its own. It contains TradingView's
+    `embed-widget-advanced-chart.js` `<script src>` whose JSON body is the widget
+    config (built in Rust from a validated `EXCHANGE:TICKER` symbol), which creates a
+    cross-origin iframe on `www.tradingview-widget.com`. Invalid symbols render
+    "No chart available for {SYMBOL}." Footer: "Chart data: TradingView. May differ
+    from ClearStreet prices."
+  - The window label is `chart` (capability with no permissions). The page counts as
+    a *local* origin to Tauri, so `window.__TAURI_INTERNALS__` **is** defined in it,
+    but every `invoke` (app commands, `core:*`, plugins, `event.listen`) is rejected by
+    the ACL. The TradingView iframe gets no Tauri globals (init scripts are main-frame
+    only) and is a remote origin besides.
+  - The window may only navigate (top level or frames) to the chart page,
+    `www.tradingview-widget.com` and `s.tradingview.com`; new-window requests are
+    denied (`chart::build_window`).
+  - Because the chart window can't `listen`, the main window can't push it events:
+    change the symbol by navigating the window to a new `chart::page_url(…)`.
+  - Rejected option B (TradingView's hosted page as an external URL) was not needed;
+    it would lose our footer and "No chart available" page.
+  Never add TradingView domains to the main window's CSP, and never grant the `chart`
+  window a permission or add a capability whose `windows` matches it (e.g. `"*"`).

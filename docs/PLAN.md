@@ -142,8 +142,17 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
    (`DELETE /v1/accounts/{id}/orders`) behind its own native confirm.
 5. **Chart isolation:** the TradingView widget script is remote code, so it runs in a
    **separate window with no Tauri capabilities** and its own CSP that only allows
-   TradingView's domains. The main window sends it only the symbol to show (via a Rust
-   event or the window URL). It can't call commands or see account data.
+   TradingView's domains. The main window sends it only the symbol to show, via the
+   window URL. It can't call commands or see account data.
+   **Chosen in P2-01 (option A, served from Rust):** the page is served by
+   `src-tauri/src/chart.rs` from a custom URI scheme (`chart://localhost/?symbol=…`)
+   with its own CSP header allowing only `s3.tradingview.com` (script) and
+   `www.tradingview-widget.com` / `s.tradingview.com` (frames); Tauri's app-wide CSP
+   (main window) is unchanged. The `chart` window has no permissions, so every
+   `invoke` is rejected by the ACL (`__TAURI_INTERNALS__` exists but is useless);
+   navigation is limited to those origins and new windows are denied. It can't
+   `listen` to events, so symbol changes navigate the window to a new URL. See
+   `IPC.md` § Window capabilities and `docs/notes/p2-01-chart-spike.md`.
 6. **Key lifecycle:** keys expire and can't be refreshed through the API. On `401`,
    stop the pollers, show "Key expired or revoked, paste a new one", and never retry.
    If expiry can be read from the JWT `exp` claim, warn 7 days ahead.
