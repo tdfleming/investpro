@@ -22,11 +22,13 @@ describe("ipc", () => {
     await ipc.getSettings();
     await ipc.updateSettings({ density: "comfortable" });
     await ipc.getBalances();
+    await ipc.getMarketStatus();
     expect(invoke).toHaveBeenNthCalledWith(1, "get_settings");
     expect(invoke).toHaveBeenNthCalledWith(2, "update_settings", {
       patch: { density: "comfortable" },
     });
     expect(invoke).toHaveBeenNthCalledWith(3, "get_balances");
+    expect(invoke).toHaveBeenNthCalledWith(4, "get_market_status");
   });
 });
 

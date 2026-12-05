@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::clearstreet::HttpClient;
+use crate::pollers::PollerHub;
 use crate::safety::dialog::ConfirmDialog;
 use crate::session::Session;
 use crate::settings::SettingsService;
@@ -12,6 +13,7 @@ pub struct AppState {
     pub api: Arc<HttpClient>,
     pub dialog: Arc<dyn ConfirmDialog>,
     pub settings: Arc<SettingsService>,
+    pub pollers: Arc<PollerHub>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

@@ -152,3 +152,36 @@ export type AccountBalances = {
     usage?: { total: string; used: string } | null;
   } | null;
 };
+
+export type MarketSessionType = "overnight" | "pre_market" | "regular" | "after_hours" | "other";
+
+export type SessionSchedule = {
+  open: string;
+  close: string;
+  time_until_open?: string | null;
+  time_until_close?: string | null;
+};
+
+export type TradingSessions = {
+  overnight?: SessionSchedule | null;
+  pre_market?: SessionSchedule | null;
+  regular?: SessionSchedule | null;
+  after_hours?: SessionSchedule | null;
+  maintenance?: SessionSchedule | null;
+};
+
+/** Mirrors Rust `MarketHoursDetail` (GET /v1/calendars/market-hours). */
+export type MarketHoursDetail = {
+  market: "us_equities" | "us_options" | "other";
+  market_name: string;
+  date: string;
+  timezone: string;
+  current_time: string;
+  status: {
+    is_open: boolean;
+    day_type: "TRADING_DAY" | "EARLY_CLOSE" | "HOLIDAY" | "WEEKEND" | "OTHER";
+    current_session?: MarketSessionType | null;
+  };
+  today_sessions: TradingSessions;
+  next_sessions: TradingSessions;
+};

@@ -46,9 +46,11 @@ pub async fn update_settings(
 ) -> Result<Settings, AppError> {
     let settings = state.settings.clone();
     // Saving writes settings.json: keep the file IO off the async runtime.
-    tokio::task::spawn_blocking(move || settings.update(&patch))
+    let updated = tokio::task::spawn_blocking(move || settings.update(&patch))
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
+        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))??;
+    state.pollers.set_tray_mode(updated.tray_mode);
+    Ok(updated)
 }
 
 #[cfg(test)]

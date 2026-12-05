@@ -22,6 +22,7 @@ vi.mock("./lib/ipc", () => ({
   forgetKey: vi.fn(),
   selectAccount: vi.fn(),
   getBalances: vi.fn(),
+  getMarketStatus: vi.fn(),
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
 }));
@@ -75,6 +76,18 @@ describe("App session routing and screens", () => {
       version: "0.1.0",
       build: "mock",
       host: "localhost:4011",
+    });
+    vi.mocked(ipc.getMarketStatus).mockResolvedValue({
+      market: "us_equities",
+      market_name: "US Equities",
+      date: "2026-12-04",
+      timezone: "America/New_York",
+      current_time: "2026-12-04T15:30:00Z",
+      status: { is_open: true, day_type: "TRADING_DAY", current_session: "regular" },
+      today_sessions: {
+        regular: { open: "2026-12-04T14:30:00Z", close: "2026-12-04T21:00:00Z" },
+      },
+      next_sessions: {},
     });
   });
 
