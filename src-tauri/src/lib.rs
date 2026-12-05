@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod keystore;
 pub mod logging;
+pub mod option_chain;
 pub mod pollers;
 pub mod safety;
 pub mod session;
@@ -193,6 +194,8 @@ pub fn run() {
             commands::market::search_instruments,
             commands::market::get_instrument,
             commands::market::get_borrow_rate,
+            commands::market::get_option_expiries,
+            commands::market::get_option_chain,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,

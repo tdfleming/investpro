@@ -19,6 +19,8 @@
     "allow-search-instruments",
     "allow-get-instrument",
     "allow-get-borrow-rate",
+    "allow-get-option-expiries",
+    "allow-get-option-chain",
     "allow-get-session-state",
     "allow-connect-account",
     "allow-set-key-file-passphrase",

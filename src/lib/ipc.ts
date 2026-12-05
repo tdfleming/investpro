@@ -10,6 +10,7 @@ import type {
   Instrument,
   InstrumentCore,
   MarketHoursDetail,
+  OptionChain,
   PortfolioHistorySegment,
   Position,
   SessionState,
@@ -64,3 +65,9 @@ export const getInstrument = (instrumentId: string) =>
 /** Borrow rate as a percent string ("0.30" means 0.30%), or null when none is cached. */
 export const getBorrowRate = (instrumentId: string) =>
   invoke<string | null>("get_borrow_rate", { instrumentId });
+/** Distinct contract expiries (YYYY-MM-DD, ascending) for an underlying instrument. */
+export const getOptionExpiries = (underlyingId: string) =>
+  invoke<string[]>("get_option_expiries", { underlyingId });
+/** Contracts + snapshots for one underlying and expiry. */
+export const getOptionChain = (underlyingId: string, expiry: string) =>
+  invoke<OptionChain>("get_option_chain", { underlyingId, expiry });

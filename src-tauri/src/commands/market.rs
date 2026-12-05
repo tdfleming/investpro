@@ -40,6 +40,25 @@ pub fn set_quote_subscriptions(
     crate::pollers::quotes::set_subscriptions(&state.quotes, &state.pollers, &owner, instrument_ids)
 }
 
+/// `get_option_expiries` (docs/IPC.md): distinct contract expiries for an underlying.
+#[tauri::command]
+pub async fn get_option_expiries(
+    state: State<'_, AppState>,
+    underlying_id: String,
+) -> Result<Vec<chrono::NaiveDate>, AppError> {
+    crate::option_chain::fetch_option_expiries(state.api.as_ref(), &underlying_id).await
+}
+
+/// `get_option_chain` (docs/IPC.md): contracts + snapshots for one underlying and expiry.
+#[tauri::command]
+pub async fn get_option_chain(
+    state: State<'_, AppState>,
+    underlying_id: String,
+    expiry: String,
+) -> Result<crate::option_chain::OptionChain, AppError> {
+    crate::option_chain::fetch_option_chain(state.api.as_ref(), &underlying_id, &expiry).await
+}
+
 // ---------------------------------------------------------------------------------------
 // Instrument search, detail and borrow rate (task P2-02)
 // ---------------------------------------------------------------------------------------

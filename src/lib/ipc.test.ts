@@ -99,3 +99,18 @@ describe("market wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(3, "get_borrow_rate", { instrumentId: "abc" });
   });
 });
+
+describe("option chain wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("pass the underlying and expiry in camelCase", async () => {
+    invoke.mockResolvedValue([]);
+    await ipc.getOptionExpiries("tsla-id");
+    await ipc.getOptionChain("tsla-id", "2027-01-15");
+    expect(invoke).toHaveBeenNthCalledWith(1, "get_option_expiries", { underlyingId: "tsla-id" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "get_option_chain", {
+      underlyingId: "tsla-id",
+      expiry: "2027-01-15",
+    });
+  });
+});

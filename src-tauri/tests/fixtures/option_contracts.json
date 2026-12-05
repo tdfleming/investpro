@@ -1,0 +1,46 @@
+{
+  "OptionsContracts": {
+    "data": [
+      {
+        "contract_type": "CALL",
+        "currency": "USD",
+        "exchange": "BATO",
+        "exercise_style": "AMERICAN",
+        "expiry": "2026-03-20",
+        "id": "b6f4b5e2-94a8-4fe4-9a85-2b4a81d30cc5",
+        "is_liquidation_only": false,
+        "is_marginable": false,
+        "is_tradable": true,
+        "listing_type": "STANDARD",
+        "multiplier": "100",
+        "strike_price": "180",
+        "symbol": "AAPL  260320C00180000",
+        "underlying_instrument_id": "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8",
+        "underlying_instrument_type": "COMMON_STOCK"
+      },
+      {
+        "contract_type": "PUT",
+        "currency": "USD",
+        "exchange": "BATO",
+        "exercise_style": "AMERICAN",
+        "expiry": "2026-03-20",
+        "id": "c7e5c6f3-a5b9-5bf5-0b96-3c5b92e41dd6",
+        "is_liquidation_only": false,
+        "is_marginable": false,
+        "is_tradable": true,
+        "listing_type": "STANDARD",
+        "multiplier": "100",
+        "strike_price": "180",
+        "symbol": "AAPL  260320P00180000",
+        "underlying_instrument_id": "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8",
+        "underlying_instrument_type": "COMMON_STOCK"
+      }
+    ],
+    "metadata": {
+      "page_number": 1,
+      "request_id": "c2d0429d-c629-4ee1-b719-df007157f3bb",
+      "total_items": 2,
+      "total_pages": 1
+    }
+  }
+}

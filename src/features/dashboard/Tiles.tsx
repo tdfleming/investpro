@@ -1,7 +1,7 @@
 import { Change, decimalSign, Skeleton, Tile } from "../../components";
 import { fmtMoney, fmtPctRaw, fmtQty } from "../../lib/format";
 import type { AccountBalances, MarginType } from "../../lib/types";
-import { ratioPercent } from "./decimal";
+import { ratioPercent } from "../../lib/decimal";
 
 const MARGIN_LABEL: Record<MarginType, string> = {
   NONE: "Cash",

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 
-import { INSTRUMENT_IDS, TSLA_CALL_OSI } from "./seed.mjs";
+import { INSTRUMENT_IDS, TSLA_CALL_OSI, TSLA_OPTION_EXPIRIES } from "./seed.mjs";
 import { RATE_LIMIT_RETRY_AFTER_SECS, createMockHandler } from "./stateful.mjs";
 
 /** Invokes the handler in-process without opening sockets. */
@@ -262,5 +262,74 @@ describe("rateLimit scenario (P1-05)", () => {
     assert.equal(later.status, 400);
     assert.match(later.json.error.message, /P3-01/);
     assert.deepEqual(getScenario(), { rateLimit: false });
+  });
+});
+
+describe("TSLA option chain (P2-05)", () => {
+  const noProxy = { proxy: () => assert.fail("should be served by the mock, not Prism") };
+
+  it("lists contracts for both expiries with exact OSI symbols", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, {
+      url: `/v1/instruments/options/contracts?underlying_instrument_id=${INSTRUMENT_IDS.TSLA}`,
+      headers: AUTH,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.length, 20);
+    assert.deepEqual([...new Set(res.json.data.map((c) => c.expiry))], TSLA_OPTION_EXPIRIES);
+    const call = res.json.data.find((c) => c.symbol === TSLA_CALL_OSI);
+    assert.equal(call.id, INSTRUMENT_IDS.TSLA_CALL, "the seeded call is part of the chain");
+    assert.equal(call.symbol.length, 21);
+    assert.ok(res.json.data.every((c) => typeof c.strike_price === "string"));
+  });
+
+  it("filters by expiry and contract type, and accepts the ticker", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, {
+      url: "/v1/instruments/options/contracts?underlying_instrument_id=TSLA&expiry=2027-02-19&contract_type=PUT",
+      headers: AUTH,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.length, 5);
+    assert.ok(res.json.data.every((c) => c.expiry === "2027-02-19" && c.contract_type === "PUT"));
+  });
+
+  it("requires exactly one identifier", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, { url: "/v1/instruments/options/contracts", headers: AUTH });
+    assert.equal(res.status, 400);
+  });
+
+  it("serves chain-mode snapshots for one expiry, keeping the seeded call quote", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, {
+      url: `/v1/market-data/snapshot?underlying_instrument_id=${INSTRUMENT_IDS.TSLA}&expiry=2027-01-15`,
+      headers: AUTH,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.length, 10);
+    const call = res.json.data.find((s) => s.instrument_id === INSTRUMENT_IDS.TSLA_CALL);
+    assert.equal(call.last_quote.bid, "3.95");
+    assert.ok(res.json.data.every((s) => s.symbol.startsWith("TSLA  2701")));
+  });
+
+  it("proxies underliers without a seeded chain to Prism", async () => {
+    let proxied = 0;
+    const { handler } = createMockHandler({
+      proxy: (_req, res) => {
+        proxied += 1;
+        res.writeHead(200);
+        res.end("{}");
+      },
+    });
+    await invoke(handler, {
+      url: `/v1/instruments/options/contracts?underlying_instrument_id=${INSTRUMENT_IDS.AAPL}`,
+      headers: AUTH,
+    });
+    await invoke(handler, {
+      url: `/v1/market-data/snapshot?underlying_instrument_id=${INSTRUMENT_IDS.AAPL}&expiry=2026-03-20`,
+      headers: AUTH,
+    });
+    assert.equal(proxied, 2);
   });
 });

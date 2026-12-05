@@ -187,6 +187,10 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
     );
   }
 
+  function contractsFor(underlyingId) {
+    return state.optionContracts.filter((c) => c.underlying_instrument_id === underlyingId);
+  }
+
   function handleControl(method, pathname, res) {
     if (method === "POST" && pathname === "/__mock/reset") {
       state = createSeedState();
@@ -350,6 +354,45 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       return true;
     }
 
+    // GET /v1/instruments/options/contracts (seeded chains only; other underliers go to Prism,
+    // whose spec example is an AAPL chain). One page; `expiry` / `contract_type` filter.
+    if (
+      method === "GET" &&
+      segs.length === 4 &&
+      segs[0] === "v1" &&
+      segs[1] === "instruments" &&
+      segs[2] === "options" &&
+      segs[3] === "contracts"
+    ) {
+      const underlierParam = params.get("underlying_instrument_id") ?? params.get("root");
+      const contractIds = getListParam(params, "contract_ids");
+      if ((underlierParam === null) === (contractIds.length === 0)) {
+        sendApiError(
+          res,
+          400,
+          "Exactly one identifier must be provided: root, underlying_instrument_id, or contract_ids",
+        );
+        return true;
+      }
+      let items;
+      if (underlierParam !== null) {
+        const underlier = findInstrument(underlierParam);
+        items = underlier ? contractsFor(underlier.id) : [];
+        if (items.length === 0) return false;
+      } else {
+        items = state.optionContracts.filter(
+          (c) => contractIds.includes(c.id) || contractIds.includes(c.symbol),
+        );
+        if (items.length === 0) return false;
+      }
+      const expiry = params.get("expiry");
+      if (expiry) items = items.filter((c) => c.expiry === expiry);
+      const type = params.get("contract_type");
+      if (type) items = items.filter((c) => c.contract_type === type);
+      sendJson(res, 200, envelope(items));
+      return true;
+    }
+
     // GET /v1/instruments/{instrument_id} (only for seeded instruments; unknown paths go to Prism)
     if (
       method === "GET" &&
@@ -366,7 +409,7 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       return false;
     }
 
-    // GET /v1/market-data/snapshot (serve seeded IDs; proxy option-chain or unknown IDs to Prism)
+    // GET /v1/market-data/snapshot (seeded IDs and seeded chains; anything else goes to Prism)
     if (
       method === "GET" &&
       segs.length === 3 &&
@@ -375,7 +418,19 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       segs[2] === "snapshot"
     ) {
       if (params.has("underlying_instrument_id")) {
-        return false;
+        // Chain mode: serve seeded chains (TSLA); other underliers go to Prism.
+        const underlier = findInstrument(params.get("underlying_instrument_id") ?? "");
+        const expiry = params.get("expiry");
+        const seeded = underlier ? contractsFor(underlier.id) : [];
+        if (!expiry || seeded.length === 0) {
+          return false;
+        }
+        const chain = seeded
+          .filter((c) => c.expiry === expiry)
+          .map((c) => state.snapshots[c.id])
+          .filter(Boolean);
+        sendJson(res, 200, envelope(chain));
+        return true;
       }
       const ids = getListParam(params, "instrument_ids");
       if (ids.length === 0) {

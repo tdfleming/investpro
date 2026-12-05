@@ -18,6 +18,8 @@ const COMMANDS: &[&str] = &[
     "search_instruments",
     "get_instrument",
     "get_borrow_rate",
+    "get_option_expiries",
+    "get_option_chain",
     "get_session_state",
     "connect_account",
     "set_key_file_passphrase",
