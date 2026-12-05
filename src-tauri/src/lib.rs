@@ -5,6 +5,7 @@ pub mod db;
 pub mod error;
 pub mod keystore;
 pub mod logging;
+pub mod pollers;
 pub mod safety;
 pub mod session;
 pub mod settings;
@@ -17,8 +18,9 @@ use tauri_plugin_store::StoreExt as _;
 
 use crate::clearstreet::{HttpClient, RateLimiter};
 use crate::keystore::KeyBackend;
+use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
-use crate::session::{Emitter, KeyHolder, Session};
+use crate::session::{Emitter, KeyHolder, Session, SessionState};
 use crate::settings::SettingsService;
 use crate::state::AppState;
 
@@ -40,9 +42,30 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let backend = KeyBackend::detect(&app.path().app_data_dir()?);
     let uses_key_file = matches!(backend, KeyBackend::File(_));
 
+    let store = app.store(settings::SETTINGS_FILE)?;
+    let settings = Arc::new(SettingsService::load(store));
+
+    let health_handle = handle.clone();
+    let health_emit: HealthEmitter = Arc::new(move |health| {
+        if let Err(e) = health_handle.emit("poller-health", health) {
+            tracing::warn!(error = %e, "couldn't emit poller-health");
+        }
+    });
+    // Pollers start paused until the session reaches Connected.
+    let pollers = Arc::new(PollerHub::new_paused(health_emit));
+    pollers.set_tray_mode(settings.get().tray_mode);
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
+    let emit_pollers = pollers.clone();
     let emit: Emitter = Arc::new(move |state| {
+        match state {
+            SessionState::Connected { .. } => emit_pollers.resume_all(),
+            SessionState::NoKey
+            | SessionState::Locked
+            | SessionState::NeedsPassphrase
+            | SessionState::Expired => emit_pollers.pause_all(),
+        }
         if let Err(e) = emit_handle.emit("session-changed", state) {
             tracing::warn!(error = %e, "couldn't emit session-changed");
         }
@@ -63,16 +86,38 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(RateLimiter::default()),
     )?);
     let hook_session = session.clone();
-    api.set_on_unauthorized(Arc::new(move || hook_session.on_unauthorized()));
+    let hook_pollers = pollers.clone();
+    api.set_on_unauthorized(Arc::new(move || {
+        hook_pollers.pause_all();
+        hook_session.on_unauthorized();
+    }));
 
-    let store = app.store(settings::SETTINGS_FILE)?;
-    let settings = Arc::new(SettingsService::load(store));
+    let rl_handle = handle.clone();
+    api.set_on_rate_limited(Arc::new(move |pause| {
+        let until =
+            (chrono::Utc::now() + chrono::Duration::seconds(pause.as_secs() as i64)).to_rfc3339();
+        if let Err(e) = rl_handle.emit("rate-limited", serde_json::json!({ "until": until })) {
+            tracing::warn!(error = %e, "couldn't emit rate-limited");
+        }
+    }));
+
+    let clock_handle = handle.clone();
+    pollers::clock::register_clock_poller(
+        pollers.clone(),
+        api.clone(),
+        Arc::new(move |status| {
+            if let Err(e) = clock_handle.emit("market-status", status) {
+                tracing::warn!(error = %e, "couldn't emit market-status");
+            }
+        }),
+    );
 
     app.manage(AppState {
         session,
         api,
         dialog: Arc::new(TauriConfirmDialog(handle)),
         settings,
+        pollers,
         uses_key_file,
     });
     Ok(())
@@ -88,12 +133,31 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            let Some(state) = window.try_state::<AppState>() else {
+                return;
+            };
+            match event {
+                tauri::WindowEvent::Focused(true) => state.pollers.set_window_hidden(false),
+                tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_) => {
+                    let hidden = !window.is_visible().unwrap_or(true)
+                        || window.is_minimized().unwrap_or(false);
+                    state.pollers.set_window_hidden(hidden);
+                }
+                tauri::WindowEvent::Destroyed => state.pollers.pause_all(),
+                _ => {}
+            }
+        })
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::accounts::get_balances,
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,
+            commands::market::get_market_status,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,

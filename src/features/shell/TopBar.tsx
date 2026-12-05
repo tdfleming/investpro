@@ -4,6 +4,7 @@ import logoUrl from "../../assets/logo.svg";
 import { fmtAccount } from "../../lib/format";
 import { selectAccount } from "../../lib/ipc";
 import { toAppError, type AccountBalances } from "../../lib/types";
+import { MarketStatus } from "./MarketStatus";
 import { useSessionStore } from "./sessionStore";
 
 export function TopBar() {
@@ -95,14 +96,7 @@ export function TopBar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-2.5">
-        {/* Market status placeholder (live clock poller arrives in P1-02) */}
-        <div className="flex items-center gap-1.5 px-2 text-[12px] text-muted">
-          <span
-            aria-hidden="true"
-            className="inline-block h-2 w-2 rounded-pill border border-muted"
-          />
-          <span>Market status</span>
-        </div>
+        <MarketStatus />
 
         {/* Live trading toggle placeholder, disabled until P3-04 (UI_SPEC §6.1) */}
         <button
