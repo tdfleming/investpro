@@ -4,6 +4,7 @@ import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { Shell } from "./features/shell/Shell";
 import { useSessionStore } from "./features/shell/sessionStore";
+import { balancesKey } from "./lib/events";
 import { fmtAccount, fmtMoney, fmtSignedMoney } from "./lib/format";
 import { getBalances } from "./lib/ipc";
 import { toAppError } from "./lib/types";
@@ -14,7 +15,7 @@ function TempPortfolioPage() {
   const accountId = session?.state === "connected" ? session.selectedAccountId : undefined;
 
   const query = useQuery({
-    queryKey: ["balances", accountId],
+    queryKey: balancesKey(accountId),
     queryFn: getBalances,
     enabled: session?.state === "connected" && accountId !== undefined,
   });

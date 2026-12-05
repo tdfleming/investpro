@@ -2,7 +2,8 @@
 // Every listen() must be unlistened on unmount; components use useTauriEvent.
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AccountBalances, SessionState } from "./types";
+import { useQueryClient } from "@tanstack/react-query";
+import type { AccountBalances, Position, SessionState } from "./types";
 
 export type PollerKind = "quotes" | "portfolio" | "orders" | "omni" | "clock";
 
@@ -20,13 +21,23 @@ export type MarketStatusEvent = {
   nextChange?: string;
 };
 
+export type PositionUpdateEvent = {
+  at: string;
+  balances: AccountBalances;
+  positions: Position[];
+};
+
+/** Query keys for account-scoped portfolio data; the account id keeps accounts apart. */
+export const balancesKey = (accountId: number | undefined) => ["balances", accountId] as const;
+export const positionsKey = (accountId: number | undefined) => ["positions", accountId] as const;
+
 export type TauriEventMap = {
   "session-changed": SessionState;
   "live-trading-changed": { on: boolean };
   "poller-health": PollerHealthEvent;
   "rate-limited": { until: string };
   "market-status": MarketStatusEvent;
-  "position-update": { at: string; balances: AccountBalances; positions: unknown[] };
+  "position-update": PositionUpdateEvent;
   "market-data": { at: string; snapshots: unknown[] };
   "order-update": {
     at: string;
@@ -70,4 +81,17 @@ export function useTauriEvent<K extends keyof TauriEventMap>(
       }
     };
   }, [event]);
+}
+
+/**
+ * Mount once (in the Shell): writes every `position-update` from the portfolio poller into
+ * the `['balances', accountId]` and `['positions', accountId]` query cache (IPC.md).
+ */
+export function usePositionUpdates(): void {
+  const queryClient = useQueryClient();
+  useTauriEvent("position-update", (payload) => {
+    const accountId = payload.balances.account_id;
+    queryClient.setQueryData(balancesKey(accountId), payload.balances);
+    queryClient.setQueryData(positionsKey(accountId), payload.positions);
+  });
 }

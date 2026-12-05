@@ -103,7 +103,10 @@ pub async fn select_account(
     account_id: i64,
     state: State<'_, AppState>,
 ) -> Result<SessionState, AppError> {
-    state.session.select_account(account_id)
+    let next = state.session.select_account(account_id)?;
+    // IPC.md: restart account pollers so the new account is polled at once.
+    state.pollers.trigger_all();
+    Ok(next)
 }
 
 #[cfg(test)]

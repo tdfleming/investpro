@@ -4,7 +4,11 @@
 // command would be callable from every window. Keep in sync with `generate_handler!` in
 // src/lib.rs and capabilities/main.json (a unit test in lib.rs checks all three).
 const COMMANDS: &[&str] = &[
+    "list_accounts",
     "get_balances",
+    "get_positions",
+    "get_portfolio_history",
+    "get_executions",
     "get_build_info",
     "get_settings",
     "update_settings",
