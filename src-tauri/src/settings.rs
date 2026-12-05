@@ -297,14 +297,14 @@ const ALL_KEYS: [&str; 8] = [
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use serde_json::json;
 
     /// In-memory backend that can also simulate a failed save.
     #[derive(Default)]
-    struct MemBackend {
+    pub(crate) struct MemBackend {
         map: Mutex<Map<String, Value>>,
         saved: Mutex<Option<Map<String, Value>>>,
         fail_save: bool,
@@ -319,7 +319,7 @@ mod tests {
                 fail_save: false,
             }
         }
-        fn saved(&self) -> Map<String, Value> {
+        pub(crate) fn saved(&self) -> Map<String, Value> {
             self.saved.lock().unwrap().clone().unwrap_or_default()
         }
     }

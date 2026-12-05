@@ -3,9 +3,14 @@
 //! Holds the API key in memory (shared with the HTTP client through [`KeyHolder`]) and the
 //! connected account list. Every state change is emitted through the `emit` callback
 //! (`session-changed` event in the app).
+//!
+//! Also holds the session error policy (task P1-05, PLAN.md §4.6, §11): what a 401 does
+//! ([`handle_unauthorized`], [`apply_state_effects`]), when the key-expiry warning shows
+//! ([`expiry_warning_days`]) and the `rate-limited` payload ([`rate_limited_event`]).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
@@ -15,6 +20,71 @@ use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::Account;
 use crate::error::{AppError, ErrorKind};
 use crate::keystore::{KeyBackend, jwt};
+use crate::pollers::PollerHub;
+
+/// Warn this many days (or fewer) before the key's JWT `exp` (PLAN.md §4.6, UI_SPEC §6.2).
+pub const KEY_EXPIRY_WARNING_DAYS: i64 = 7;
+
+/// Whole days left until `expires_at`, rounded up, never negative. Matches `daysUntil`
+/// in `src/lib/format.ts`, which the UI uses on `keyExpiresAt`.
+pub fn days_until(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    let secs = (expires_at - now).num_seconds();
+    if secs <= 0 {
+        return 0;
+    }
+    (secs + 86_399) / 86_400
+}
+
+/// Days left when the key expires within [`KEY_EXPIRY_WARNING_DAYS`], else `None`
+/// (also `None` when the key has no readable `exp`).
+pub fn expiry_warning_days(expires_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<i64> {
+    let days = days_until(expires_at?, now);
+    (days <= KEY_EXPIRY_WARNING_DAYS).then_some(days)
+}
+
+/// Payload of the `rate-limited` event (docs/IPC.md § Events).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RateLimited {
+    /// ISO UTC time when requests resume.
+    pub until: String,
+}
+
+/// Builds the `rate-limited` payload for a 429 that paused all requests for `pause`.
+pub fn rate_limited_event(now: DateTime<Utc>, pause: Duration) -> RateLimited {
+    let pause = chrono::Duration::from_std(pause).unwrap_or(chrono::Duration::MAX);
+    let until = now
+        .checked_add_signed(pause)
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    RateLimited {
+        until: until.to_rfc3339(),
+    }
+}
+
+/// Side effects of every session state change (run before `session-changed` is emitted):
+/// pollers run only while connected. Live trading must also be forced off here on any
+/// non-connected state (SAFETY.md §7) once `safety/live.rs` exists (task P3-04); until
+/// then there is no live-trading state to turn off.
+pub fn apply_state_effects(state: &SessionState, pollers: &PollerHub) {
+    match state {
+        SessionState::Connected { .. } => pollers.resume_all(),
+        SessionState::NoKey
+        | SessionState::Locked
+        | SessionState::NeedsPassphrase
+        | SessionState::Expired => pollers.pause_all(),
+    }
+}
+
+/// The HTTP client's 401 hook (PLAN.md §4.6): stop every poller and move a connected
+/// session to `Expired` (which emits `session-changed {state:'expired'}`). Nothing is
+/// retried. A 401 while a pasted key is being validated is that key's rejection, not the
+/// session's, and is ignored (see [`Session::connect`]).
+pub fn handle_unauthorized(session: &Session, pollers: &PollerHub) {
+    if session.is_validating() {
+        return;
+    }
+    pollers.pause_all();
+    session.on_unauthorized();
+}
 
 /// Payload of `get_session_state` and the `session-changed` event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -68,6 +138,10 @@ struct Inner {
     state: SessionState,
     accounts: Vec<Account>,
     selected: Option<i64>,
+    /// Account saved in settings (`selectedAccountId`). Survives `forget`, so a
+    /// reconnect with the same key lands on the same account; ignored when the key's
+    /// accounts don't include it.
+    preferred: Option<i64>,
     key_expires_at: Option<DateTime<Utc>>,
     /// Linux: validated key waiting for a passphrase.
     pending: Option<SecretString>,
@@ -80,6 +154,24 @@ pub struct Session {
     host: String,
     build: String,
     inner: RwLock<Inner>,
+    /// True while `connect` validates a pasted key (its 401 must not expire the session).
+    validating: AtomicBool,
+}
+
+/// Clears `Session::validating` however `connect` returns.
+struct ValidatingGuard<'a>(&'a AtomicBool);
+
+impl<'a> ValidatingGuard<'a> {
+    fn set(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for ValidatingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 const REJECTED: &str = "That key was rejected. Check it hasn't expired or been revoked.";
@@ -102,10 +194,17 @@ impl Session {
                 state: SessionState::NoKey,
                 accounts: vec![],
                 selected: None,
+                preferred: None,
                 key_expires_at: None,
                 pending: None,
             }),
+            validating: AtomicBool::new(false),
         }
+    }
+
+    /// True while a pasted key is being validated by `connect`.
+    pub fn is_validating(&self) -> bool {
+        self.validating.load(Ordering::SeqCst)
     }
 
     fn inner(&self) -> Result<std::sync::RwLockWriteGuard<'_, Inner>, AppError> {
@@ -128,6 +227,7 @@ impl Session {
             selected_account_id: inner
                 .selected
                 .filter(|s| account_ids.contains(s))
+                .or_else(|| inner.preferred.filter(|p| account_ids.contains(p)))
                 .or_else(|| account_ids.first().copied())
                 .unwrap_or_default(),
             account_ids,
@@ -199,9 +299,12 @@ impl Session {
             return Err(AppError::validation(details));
         }
         let previous = self.keys.get();
+        let validating = ValidatingGuard::set(&self.validating);
         self.keys
             .set(Some(SecretString::from(key.expose_secret().to_owned())));
-        let accounts = match Self::fetch_accounts(api).await {
+        let fetched = Self::fetch_accounts(api).await;
+        drop(validating);
+        let accounts = match fetched {
             Ok(a) => a,
             Err(e) => {
                 self.keys.set(previous);
@@ -299,9 +402,16 @@ impl Session {
                 return Err(AppError::internal(format!("Unknown account {account_id}")));
             }
             inner.selected = Some(account_id);
+            inner.preferred = Some(account_id);
             self.connected_state(&inner)
         };
         self.set_state(state)
+    }
+
+    /// Startup: the account saved in settings, used when the session connects.
+    pub fn set_preferred_account(&self, account_id: Option<i64>) -> Result<(), AppError> {
+        self.inner()?.preferred = account_id;
+        Ok(())
     }
 
     pub fn accounts(&self) -> Vec<Account> {
@@ -349,7 +459,7 @@ mod tests {
     /// Accepts exactly one key; answers `/v1/accounts` with two accounts.
     struct FakeApi {
         keys: Arc<KeyHolder>,
-        valid: &'static str,
+        valid: String,
         down: bool,
     }
 
@@ -365,7 +475,7 @@ mod tests {
                 return Err(AppError::network("down"));
             }
             match self.keys.get() {
-                Some(k) if k.expose_secret() == self.valid => Ok(Envelope {
+                Some(k) if k.expose_secret() == self.valid.as_str() => Ok(Envelope {
                     data: Some(json!([account(19816), account(22070)])),
                     error: None,
                     metadata: ResponseMetadata::default(),
@@ -438,7 +548,7 @@ mod tests {
     fn api(h: &Harness) -> FakeApi {
         FakeApi {
             keys: h.keys.clone(),
-            valid: "good-key",
+            valid: "good-key".into(),
             down: false,
         }
     }
@@ -547,7 +657,7 @@ mod tests {
         let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
         let down = FakeApi {
             keys: h.keys.clone(),
-            valid: "good-key",
+            valid: "good-key".into(),
             down: true,
         };
         let err = h
@@ -598,6 +708,36 @@ mod tests {
         assert_eq!(h.session.forget().expect("forget"), SessionState::NoKey);
         assert!(store.0.lock().expect("lock").is_none());
         assert!(h.keys.get().is_none());
+
+        // Reconnecting lands on the account chosen before `forget`.
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("reconnect");
+        assert_eq!(h.session.selected_account_id(), Some(22070));
+    }
+
+    #[tokio::test]
+    async fn saved_account_is_used_on_connect_when_the_key_has_it() {
+        let store = Arc::new(MemStore::default());
+        let h = harness(KeyBackend::Store(Box::new(store.clone())));
+        h.session
+            .set_preferred_account(Some(22070))
+            .expect("preferred");
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("connect");
+        assert_eq!(h.session.selected_account_id(), Some(22070));
+
+        // A saved id the key doesn't have falls back to the first account.
+        let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
+        h.session.set_preferred_account(Some(1)).expect("preferred");
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("connect");
+        assert_eq!(h.session.selected_account_id(), Some(19816));
     }
 
     #[tokio::test]
@@ -644,6 +784,264 @@ mod tests {
             .expect("unlock");
         assert!(matches!(state, SessionState::Connected { .. }));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // ---- P1-05: session errors ----
+
+    use crate::pollers::{HealthEmitter, Intervals, PollFn, PollerKind};
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Like the HTTP client: calls the 401 hook before returning `Unauthorized`.
+    struct HookApi<'a> {
+        inner: FakeApi,
+        on_401: &'a (dyn Fn() + Sync),
+    }
+
+    #[async_trait]
+    impl ClearStreetApi for HookApi<'_> {
+        async fn get_json(
+            &self,
+            path: &str,
+            query: &[(&str, String)],
+        ) -> Result<Envelope<Value>, AppError> {
+            let res = self.inner.get_json(path, query).await;
+            if matches!(&res, Err(e) if e.kind == ErrorKind::Unauthorized) {
+                (self.on_401)();
+            }
+            res
+        }
+
+        async fn send_json(
+            &self,
+            _: Method,
+            _: &str,
+            _: Option<Value>,
+            _: Option<&TradingGuard>,
+            _: Duration,
+        ) -> Result<Envelope<Value>, AppError> {
+            unreachable!()
+        }
+    }
+
+    fn counting_hub() -> (PollerHub, Arc<AtomicUsize>) {
+        let emit: HealthEmitter = Arc::new(|_| {});
+        let hub = PollerHub::new_paused(emit);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let n = runs.clone();
+        let run: PollFn = Arc::new(move || {
+            let n = n.clone();
+            Box::pin(async move {
+                n.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        });
+        hub.register(
+            PollerKind::Portfolio,
+            Intervals::fixed(Duration::from_secs(5)),
+            run,
+        );
+        (hub, runs)
+    }
+
+    fn fake_jwt(exp: i64) -> String {
+        format!(
+            "{}.{}.sig",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#),
+            URL_SAFE_NO_PAD.encode(format!(r#"{{"sub":"t","exp":{exp}}}"#))
+        )
+    }
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s)
+            .expect("rfc3339")
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn state_effects_run_pollers_only_while_connected() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (hub, _) = counting_hub();
+            let connected = SessionState::Connected {
+                host: "h".into(),
+                build: "mock".into(),
+                account_ids: vec![1],
+                selected_account_id: 1,
+                key_expires_at: None,
+            };
+            apply_state_effects(&connected, &hub);
+            assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
+            for state in [
+                SessionState::Expired,
+                SessionState::NoKey,
+                SessionState::Locked,
+                SessionState::NeedsPassphrase,
+            ] {
+                apply_state_effects(&connected, &hub);
+                apply_state_effects(&state, &hub);
+                assert_eq!(
+                    hub.is_paused(PollerKind::Portfolio),
+                    Some(true),
+                    "{state:?}"
+                );
+            }
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unauthorized_expires_session_and_stops_pollers() {
+        let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
+        let (hub, runs) = counting_hub();
+        let state = h
+            .session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("connect");
+        apply_state_effects(&state, &hub);
+        tokio::task::yield_now().await;
+        assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
+        let before = runs.load(Ordering::SeqCst);
+        assert!(before >= 1, "poller ran while connected");
+
+        // The key is revoked server-side: the next request gets 401.
+        h.keys.set(Some(secret("revoked")));
+        let on_401 = || handle_unauthorized(&h.session, &hub);
+        let client = HookApi {
+            inner: api(&h),
+            on_401: &on_401,
+        };
+        let err = client.get_json("/v1/accounts", &[]).await.expect_err("401");
+        assert_eq!(err.kind, ErrorKind::Unauthorized);
+
+        assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(true));
+        assert_eq!(
+            h.events.lock().expect("lock").last(),
+            Some(&SessionState::Expired)
+        );
+        assert_eq!(
+            h.session.state(&api(&h)).await.expect("state"),
+            SessionState::Expired
+        );
+        tokio::time::advance(Duration::from_secs(120)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(runs.load(Ordering::SeqCst), before, "no polling after 401");
+
+        // "Paste new key" → connect → pollers resume.
+        let state = h
+            .session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("reconnect");
+        assert!(matches!(state, SessionState::Connected { .. }));
+        apply_state_effects(&state, &hub);
+        assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_replacement_key_does_not_expire_the_session() {
+        let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
+        let (hub, _) = counting_hub();
+        let state = h
+            .session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("connect");
+        apply_state_effects(&state, &hub);
+
+        let on_401 = || handle_unauthorized(&h.session, &hub);
+        let client = HookApi {
+            inner: api(&h),
+            on_401: &on_401,
+        };
+        let err = h
+            .session
+            .connect(&client, secret("typo-key"))
+            .await
+            .expect_err("rejected");
+        assert_eq!(err.message, REJECTED);
+        assert!(!h.session.is_validating());
+        assert!(matches!(
+            h.events.lock().expect("lock").last(),
+            Some(SessionState::Connected { .. })
+        ));
+        assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
+        assert_eq!(
+            h.keys.get().map(|k| k.expose_secret().to_owned()),
+            Some("good-key".to_owned()),
+            "previous key restored"
+        );
+    }
+
+    #[test]
+    fn days_until_rounds_up_and_never_goes_negative() {
+        let now = at("2026-12-05T12:00:00Z");
+        assert_eq!(days_until(at("2026-12-05T12:00:01Z"), now), 1);
+        assert_eq!(days_until(at("2026-12-06T12:00:00Z"), now), 1);
+        assert_eq!(days_until(at("2026-12-06T12:00:01Z"), now), 2);
+        assert_eq!(days_until(at("2026-12-04T00:00:00Z"), now), 0);
+    }
+
+    #[test]
+    fn expiry_warning_from_fake_jwt_at_seven_days_or_less() {
+        let now = at("2026-12-05T12:00:00Z");
+        let warn = |exp: DateTime<Utc>| {
+            expiry_warning_days(jwt::expires_at(&fake_jwt(exp.timestamp())), now)
+        };
+        assert_eq!(warn(now + chrono::Duration::days(3)), Some(3));
+        assert_eq!(warn(now + chrono::Duration::days(7)), Some(7));
+        assert_eq!(
+            warn(now + chrono::Duration::days(7) + chrono::Duration::hours(1)),
+            None,
+            "rounds up to 8 days"
+        );
+        assert_eq!(warn(now + chrono::Duration::days(30)), None);
+        assert_eq!(warn(now - chrono::Duration::days(1)), Some(0));
+        assert_eq!(
+            expiry_warning_days(jwt::expires_at("opaque-key"), now),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn connected_state_carries_jwt_expiry_but_never_the_key() {
+        let exp = Utc::now() + chrono::Duration::days(5);
+        let key = fake_jwt(exp.timestamp());
+        let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
+        let fake = FakeApi {
+            keys: h.keys.clone(),
+            valid: key.clone(),
+            down: false,
+        };
+        let state = h
+            .session
+            .connect(&fake, secret(&key))
+            .await
+            .expect("connect");
+        let SessionState::Connected { key_expires_at, .. } = &state else {
+            panic!("connected")
+        };
+        let expires = key_expires_at.as_deref().map(at);
+        assert_eq!(expiry_warning_days(expires, Utc::now()), Some(5));
+        let json = serde_json::to_string(&state).expect("ser");
+        assert!(!json.contains(&key), "the JWT never leaves Rust");
+    }
+
+    #[test]
+    fn rate_limited_payload_matches_ipc_md() {
+        let now = at("2026-12-05T14:30:00Z");
+        let event = rate_limited_event(now, Duration::from_secs(5));
+        assert_eq!(
+            serde_json::to_value(&event).expect("ser"),
+            json!({ "until": "2026-12-05T14:30:05+00:00" })
+        );
+        // An absurd Retry-After saturates instead of panicking.
+        let far = rate_limited_event(now, Duration::from_secs(u64::MAX));
+        assert!(!far.until.is_empty());
     }
 
     #[test]

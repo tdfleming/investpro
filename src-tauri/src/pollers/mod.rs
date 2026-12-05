@@ -4,6 +4,7 @@
 //! market pacing across every registered [`Poller`].
 
 pub mod clock;
+pub mod portfolio;
 pub mod scheduler;
 
 use std::collections::BTreeMap;

@@ -1,9 +1,24 @@
+import { Fragment, useState } from "react";
+import { LastUpdated } from "../../components";
+import { useTauriEvent } from "../../lib/events";
 import { daysUntil } from "../../lib/format";
+import {
+  STATUS_BAR_POLLERS,
+  intervalFor,
+  isDegraded,
+  mergeHealth,
+  type PollerHealthMap,
+} from "./pollerStatus";
 import { useSessionStore } from "./sessionStore";
 
 export function StatusBar() {
   const session = useSessionStore((s) => s.session);
   const buildInfo = useSessionStore((s) => s.buildInfo);
+
+  const [health, setHealth] = useState<PollerHealthMap>({});
+  const [marketOpen, setMarketOpen] = useState<boolean | null>(null);
+  useTauriEvent("poller-health", (event) => setHealth((prev) => mergeHealth(prev, event)));
+  useTauriEvent("market-status", (event) => setMarketOpen(event.isOpen));
 
   const isConnected = session?.state === "connected";
   const isExpired = session?.state === "expired";
@@ -12,8 +27,21 @@ export function StatusBar() {
   const expiryDays = isConnected && session.keyExpiresAt ? daysUntil(session.keyExpiresAt) : null;
   const expirySoon = expiryDays !== null && expiryDays <= 7;
 
-  const dotClass = isConnected ? "bg-gain" : isExpired ? "bg-loss" : "bg-muted";
-  const statusLabel = isConnected ? "Connected" : isExpired ? "Session expired" : "Disconnected";
+  const degraded = isConnected && isDegraded(health);
+  const dotClass = degraded
+    ? "bg-live"
+    : isConnected
+      ? "bg-gain"
+      : isExpired
+        ? "bg-loss"
+        : "bg-muted";
+  const statusLabel = degraded
+    ? "Connection degraded"
+    : isConnected
+      ? "Connected"
+      : isExpired
+        ? "Session expired"
+        : "Disconnected";
 
   return (
     <footer className="flex h-7 shrink-0 items-center justify-between gap-4 border-t border-line bg-s1 px-3 text-[12px] text-muted">
@@ -27,18 +55,27 @@ export function StatusBar() {
           <span className="font-num tabular-nums text-muted">{host}</span>
         </span>
 
-        <span aria-hidden="true" className="text-line">
-          |
-        </span>
-        <span className="font-num tabular-nums">Quotes —</span>
-        <span aria-hidden="true" className="text-line">
-          |
-        </span>
-        <span className="font-num tabular-nums">Portfolio —</span>
-        <span aria-hidden="true" className="text-line">
-          |
-        </span>
-        <span className="font-num tabular-nums">Orders —</span>
+        {STATUS_BAR_POLLERS.map(({ kind, label }) => {
+          const h = health[kind];
+          return (
+            <Fragment key={kind}>
+              <span aria-hidden="true" className="text-line">
+                |
+              </span>
+              {h?.state === "paused" ? (
+                <span className="font-num tabular-nums">{label} paused</span>
+              ) : h?.lastOkAt ? (
+                <LastUpdated
+                  at={h.lastOkAt}
+                  intervalMs={intervalFor(kind, marketOpen)}
+                  label={label}
+                />
+              ) : (
+                <span className="font-num tabular-nums">{label} —</span>
+              )}
+            </Fragment>
+          );
+        })}
       </div>
 
       <div className="flex shrink-0 items-center gap-3">

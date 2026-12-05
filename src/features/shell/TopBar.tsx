@@ -1,50 +1,8 @@
-import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import logoUrl from "../../assets/logo.svg";
-import { fmtAccount } from "../../lib/format";
-import { selectAccount } from "../../lib/ipc";
-import { toAppError, type AccountBalances } from "../../lib/types";
+import { AccountPicker } from "./AccountPicker";
 import { MarketStatus } from "./MarketStatus";
-import { useSessionStore } from "./sessionStore";
 
 export function TopBar() {
-  const session = useSessionStore((s) => s.session);
-  const setSession = useSessionStore((s) => s.setSession);
-  const queryClient = useQueryClient();
-  const [switching, setSwitching] = useState(false);
-
-  const connected = session?.state === "connected" ? session : null;
-  const accountIds = connected?.accountIds ?? [];
-  const selectedId = connected?.selectedAccountId;
-
-  const currentBalances =
-    selectedId !== undefined
-      ? queryClient.getQueryData<AccountBalances>(["balances", selectedId])
-      : undefined;
-
-  async function handleAccountChange(nextId: number) {
-    if (!connected || nextId === selectedId) return;
-    setSwitching(true);
-    try {
-      const next = await selectAccount(nextId);
-      setSession(next);
-      await queryClient.invalidateQueries({ queryKey: ["balances"] });
-    } catch (err) {
-      // Errors on account switch are rare; surface via session store error banner if needed.
-      useSessionStore.getState().setSessionError(toAppError(err));
-    } finally {
-      setSwitching(false);
-    }
-  }
-
-  function formatAccountOption(id: number): string {
-    if (id === selectedId && currentBalances) {
-      const kind = currentBalances.margin_type === "NONE" ? "Cash" : "Margin";
-      return `${kind} · ${fmtAccount(id)}`;
-    }
-    return `Account · ${fmtAccount(id)}`;
-  }
-
   return (
     <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-line bg-s1 px-3">
       <div className="flex min-w-0 items-center gap-3">
@@ -58,26 +16,7 @@ export function TopBar() {
         </div>
 
         {/* Account picker: hidden when there is only one account (UI_SPEC §4) */}
-        {accountIds.length > 1 && selectedId !== undefined && (
-          <div className="flex items-center">
-            <label htmlFor="account-picker" className="sr-only">
-              Account
-            </label>
-            <select
-              id="account-picker"
-              value={selectedId}
-              disabled={switching}
-              onChange={(e) => void handleAccountChange(Number(e.target.value))}
-              className="h-8 rounded-sm border border-line bg-s2 px-2.5 font-num text-[13px] text-text tabular-nums hover:bg-s3 disabled:opacity-60"
-            >
-              {accountIds.map((id) => (
-                <option key={id} value={id} className="bg-s1 text-text">
-                  {formatAccountOption(id)}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <AccountPicker />
 
         {/* Search placeholder (enabled in P2-02) */}
         <div className="relative w-64">

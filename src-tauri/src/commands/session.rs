@@ -11,6 +11,7 @@ use tauri::State;
 use crate::error::AppError;
 use crate::safety::dialog::ConfirmDialog;
 use crate::session::{Session, SessionState};
+use crate::settings::{SettingsPatch, SettingsService};
 use crate::state::AppState;
 
 #[tauri::command]
@@ -103,7 +104,28 @@ pub async fn select_account(
     account_id: i64,
     state: State<'_, AppState>,
 ) -> Result<SessionState, AppError> {
-    state.session.select_account(account_id)
+    let next = state.session.select_account(account_id)?;
+    // IPC.md: restart account pollers so the new account is polled at once.
+    state.pollers.trigger_all();
+    // Saving writes settings.json: keep the file IO off the async runtime.
+    let settings = state.settings.clone();
+    match tokio::task::spawn_blocking(move || remember_account(&settings, account_id)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e.message, "couldn't save selected account"),
+        Err(e) => tracing::warn!(error = %e, "couldn't save selected account"),
+    }
+    Ok(next)
+}
+
+/// Saves the chosen account as `selectedAccountId` so the next launch opens on it. A
+/// failed save doesn't undo the switch; the caller only logs it.
+pub fn remember_account(settings: &SettingsService, account_id: i64) -> Result<(), AppError> {
+    settings
+        .update(&SettingsPatch {
+            selected_account_id: Some(account_id),
+            ..SettingsPatch::default()
+        })
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -138,6 +160,16 @@ mod tests {
             "h".into(),
             "mock".into(),
         ))
+    }
+
+    #[test]
+    fn remember_account_saves_selected_account_id() {
+        use crate::settings::tests::MemBackend;
+        let backend = Arc::new(MemBackend::default());
+        let settings = SettingsService::load(backend.clone());
+        remember_account(&settings, 22070).expect("saved");
+        assert_eq!(settings.get().selected_account_id, Some(22070));
+        assert_eq!(backend.saved()["selectedAccountId"], 22070);
     }
 
     #[tokio::test]

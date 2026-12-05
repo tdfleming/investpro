@@ -153,6 +153,80 @@ export type AccountBalances = {
   } | null;
 };
 
+export type SecurityType = "COMMON_STOCK" | "INDEX" | "OPTION" | "CASH" | "OTHER";
+
+/** Mirrors Rust `Account` (GET /v1/accounts). */
+export type Account = {
+  id: number;
+  account_holder_entity_id: number;
+  account_holder_entity_kind: "NATURAL_PERSON" | "LEGAL_ENTITY" | "OTHER";
+  full_name: string;
+  short_name: string;
+  open_date: string;
+  close_date?: string | null;
+  options_level: number;
+  status: "ACTIVE" | "INACTIVE" | "CLOSED" | "OTHER";
+  subtype: "CASH" | "MARGIN" | "OTHER";
+  type: "CUSTOMER" | "OTHER";
+};
+
+/** Mirrors Rust `Position` (GET …/positions). `symbol` may be an OSI symbol: keep it exact. */
+export type Position = {
+  account_id: number;
+  instrument_id: string;
+  instrument_type: SecurityType;
+  symbol: string;
+  position_type: "LONG" | "SHORT" | "OTHER";
+  quantity: string;
+  available_quantity: string;
+  market_value: string;
+  avg_price?: string | null;
+  closing_price?: string | null;
+  closing_price_date?: string | null;
+  cost_basis?: string | null;
+  daily_realized_pnl?: string | null;
+  daily_unrealized_pnl?: string | null;
+  daily_unrealized_pnl_pct?: string | null;
+  instrument_price?: string | null;
+  unrealized_pnl?: string | null;
+  unrealized_pnl_pct?: string | null;
+  underlying_instrument_id?: string | null;
+  underlying_instrument_type?: SecurityType | null;
+};
+
+/** Mirrors Rust `PortfolioHistorySegment` (GET …/portfolio-history). */
+export type PortfolioHistorySegment = {
+  date: string;
+  sod_equity: string;
+  eod_equity: string;
+  realized_pnl: string;
+  unrealized_pnl: string;
+  day_pnl?: string | null;
+  net_pnl?: string | null;
+  position_pnl?: string | null;
+  bought_notional?: string | null;
+  sold_notional?: string | null;
+};
+
+export type HistoryRange = "1D" | "1W" | "1M" | "YTD";
+
+/** Mirrors Rust `Execution` (GET …/executions): one fill. */
+export type Execution = {
+  id: string;
+  order_id: string;
+  symbol?: string | null;
+  instrument_id?: string | null;
+  side: "BUY" | "SELL" | "OTHER";
+  quantity: string;
+  price?: string | null;
+  transaction_time: string;
+  venue?: string | null;
+  underlying_instrument_id?: string | null;
+  underlying_instrument_type?: SecurityType | null;
+};
+
+export type ExecutionPage = { items: Execution[]; nextPageToken?: string };
+
 export type MarketSessionType = "overnight" | "pre_market" | "regular" | "after_hours" | "other";
 
 export type SessionSchedule = {

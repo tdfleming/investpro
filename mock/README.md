@@ -67,8 +67,12 @@ Control endpoints require no `Authorization` header:
 # Simulate an expired/revoked key: every /v1/* request returns 401 until reset
 curl -s -X POST http://localhost:4011/__mock/expire-key
 
-# Reset all mock state back to the initial seed (clears expired-key state)
+# Rate limiting: every /v1/* request returns 429 with `Retry-After: 5` until turned off
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"rateLimit":true}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"rateLimit":false}'
+
+# Reset all mock state back to the initial seed (clears expired-key and rateLimit state)
 curl -s -X POST http://localhost:4011/__mock/reset
 ```
 
-Order endpoints (`POST/GET/PATCH/DELETE /orders`, `/orders/preview`, `/positions/instructions`) and `/__mock/scenario`, `/__mock/fill` are added in task **P3-01**.
+Order endpoints (`POST/GET/PATCH/DELETE /orders`, `/orders/preview`, `/positions/instructions`), the `submit`/`instruction` keys of `/__mock/scenario` (rejected with 400 until then), and `/__mock/fill` are added in task **P3-01**.

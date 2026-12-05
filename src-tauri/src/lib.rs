@@ -20,7 +20,7 @@ use crate::clearstreet::{HttpClient, RateLimiter};
 use crate::keystore::KeyBackend;
 use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
-use crate::session::{Emitter, KeyHolder, Session, SessionState};
+use crate::session::{Emitter, KeyHolder, Session};
 use crate::settings::SettingsService;
 use crate::state::AppState;
 
@@ -59,13 +59,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
     let emit: Emitter = Arc::new(move |state| {
-        match state {
-            SessionState::Connected { .. } => emit_pollers.resume_all(),
-            SessionState::NoKey
-            | SessionState::Locked
-            | SessionState::NeedsPassphrase
-            | SessionState::Expired => emit_pollers.pause_all(),
-        }
+        session::apply_state_effects(state, &emit_pollers);
         if let Err(e) = emit_handle.emit("session-changed", state) {
             tracing::warn!(error = %e, "couldn't emit session-changed");
         }
@@ -78,6 +72,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         config::BUILD.to_string(),
     ));
     session.init()?;
+    // Open on the account chosen last time (falls back to the first if it's gone).
+    session.set_preferred_account(settings.get().selected_account_id)?;
 
     let supplier_keys = keys.clone();
     let api = Arc::new(HttpClient::new(
@@ -88,15 +84,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let hook_session = session.clone();
     let hook_pollers = pollers.clone();
     api.set_on_unauthorized(Arc::new(move || {
-        hook_pollers.pause_all();
-        hook_session.on_unauthorized();
+        session::handle_unauthorized(&hook_session, &hook_pollers);
     }));
 
     let rl_handle = handle.clone();
     api.set_on_rate_limited(Arc::new(move |pause| {
-        let until =
-            (chrono::Utc::now() + chrono::Duration::seconds(pause.as_secs() as i64)).to_rfc3339();
-        if let Err(e) = rl_handle.emit("rate-limited", serde_json::json!({ "until": until })) {
+        let event = session::rate_limited_event(chrono::Utc::now(), pause);
+        if let Err(e) = rl_handle.emit("rate-limited", event) {
             tracing::warn!(error = %e, "couldn't emit rate-limited");
         }
     }));
@@ -108,6 +102,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(move |status| {
             if let Err(e) = clock_handle.emit("market-status", status) {
                 tracing::warn!(error = %e, "couldn't emit market-status");
+            }
+        }),
+    );
+
+    let portfolio_handle = handle.clone();
+    let portfolio_session = session.clone();
+    pollers::portfolio::register_portfolio_poller(
+        &pollers,
+        api.clone(),
+        Arc::new(move || portfolio_session.selected_account_id()),
+        Arc::new(move |update| {
+            if let Err(e) = portfolio_handle.emit("position-update", update) {
+                tracing::warn!(error = %e, "couldn't emit position-update");
             }
         }),
     );
@@ -153,7 +160,11 @@ pub fn run() {
         })
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
+            commands::accounts::list_accounts,
             commands::accounts::get_balances,
+            commands::accounts::get_positions,
+            commands::accounts::get_portfolio_history,
+            commands::accounts::get_executions,
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,

@@ -21,7 +21,11 @@ vi.mock("./lib/ipc", () => ({
   unlockKeyFile: vi.fn(),
   forgetKey: vi.fn(),
   selectAccount: vi.fn(),
+  listAccounts: vi.fn(),
   getBalances: vi.fn(),
+  getPositions: vi.fn(),
+  getPortfolioHistory: vi.fn(),
+  getExecutions: vi.fn(),
   getMarketStatus: vi.fn(),
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
@@ -72,6 +76,10 @@ describe("App session routing and screens", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useSessionStore.getState().reset();
+    // Dashboard sections other than balances (P1-04) default to empty data.
+    vi.mocked(ipc.getPositions).mockResolvedValue([]);
+    vi.mocked(ipc.getPortfolioHistory).mockResolvedValue([]);
+    vi.mocked(ipc.getExecutions).mockResolvedValue({ items: [] });
     vi.mocked(ipc.getBuildInfo).mockResolvedValue({
       version: "0.1.0",
       build: "mock",
@@ -116,7 +124,7 @@ describe("App session routing and screens", () => {
 
     expect(await screen.findByRole("heading", { name: "Portfolio" })).toBeInTheDocument();
     expect(await screen.findByText("$125,000.00")).toBeInTheDocument();
-    expect(screen.getByText(/Account 19816/)).toBeInTheDocument();
+    expect(screen.getByText(/Account ••••9816 · Margin/)).toBeInTheDocument();
     expect(screen.getByText("Mock build: no real orders, sample data.")).toBeInTheDocument();
 
     // Accessibility smoke: every button has an accessible name.
