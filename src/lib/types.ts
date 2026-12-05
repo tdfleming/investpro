@@ -1,4 +1,5 @@
 // Shared IPC types. Mirrors src-tauri/src (docs/IPC.md § Shared types).
+// Money and quantity values are always strings in TypeScript (CLAUDE.md rule 3).
 
 /** Every command rejects with this shape (docs/IPC.md § Errors). */
 export type AppErrorKind =
@@ -71,3 +72,83 @@ export type SessionState =
       keyExpiresAt?: string;
     }
   | { state: "expired" }; // got 401
+
+export type OrderType =
+  "MARKET" | "LIMIT" | "STOP" | "STOP_LIMIT" | "TRAILING_STOP" | "TRAILING_STOP_LIMIT";
+
+export type Tif =
+  | "DAY"
+  | "GOOD_TILL_CANCEL"
+  | "IMMEDIATE_OR_CANCEL"
+  | "FILL_OR_KILL"
+  | "GOOD_TILL_DATE"
+  | "AT_OPEN"
+  | "AT_CLOSE";
+
+export type Settings = {
+  density: "compact" | "comfortable";
+  defaultOrderType: OrderType;
+  defaultTif: Tif;
+  notificationsAlerts: boolean;
+  notificationsExpiry: boolean;
+  trayMode: boolean;
+  omniDockWidth: number;
+  selectedAccountId?: number;
+};
+
+export type SettingsPatch = Partial<Settings>;
+
+export type MarginType =
+  | "OTHER"
+  | "NONE"
+  | "PORTFOLIO_MARGIN"
+  | "RISK_BASED_HAIRCUT_BROKER_DEALER"
+  | "REG_T"
+  | "RISK_BASED_HAIRCUT_MARKET_MAKER"
+  | "CIRO"
+  | "FUTURES_NLV"
+  | "FUTURES_TOT_EQ"
+  | "UNKNOWN";
+
+/** Mirrors Rust `AccountBalances` (snake_case from ClearStreet API). */
+export type AccountBalances = {
+  account_id: number;
+  buying_power: string;
+  currency: string;
+  current_session: "intraday" | "overnight" | "other";
+  daily_change: string;
+  daily_pnl: string;
+  daily_realized_pnl: string;
+  daily_unrealized_pnl: string;
+  equity: string;
+  long_market_value: string;
+  margin_type: MarginType;
+  multiplier?: string | null;
+  open_order_adjustment: string;
+  settled_cash: string;
+  short_market_value?: string | null;
+  trade_cash: string;
+  unrealized_pnl: string;
+  unsettled_credits: string;
+  unsettled_debits: string;
+  withdrawable_cash: string;
+  sod: {
+    asof?: string | null;
+    buying_power: string;
+    equity: string;
+    long_market_value: string;
+    short_market_value: string;
+    maintenance_margin_excess?: string | null;
+    maintenance_margin_requirement?: string | null;
+    trade_cash?: string | null;
+  };
+  margin_details?: {
+    initial_margin_excess: string;
+    initial_margin_requirement: string;
+    maintenance_margin_excess: string;
+    maintenance_margin_requirement: string;
+    overnight_margin_excess: string;
+    overnight_margin_requirement: string;
+    usage?: { total: string; used: string } | null;
+  } | null;
+};

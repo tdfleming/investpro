@@ -1,10 +1,193 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import App from "./App";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SessionBootstrap } from "./App";
+import { useSessionStore } from "./features/shell/sessionStore";
+import * as ipc from "./lib/ipc";
+import { createQueryClient } from "./lib/queryClient";
+import type { AccountBalances, SessionState } from "./lib/types";
 
-describe("App", () => {
-  it("renders the placeholder heading", () => {
-    render(<App />);
-    expect(screen.getByRole("heading", { name: "InvestPro" })).toBeInTheDocument();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(() => Promise.resolve(() => {})),
+}));
+
+vi.mock("./lib/ipc", () => ({
+  getBuildInfo: vi.fn(),
+  getSessionState: vi.fn(),
+  connectAccount: vi.fn(),
+  setKeyFilePassphrase: vi.fn(),
+  unlockKeyFile: vi.fn(),
+  forgetKey: vi.fn(),
+  selectAccount: vi.fn(),
+  getBalances: vi.fn(),
+  getSettings: vi.fn(),
+  updateSettings: vi.fn(),
+}));
+
+const MOCK_BALANCES: AccountBalances = {
+  account_id: 19816,
+  buying_power: "180000.00",
+  currency: "USD",
+  current_session: "intraday",
+  daily_change: "274.40",
+  daily_pnl: "274.40",
+  daily_realized_pnl: "0.00",
+  daily_unrealized_pnl: "274.40",
+  equity: "125000.00",
+  long_market_value: "26014.40",
+  margin_type: "REG_T",
+  multiplier: "2",
+  open_order_adjustment: "0.00",
+  settled_cash: "102665.60",
+  short_market_value: "3680.00",
+  trade_cash: "102665.60",
+  unrealized_pnl: "1594.40",
+  unsettled_credits: "0.00",
+  unsettled_debits: "0.00",
+  withdrawable_cash: "90000.00",
+  sod: {
+    asof: "2026-12-04",
+    buying_power: "179451.20",
+    equity: "124725.60",
+    long_market_value: "25742.00",
+    short_market_value: "3712.00",
+  },
+};
+
+function renderApp(initialPath = "/") {
+  const qc = createQueryClient();
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <SessionBootstrap />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("App session routing and screens", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useSessionStore.getState().reset();
+    vi.mocked(ipc.getBuildInfo).mockResolvedValue({
+      version: "0.1.0",
+      build: "mock",
+      host: "localhost:4011",
+    });
+  });
+
+  it("routes fresh install (no_key) to Connect, connects, and shows Portfolio equity", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.getSessionState).mockResolvedValue({ state: "no_key" });
+    const connected: SessionState = {
+      state: "connected",
+      host: "localhost:4011",
+      build: "mock",
+      accountIds: [19816, 22070],
+      selectedAccountId: 19816,
+    };
+    vi.mocked(ipc.connectAccount).mockResolvedValue(connected);
+    vi.mocked(ipc.getBalances).mockResolvedValue(MOCK_BALANCES);
+
+    renderApp("/");
+
+    expect(
+      await screen.findByRole("heading", { name: "Connect your ClearStreet account" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("MOCK BUILD")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("API key"), "any-mock-key");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByRole("heading", { name: "Portfolio" })).toBeInTheDocument();
+    expect(await screen.findByText("$125,000.00")).toBeInTheDocument();
+    expect(screen.getByText(/Account 19816/)).toBeInTheDocument();
+    expect(screen.getByText("Mock build: no real orders, sample data.")).toBeInTheDocument();
+
+    // Accessibility smoke: every button has an accessible name.
+    for (const btn of screen.getAllByRole("button")) {
+      expect(btn).toHaveAccessibleName();
+    }
+  });
+
+  it("skips Connect when already connected on startup", async () => {
+    vi.mocked(ipc.getSessionState).mockResolvedValue({
+      state: "connected",
+      host: "localhost:4011",
+      build: "mock",
+      accountIds: [19816],
+      selectedAccountId: 19816,
+    });
+    vi.mocked(ipc.getBalances).mockResolvedValue(MOCK_BALANCES);
+
+    renderApp("/");
+
+    expect(await screen.findByRole("heading", { name: "Portfolio" })).toBeInTheDocument();
+    expect(await screen.findByText("$125,000.00")).toBeInTheDocument();
+    // Single account hides the account picker (UI_SPEC §4).
+    expect(screen.queryByLabelText("Account")).not.toBeInTheDocument();
+  });
+
+  it("routes locked Linux key file to Unlock and handles wrong passphrase and lockout", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.getSessionState).mockResolvedValue({ state: "locked" });
+    vi.mocked(ipc.unlockKeyFile).mockRejectedValueOnce({
+      kind: "validation",
+      message: "Wrong passphrase. 4 tries left before a 30-second wait.",
+      details: { triesLeft: "4" },
+    });
+    vi.mocked(ipc.unlockKeyFile).mockRejectedValueOnce({
+      kind: "blocked",
+      message: "Too many tries. Try again in 27 s.",
+      details: { retryInSeconds: "27" },
+    });
+
+    renderApp("/");
+
+    expect(await screen.findByRole("heading", { name: "Unlock your key" })).toBeInTheDocument();
+
+    const input = screen.getByLabelText("Passphrase");
+    await user.type(input, "bad-pass");
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Wrong passphrase. 4 tries left before a 30-second wait.",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Too many tries. Try again in 27 s.",
+    );
+    expect(input).toBeDisabled();
+  });
+
+  it("shows Portfolio error state with request ID and Retry button", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.getSessionState).mockResolvedValue({
+      state: "connected",
+      host: "localhost:4011",
+      build: "mock",
+      accountIds: [19816],
+      selectedAccountId: 19816,
+    });
+    vi.mocked(ipc.getBalances)
+      .mockRejectedValueOnce({
+        kind: "server",
+        message: "ClearStreet had a problem. Try again in a moment.",
+        requestId: "req-9988",
+      })
+      .mockResolvedValueOnce(MOCK_BALANCES);
+
+    renderApp("/portfolio");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("ClearStreet had a problem. Try again in a moment.");
+    expect(alert).toHaveTextContent("Request ID: req-9988");
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.getByText("$125,000.00")).toBeInTheDocument();
+    });
   });
 });

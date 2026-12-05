@@ -90,6 +90,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
+            commands::accounts::get_balances,
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,

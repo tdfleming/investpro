@@ -1,9 +1,108 @@
-// Placeholder until the app shell lands in task P0-12.
+import { useEffect } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
+import { useSessionStore } from "./features/shell/sessionStore";
+import { useTauriEvent } from "./lib/events";
+import { getBuildInfo, getSessionState } from "./lib/ipc";
+import { queryClient } from "./lib/queryClient";
+import { toAppError } from "./lib/types";
+import { AppRoutes } from "./routes";
+
+const TRANSIENT_AUTH_PATHS = new Set(["/connect/passphrase", "/unlock"]);
+
+export function SessionBootstrap() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const session = useSessionStore((s) => s.session);
+  const sessionError = useSessionStore((s) => s.sessionError);
+  const setSession = useSessionStore((s) => s.setSession);
+  const setSessionError = useSessionStore((s) => s.setSessionError);
+  const setBuildInfo = useSessionStore((s) => s.setBuildInfo);
+
+  useTauriEvent("session-changed", (next) => {
+    setSession(next);
+  });
+
+  useEffect(() => {
+    let active = true;
+    void Promise.allSettled([getSessionState(), getBuildInfo()]).then(([sessRes, buildRes]) => {
+      if (!active) return;
+      if (buildRes.status === "fulfilled") {
+        setBuildInfo(buildRes.value);
+      }
+      if (sessRes.status === "fulfilled") {
+        setSession(sessRes.value);
+      } else {
+        setSessionError(toAppError(sessRes.reason));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [setBuildInfo, setSession, setSessionError]);
+
+  useEffect(() => {
+    if (!session) return;
+    if (session.state === "no_key" && location.pathname !== "/connect") {
+      navigate("/connect", { replace: true });
+    } else if (session.state === "locked" && location.pathname !== "/unlock") {
+      navigate("/unlock", { replace: true });
+    } else if (
+      session.state === "needs_passphrase" &&
+      location.pathname !== "/connect/passphrase"
+    ) {
+      navigate("/connect/passphrase", { replace: true });
+    } else if (session.state === "connected" && TRANSIENT_AUTH_PATHS.has(location.pathname)) {
+      navigate("/portfolio", { replace: true });
+    }
+  }, [session, location.pathname, navigate]);
+
+  if (!session && !sessionError) {
+    return (
+      <main className="flex h-full items-center justify-center bg-bg text-[14px] text-muted">
+        Starting InvestPro…
+      </main>
+    );
+  }
+
+  if (!session && sessionError) {
+    return (
+      <main className="flex h-full items-center justify-center bg-bg p-6">
+        <div
+          role="alert"
+          className="flex max-w-[440px] flex-col items-start gap-3 rounded-lg border border-loss-line bg-loss-soft p-6 text-[14px] text-loss-text"
+        >
+          <p>{sessionError.message}</p>
+          {sessionError.requestId && (
+            <p className="font-num text-[12px] text-muted">Request ID: {sessionError.requestId}</p>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setSessionError(null);
+              void getSessionState()
+                .then(setSession)
+                .catch((err) => setSessionError(toAppError(err)));
+            }}
+            className="h-9 rounded-sm border border-line bg-s2 px-3.5 text-[13px] font-medium text-text hover:bg-s3"
+          >
+            Retry
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  return <AppRoutes />;
+}
+
 function App() {
   return (
-    <main className="flex h-full items-center justify-center">
-      <h1 className="text-[22px] font-bold">InvestPro</h1>
-    </main>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <SessionBootstrap />
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
 

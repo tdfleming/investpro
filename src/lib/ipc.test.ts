@@ -3,19 +3,30 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 
-const { getBuildInfo } = await import("./ipc");
+const ipc = await import("./ipc");
 
 describe("ipc", () => {
   beforeEach(() => invoke.mockReset());
 
-  it("getBuildInfo calls get_build_info with no arguments", async () => {
+  it("calls app and account commands with expected names", async () => {
     invoke.mockResolvedValue({ version: "0.1.0", build: "mock", host: "localhost:4011" });
-    await expect(getBuildInfo()).resolves.toEqual({
+    await expect(ipc.getBuildInfo()).resolves.toEqual({
       version: "0.1.0",
       build: "mock",
       host: "localhost:4011",
     });
     expect(invoke).toHaveBeenCalledWith("get_build_info");
+
+    invoke.mockReset();
+    invoke.mockResolvedValue({});
+    await ipc.getSettings();
+    await ipc.updateSettings({ density: "comfortable" });
+    await ipc.getBalances();
+    expect(invoke).toHaveBeenNthCalledWith(1, "get_settings");
+    expect(invoke).toHaveBeenNthCalledWith(2, "update_settings", {
+      patch: { density: "comfortable" },
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "get_balances");
   });
 });
 
@@ -23,11 +34,10 @@ describe("session wrappers", () => {
   beforeEach(() => invoke.mockReset());
 
   it("pass arguments in camelCase", async () => {
-    const { connectAccount, selectAccount, unlockKeyFile } = await import("./ipc");
     invoke.mockResolvedValue({ state: "no_key" });
-    await connectAccount("k");
-    await selectAccount(22070);
-    await unlockKeyFile("pass phrase!");
+    await ipc.connectAccount("k");
+    await ipc.selectAccount(22070);
+    await ipc.unlockKeyFile("pass phrase!");
     expect(invoke).toHaveBeenNthCalledWith(1, "connect_account", { key: "k" });
     expect(invoke).toHaveBeenNthCalledWith(2, "select_account", { accountId: 22070 });
     expect(invoke).toHaveBeenNthCalledWith(3, "unlock_key_file", { passphrase: "pass phrase!" });

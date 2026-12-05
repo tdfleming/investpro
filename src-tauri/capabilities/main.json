@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "allow-get-balances",
     "allow-get-build-info",
     "allow-get-settings",
     "allow-update-settings",

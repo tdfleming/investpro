@@ -1,7 +1,7 @@
 // Typed wrappers for every Tauri command (docs/IPC.md). Components never call invoke()
 // directly; they import from here.
 import { invoke } from "@tauri-apps/api/core";
-import type { SessionState } from "./types";
+import type { AccountBalances, SessionState, Settings, SettingsPatch } from "./types";
 
 export type BuildInfo = {
   version: string;
@@ -10,7 +10,11 @@ export type BuildInfo = {
   host: string;
 };
 
+// commands/app.rs
 export const getBuildInfo = () => invoke<BuildInfo>("get_build_info");
+export const getSettings = () => invoke<Settings>("get_settings");
+export const updateSettings = (patch: SettingsPatch) =>
+  invoke<Settings>("update_settings", { patch });
 
 // commands/session.rs
 export const getSessionState = () => invoke<SessionState>("get_session_state");
@@ -22,3 +26,6 @@ export const unlockKeyFile = (passphrase: string) =>
 export const forgetKey = () => invoke<SessionState>("forget_key");
 export const selectAccount = (accountId: number) =>
   invoke<SessionState>("select_account", { accountId });
+
+// commands/accounts.rs
+export const getBalances = () => invoke<AccountBalances>("get_balances");
