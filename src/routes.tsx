@@ -4,6 +4,7 @@ import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
 import { Shell } from "./features/shell/Shell";
+import { ChainPage } from "./features/options/ChainPage";
 
 // Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
 // production builds, so this lazy import (and the gallery code) is dropped from the bundle.
@@ -48,7 +49,7 @@ export function AppRoutes() {
         <Route path="/screeners" element={<PlaceholderPage title="Screeners" />} />
         <Route path="/screeners/:id" element={<PlaceholderPage title="Screener" />} />
         <Route path="/options" element={<PlaceholderPage title="Options" />} />
-        <Route path="/options/:underlyingId" element={<PlaceholderPage title="Options chain" />} />
+        <Route path="/options/:underlyingId" element={<ChainPage />} />
         <Route path="/research" element={<PlaceholderPage title="Research" />} />
         <Route path="/research/:id" element={<PlaceholderPage title="Research" />} />
         <Route path="/alerts" element={<PlaceholderPage title="Alerts" />} />

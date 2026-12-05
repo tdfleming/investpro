@@ -1,5 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { chartGeometry, fromScaled, ratioPercent, subtractDecimal, toScaled } from "./decimal";
+import {
+  chartGeometry,
+  compareDecimal,
+  fromScaled,
+  ratioPercent,
+  subtractDecimal,
+  toScaled,
+} from "./decimal";
+
+describe("compareDecimal", () => {
+  it("compares by value, not text", () => {
+    expect(compareDecimal("250", "250.00")).toBe(0);
+    expect(compareDecimal("1000", "250")).toBe(1);
+    expect(compareDecimal("97.5", "247.50")).toBe(-1);
+    expect(compareDecimal("-0.5", "0.1")).toBe(-1);
+    expect(compareDecimal("−2", "-2")).toBe(0);
+  });
+
+  it("sees differences floats would round away", () => {
+    expect(compareDecimal("247.50000001", "247.5")).toBe(1);
+  });
+
+  it("returns null for non-decimals", () => {
+    expect(compareDecimal("abc", "1")).toBeNull();
+    expect(compareDecimal("1", "")).toBeNull();
+  });
+});
 
 describe("toScaled / fromScaled", () => {
   it("round-trips decimal strings exactly", () => {

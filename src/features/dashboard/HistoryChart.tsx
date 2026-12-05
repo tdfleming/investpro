@@ -4,7 +4,7 @@ import { Card, Change, EmptyState, ErrorState, Skeleton } from "../../components
 import { fmtMoney } from "../../lib/format";
 import { getPortfolioHistory } from "../../lib/ipc";
 import { toAppError, type HistoryRange, type PortfolioHistorySegment } from "../../lib/types";
-import { chartGeometry, subtractDecimal } from "./decimal";
+import { chartGeometry, subtractDecimal } from "../../lib/decimal";
 
 export const historyKey = (accountId: number | undefined, range: HistoryRange) =>
   ["portfolio-history", accountId, range] as const;

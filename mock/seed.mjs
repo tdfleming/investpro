@@ -625,14 +625,125 @@ function makeSnapshots() {
   };
 }
 
+// ---- TSLA option chain (task P2-05) ----
+// Two expiries (matching TSLA's `options_expiry_dates`) × five strikes × call/put. The
+// 2027-01-15 250 call is the seeded TSLA_CALL instrument (same id and OSI symbol), so its
+// existing snapshot is reused. Other contracts are not added to `instruments`, keeping
+// search results unchanged.
+
+export const TSLA_OPTION_EXPIRIES = ["2027-01-15", "2027-02-19"];
+const TSLA_STRIKES = [230, 240, 250, 260, 270];
+/** Call deltas per strike; put delta = call delta − 1. Strings, never floats. */
+const TSLA_CALL_DELTAS = ["0.82", "0.66", "0.48", "0.31", "0.18"];
+const TSLA_PUT_DELTAS = ["-0.18", "-0.34", "-0.52", "-0.69", "-0.82"];
+/** Extrinsic value in cents per expiry. */
+const TSLA_TIME_VALUE_CENTS = { "2027-01-15": 400, "2027-02-19": 750 };
+const TSLA_LAST_CENTS = 24750; // matches the TSLA snapshot last price "247.50"
+
+/** "TSLA  " + YYMMDD + C/P + strike × 1000 padded to 8 digits (exact 21-char OSI). */
+export function tslaOsi(expiry, type, strike) {
+  const yymmdd = expiry.slice(2).replaceAll("-", "");
+  const strikeDigits = String(strike * 1000).padStart(8, "0");
+  return `TSLA  ${yymmdd}${type === "CALL" ? "C" : "P"}${strikeDigits}`;
+}
+
+/** Integer cents → "12.34". */
+function cents(n) {
+  return `${Math.trunc(n / 100)}.${String(n % 100).padStart(2, "0")}`;
+}
+
+function tslaContractId(expiryIndex, strikeIndex, type) {
+  const n = expiryIndex * 100 + strikeIndex * 2 + (type === "CALL" ? 0 : 1);
+  return `7e5a0000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+}
+
+function makeOptionChain() {
+  const contracts = [];
+  const snapshots = {};
+  TSLA_OPTION_EXPIRIES.forEach((expiry, e) => {
+    TSLA_STRIKES.forEach((strike, s) => {
+      for (const type of ["CALL", "PUT"]) {
+        const symbol = tslaOsi(expiry, type, strike);
+        const id = symbol === TSLA_CALL_OSI ? INSTRUMENT_IDS.TSLA_CALL : tslaContractId(e, s, type);
+        const openInterest = 500 + (e * 5 + s) * 137 + (type === "PUT" ? 61 : 0);
+        contracts.push({
+          id,
+          symbol,
+          currency: "USD",
+          exchange: "BATO",
+          expiry,
+          contract_type: type,
+          strike_price: `${strike}.00`,
+          multiplier: "100",
+          exercise_style: "AMERICAN",
+          listing_type: "STANDARD",
+          is_liquidation_only: false,
+          is_marginable: false,
+          is_tradable: true,
+          is_settle_on_open: false,
+          open_interest: openInterest,
+          underlying_instrument_id: INSTRUMENT_IDS.TSLA,
+          underlying_instrument_type: "COMMON_STOCK",
+        });
+        const strikeCents = strike * 100;
+        const intrinsic =
+          type === "CALL"
+            ? Math.max(0, TSLA_LAST_CENTS - strikeCents)
+            : Math.max(0, strikeCents - TSLA_LAST_CENTS);
+        const mid = intrinsic + TSLA_TIME_VALUE_CENTS[expiry];
+        snapshots[id] = {
+          instrument_id: id,
+          symbol,
+          cumulative_volume: 40 + s * 15,
+          open_interest: openInterest,
+          last_quote: {
+            bid: cents(mid - 5),
+            bid_size: 10 + s,
+            bid_venue: "OPRA",
+            ask: cents(mid + 5),
+            ask_size: 12 + s,
+            ask_venue: "OPRA",
+            midpoint: cents(mid),
+          },
+          last_trade: { price: cents(mid), size: 2, venue: "OPRA" },
+          greeks: {
+            theo_price: cents(mid),
+            iv: "0",
+            delta: type === "CALL" ? TSLA_CALL_DELTAS[s] : TSLA_PUT_DELTAS[s],
+            gamma: "0.0150",
+            theta: "-0.0800",
+            vega: "0.3100",
+            rho: "0.1200",
+            timestamp: "2026-12-04T21:00:00Z",
+          },
+          session: {
+            ohlv_applicable: true,
+            ohlv_date: "2026-12-04",
+            previous_close: cents(mid),
+            previous_close_unadjusted: cents(mid),
+            change: "0.00",
+            change_percent: "0.0000",
+            cumulative_volume: 40 + s * 15,
+          },
+          short_sale_restricted: null,
+        };
+      }
+    });
+  });
+  return { contracts, snapshots };
+}
+
 /** Returns a fresh mutable copy of the initial mock state (used at startup and /__mock/reset). */
 export function createSeedState() {
+  const chain = makeOptionChain();
   return {
     keyExpired: false,
     accounts: makeAccounts(),
     balances: makeBalances(),
     positions: makePositions(),
     instruments: makeInstruments(),
-    snapshots: makeSnapshots(),
+    // Seeded snapshots win over generated chain snapshots (keeps the TSLA_CALL quote).
+    snapshots: { ...chain.snapshots, ...makeSnapshots() },
+    optionContracts: chain.contracts,
   };
 }

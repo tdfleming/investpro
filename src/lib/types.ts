@@ -311,3 +311,34 @@ export type MarketDataSnapshot = {
   /** Rule 201. `null` is "unknown", never "clear to short" (SAFETY.md §3). */
   short_sale_restricted: boolean | null;
 };
+
+/** Mirrors Rust `OptionsContract` (GET /v1/instruments/options/contracts). */
+export type OptionsContract = {
+  id: string;
+  /** Padded OSI symbol, e.g. "TSLA  270115C00250000". Never trim (CLAUDE.md rule 6). */
+  symbol: string;
+  currency: string;
+  exchange: string;
+  /** YYYY-MM-DD */
+  expiry: string;
+  contract_type: "CALL" | "PUT" | "OTHER";
+  strike_price: string;
+  multiplier: string;
+  exercise_style: "AMERICAN" | "EUROPEAN" | "OTHER";
+  listing_type: "STANDARD" | "FLEX" | "OTC" | "OTHER";
+  is_liquidation_only: boolean;
+  is_marginable: boolean;
+  is_tradable: boolean;
+  is_settle_on_open?: boolean | null;
+  last_trade_cutoff?: string | null;
+  open_interest?: number | null;
+  tick_rules?: { start_price: string; end_price?: string | null; tick_size: string }[] | null;
+  underlying_instrument_id?: string | null;
+  underlying_instrument_type?: SecurityType | null;
+};
+
+/** Return value of `get_option_chain`. Contracts are sorted by strike, calls first. */
+export type OptionChain = {
+  contracts: OptionsContract[];
+  snapshots: MarketDataSnapshot[];
+};

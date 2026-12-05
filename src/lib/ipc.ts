@@ -8,6 +8,7 @@ import type {
   HistoryRange,
   MarketDataSnapshot,
   MarketHoursDetail,
+  OptionChain,
   PortfolioHistorySegment,
   Position,
   SessionState,
@@ -55,3 +56,9 @@ export const getSnapshots = (instrumentIds: string[]) =>
 /** No API call: tells the quote poller what `owner` has on screen. `[]` removes it. */
 export const setQuoteSubscriptions = (owner: string, instrumentIds: string[]) =>
   invoke<void>("set_quote_subscriptions", { owner, instrumentIds });
+/** Distinct contract expiries (YYYY-MM-DD, ascending) for an underlying instrument. */
+export const getOptionExpiries = (underlyingId: string) =>
+  invoke<string[]>("get_option_expiries", { underlyingId });
+/** Contracts + snapshots for one underlying and expiry. */
+export const getOptionChain = (underlyingId: string, expiry: string) =>
+  invoke<OptionChain>("get_option_chain", { underlyingId, expiry });

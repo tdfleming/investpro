@@ -1,4 +1,5 @@
-// Exact decimal helpers for the dashboard (CLAUDE.md rule 3: money is never a float).
+// Exact decimal helpers (CLAUDE.md rule 3: money is never a float). Shared by the dashboard
+// and the option chain.
 //
 // API decimal strings are converted to scaled `bigint`s (exact integers, never floats), so
 // comparisons, differences and ratios here are exact. The only `number`s produced in this
@@ -28,6 +29,18 @@ export function fromScaled(scaled: bigint): string {
   const intPart = abs / SCALE_FACTOR;
   const fracPart = (abs % SCALE_FACTOR).toString().padStart(SCALE, "0");
   return `${negative ? "-" : ""}${intPart.toString()}.${fracPart}`;
+}
+
+/**
+ * Exact comparison of two decimal strings: -1 if a < b, 0 if equal, 1 if a > b, or null if
+ * either input is not a decimal. ("250" and "250.00" are equal; "1000" > "250".) Digits past
+ * the 8th decimal are ignored.
+ */
+export function compareDecimal(a: string, b: string): -1 | 0 | 1 | null {
+  const x = toScaled(a);
+  const y = toScaled(b);
+  if (x === null || y === null) return null;
+  return x < y ? -1 : x > y ? 1 : 0;
 }
 
 /** Exact `a - b` as a decimal string, or null if either input is not a decimal. */

@@ -15,6 +15,8 @@ const COMMANDS: &[&str] = &[
     "get_market_status",
     "get_snapshots",
     "set_quote_subscriptions",
+    "get_option_expiries",
+    "get_option_chain",
     "get_session_state",
     "connect_account",
     "set_key_file_passphrase",

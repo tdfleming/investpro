@@ -16,6 +16,8 @@
     "allow-get-market-status",
     "allow-get-snapshots",
     "allow-set-quote-subscriptions",
+    "allow-get-option-expiries",
+    "allow-get-option-chain",
     "allow-get-session-state",
     "allow-connect-account",
     "allow-set-key-file-passphrase",

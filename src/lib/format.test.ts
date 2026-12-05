@@ -4,6 +4,7 @@ import {
   fmtAccount,
   fmtAgo,
   fmtClientId,
+  fmtFixed,
   fmtMoney,
   fmtPct,
   fmtPctRaw,
@@ -15,6 +16,21 @@ import {
 } from "./format";
 
 const MINUS = "\u2212";
+
+describe("fmtFixed", () => {
+  it("rounds half-up to a fixed number of places", () => {
+    expect(fmtFixed("0.4812", 2)).toBe("0.48");
+    expect(fmtFixed("0.485", 2)).toBe("0.49");
+    expect(fmtFixed("-0.4812", 2)).toBe(`${MINUS}0.48`);
+    expect(fmtFixed("1", 2)).toBe("1.00");
+    expect(fmtFixed("12.5", 0)).toBe("13");
+  });
+
+  it("never shows a negative zero and rejects junk", () => {
+    expect(fmtFixed("-0.001", 2)).toBe("0.00");
+    expect(fmtFixed("abc", 2)).toBe("\u2014");
+  });
+});
 
 describe("fmtMoney", () => {
   it("formats UI_SPEC §2 examples", () => {
