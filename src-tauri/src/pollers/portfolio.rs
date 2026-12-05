@@ -1,6 +1,6 @@
 //! Portfolio poller (docs/PLAN.md §11, docs/TASKS.md P1-03).
 //!
-//! Polls balances and positions for the selected account every 5 s while the market is
+//! Polls balances and positions for the selected account every 10 s while the market is
 //! open and every 5 min while it is closed (the hub's `set_market_open` switches pace),
 //! and emits `position-update`. Switching accounts calls `PollerHub::trigger_all()` so the
 //! next poll runs at once for the new account.
@@ -17,9 +17,10 @@ use crate::commands::accounts::{fetch_balances, fetch_positions};
 use crate::error::AppError;
 use crate::pollers::{Intervals, PollFn, PollerHub, PollerKind};
 
-/// 5 s open / 5 min closed (PLAN.md §11: 5–10 s / 5 min).
+/// 10 s open / 5 min closed (PLAN.md §11 allows 5–10 s; the user chose 10 s to halve
+/// API calls).
 pub const PORTFOLIO_INTERVALS: Intervals =
-    Intervals::new(Duration::from_secs(5), Duration::from_secs(300));
+    Intervals::new(Duration::from_secs(10), Duration::from_secs(300));
 
 /// Payload of the `position-update` Tauri event (docs/IPC.md § Events). The API objects
 /// keep their snake_case field names and decimal strings.
@@ -219,16 +220,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn emits_position_update_every_5s_while_open() {
+    async fn emits_position_update_every_10s_while_open() {
         let h = harness(true);
         advance(Duration::ZERO).await;
         assert_eq!(event_count(&h), 1, "first poll runs immediately");
 
-        advance(Duration::from_secs(4)).await;
+        advance(Duration::from_secs(9)).await;
         assert_eq!(event_count(&h), 1);
         advance(Duration::from_secs(1)).await;
         assert_eq!(event_count(&h), 2);
-        advance(Duration::from_secs(5)).await;
+        advance(Duration::from_secs(10)).await;
         assert_eq!(event_count(&h), 3);
 
         assert_eq!(h.api.calls_for("/v1/accounts/19816/balances"), 3);
@@ -260,10 +261,10 @@ mod tests {
         advance(Duration::from_secs(1)).await;
         assert_eq!(event_count(&h), 2);
 
-        // Clock poller reports the market opened: cadence drops to 5 s.
+        // Clock poller reports the market opened: cadence drops to 10 s.
         h.hub.set_market_open(true);
         advance(Duration::ZERO).await;
-        advance(Duration::from_secs(5)).await;
+        advance(Duration::from_secs(10)).await;
         assert_eq!(event_count(&h), 3);
     }
 
@@ -302,11 +303,11 @@ mod tests {
         assert_eq!(last.state, HealthState::BackingOff);
         assert_eq!(last.message.as_deref(), Some("offline"));
 
-        // Backoff doubles the 5 s interval to 10 s; recovery emits again.
+        // Backoff doubles the 10 s interval to 20 s; recovery emits again.
         h.api.fail.store(false, Ordering::SeqCst);
-        advance(Duration::from_secs(5)).await;
+        advance(Duration::from_secs(10)).await;
         assert_eq!(event_count(&h), 1);
-        advance(Duration::from_secs(5)).await;
+        advance(Duration::from_secs(10)).await;
         assert_eq!(event_count(&h), 2);
     }
 

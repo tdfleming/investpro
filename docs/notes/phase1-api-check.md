@@ -64,7 +64,7 @@ spec. No code or config changes are needed.
    - [ ] The balance tiles match what ClearStreet shows for the account.
    - [ ] The positions table matches your real positions (symbols, quantities, P/L
          signs). Option symbols keep their spaces.
-   - [ ] Values refresh on their own: about every 5 s with the market open, about every
+   - [ ] Values refresh on their own: about every 10 s with the market open, about every
          5 min with it closed (status bar "last updated").
    - [ ] The market status pill matches the real market state.
    - [ ] The history chart loads for each range.
@@ -110,7 +110,7 @@ account number is correct. The app logged no errors or warnings.
 - How real non-empty `positions` and `executions` items decode (including OSI symbols).
 - Non-zero balance fields.
 - History values.
-- Seeing the open-market 5 s refresh.
+- Seeing the open-market 10 s refresh.
 
 Re-run Pass A once the account is funded and has a position. That's a 2-minute check,
 and the Phase 3 manual testing will exercise it anyway.

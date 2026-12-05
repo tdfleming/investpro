@@ -446,7 +446,7 @@ alerts → expiry reminders → research statements beyond fundamentals → save
   | Poller | Endpoint | Event | Interval (open / closed) |
   |---|---|---|---|
   | Quotes | `market-data/snapshot`, **100 ids per call**, split into chunks | `market-data` | 2–5 s / 60 s |
-  | Portfolio | `positions` + `balances` | `position-update` | 5–10 s / 5 min |
+  | Portfolio | `positions` + `balances` | `position-update` | 10 s / 5 min |
   | Orders | `orders` (open) + `executions` | `order-update` | 2 s while orders are open, else 30 s |
   | Omni | `omni-ai/responses/{id}` | `omni-response` | 1 s → back off, stop on a final status |
   | Market clock | `/v1/clock` + `market-hours` | `market-status` | 1 min; sets the open/closed pace |

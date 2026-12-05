@@ -158,7 +158,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `set_key_file_passphrase` | `passphrase: string` | `SessionState` | Linux fallback only; min 10 chars (`validation` with `details.passphrase`). Encrypts the pending key to the file and returns `connected`. |
 | `unlock_key_file` | `passphrase: string` | `SessionState` | Errors: `validation` "Wrong passphrase…" with `details.triesLeft`, `blocked` with `details.retryInSeconds`. |
 | `forget_key` | — | `SessionState` | Raises native confirm ("Disconnect ClearStreet?" / Linux: "Delete the encrypted key file?"); safe button → `cancelled_by_user`. Deletes keychain entry / file, stops pollers. |
-| `select_account` | `accountId: number` | `SessionState` | Restarts account pollers. |
+| `select_account` | `accountId: number` | `SessionState` | Restarts account pollers and saves `selectedAccountId` to settings; the next launch opens on it (falls back to the first account if the key no longer has it). |
 
 ### `commands/accounts.rs`
 | Command | Args | Returns | API |

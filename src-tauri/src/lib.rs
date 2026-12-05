@@ -72,6 +72,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         config::BUILD.to_string(),
     ));
     session.init()?;
+    // Open on the account chosen last time (falls back to the first if it's gone).
+    session.set_preferred_account(settings.get().selected_account_id)?;
 
     let supplier_keys = keys.clone();
     let api = Arc::new(HttpClient::new(

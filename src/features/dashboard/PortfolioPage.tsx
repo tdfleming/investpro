@@ -49,8 +49,14 @@ export function PortfolioPage() {
     : null;
 
   return (
-    <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
-      <section aria-labelledby="portfolio-title" className="flex min-w-0 flex-col gap-6">
+    // Escapes the Shell's `p-6` main padding so the right rail runs full height,
+    // edge to edge (UI_SPEC §4 layout). Content and rail scroll independently at xl+;
+    // below xl they stack and scroll together.
+    <div className="-m-6 flex h-[calc(100%+3rem)] min-h-0 flex-col overflow-auto xl:flex-row xl:overflow-hidden">
+      <section
+        aria-labelledby="portfolio-title"
+        className="flex min-w-0 flex-col gap-6 p-6 xl:min-h-0 xl:flex-1 xl:overflow-auto"
+      >
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-baseline gap-4">
             <h1 id="portfolio-title" className="text-[22px] font-bold text-text">

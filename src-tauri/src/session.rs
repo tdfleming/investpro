@@ -138,6 +138,10 @@ struct Inner {
     state: SessionState,
     accounts: Vec<Account>,
     selected: Option<i64>,
+    /// Account saved in settings (`selectedAccountId`). Survives `forget`, so a
+    /// reconnect with the same key lands on the same account; ignored when the key's
+    /// accounts don't include it.
+    preferred: Option<i64>,
     key_expires_at: Option<DateTime<Utc>>,
     /// Linux: validated key waiting for a passphrase.
     pending: Option<SecretString>,
@@ -190,6 +194,7 @@ impl Session {
                 state: SessionState::NoKey,
                 accounts: vec![],
                 selected: None,
+                preferred: None,
                 key_expires_at: None,
                 pending: None,
             }),
@@ -222,6 +227,7 @@ impl Session {
             selected_account_id: inner
                 .selected
                 .filter(|s| account_ids.contains(s))
+                .or_else(|| inner.preferred.filter(|p| account_ids.contains(p)))
                 .or_else(|| account_ids.first().copied())
                 .unwrap_or_default(),
             account_ids,
@@ -396,9 +402,16 @@ impl Session {
                 return Err(AppError::internal(format!("Unknown account {account_id}")));
             }
             inner.selected = Some(account_id);
+            inner.preferred = Some(account_id);
             self.connected_state(&inner)
         };
         self.set_state(state)
+    }
+
+    /// Startup: the account saved in settings, used when the session connects.
+    pub fn set_preferred_account(&self, account_id: Option<i64>) -> Result<(), AppError> {
+        self.inner()?.preferred = account_id;
+        Ok(())
     }
 
     pub fn accounts(&self) -> Vec<Account> {
@@ -695,6 +708,36 @@ mod tests {
         assert_eq!(h.session.forget().expect("forget"), SessionState::NoKey);
         assert!(store.0.lock().expect("lock").is_none());
         assert!(h.keys.get().is_none());
+
+        // Reconnecting lands on the account chosen before `forget`.
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("reconnect");
+        assert_eq!(h.session.selected_account_id(), Some(22070));
+    }
+
+    #[tokio::test]
+    async fn saved_account_is_used_on_connect_when_the_key_has_it() {
+        let store = Arc::new(MemStore::default());
+        let h = harness(KeyBackend::Store(Box::new(store.clone())));
+        h.session
+            .set_preferred_account(Some(22070))
+            .expect("preferred");
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("connect");
+        assert_eq!(h.session.selected_account_id(), Some(22070));
+
+        // A saved id the key doesn't have falls back to the first account.
+        let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
+        h.session.set_preferred_account(Some(1)).expect("preferred");
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("connect");
+        assert_eq!(h.session.selected_account_id(), Some(19816));
     }
 
     #[tokio::test]

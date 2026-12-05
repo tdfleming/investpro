@@ -104,12 +104,16 @@ function RecentFills({ accountId, enabled }: { accountId: number | undefined; en
 
 export type RightRailProps = { accountId: number | undefined; enabled: boolean };
 
-/** Dashboard right rail (UI_SPEC §5.3): first watchlist + last 5 executions. */
+/**
+ * Dashboard right rail (UI_SPEC §4, §5.3): first watchlist + last 5 executions.
+ * A full-height side column (320 px, `--bg-side`, left border) at xl+; below xl it
+ * stacks under the page content with a top border.
+ */
 export function RightRail({ accountId, enabled }: RightRailProps) {
   return (
     <aside
       aria-label="Watchlist and recent fills"
-      className="flex flex-col gap-6 rounded-md border border-line bg-bg-side p-4"
+      className="flex shrink-0 flex-col gap-6 border-t border-line bg-bg-side p-4 xl:min-h-0 xl:w-[320px] xl:overflow-auto xl:border-t-0 xl:border-l"
     >
       <WatchlistSection />
       <RecentFills accountId={accountId} enabled={enabled} />
