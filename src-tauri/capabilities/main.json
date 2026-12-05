@@ -5,7 +5,11 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "allow-list-accounts",
     "allow-get-balances",
+    "allow-get-positions",
+    "allow-get-portfolio-history",
+    "allow-get-executions",
     "allow-get-build-info",
     "allow-get-settings",
     "allow-update-settings",

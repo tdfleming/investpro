@@ -2,8 +2,13 @@
 // directly; they import from here.
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  Account,
   AccountBalances,
+  ExecutionPage,
+  HistoryRange,
   MarketHoursDetail,
+  PortfolioHistorySegment,
+  Position,
   SessionState,
   Settings,
   SettingsPatch,
@@ -34,7 +39,13 @@ export const selectAccount = (accountId: number) =>
   invoke<SessionState>("select_account", { accountId });
 
 // commands/accounts.rs
+export const listAccounts = () => invoke<Account[]>("list_accounts");
 export const getBalances = () => invoke<AccountBalances>("get_balances");
+export const getPositions = () => invoke<Position[]>("get_positions");
+export const getPortfolioHistory = (range: HistoryRange) =>
+  invoke<PortfolioHistorySegment[]>("get_portfolio_history", { range });
+export const getExecutions = (pageToken?: string) =>
+  invoke<ExecutionPage>("get_executions", { pageToken });
 
 // commands/market.rs
 export const getMarketStatus = () => invoke<MarketHoursDetail>("get_market_status");

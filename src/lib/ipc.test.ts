@@ -45,3 +45,19 @@ describe("session wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(3, "unlock_key_file", { passphrase: "pass phrase!" });
   });
 });
+
+describe("accounts wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase args", async () => {
+    invoke.mockResolvedValue([]);
+    await ipc.listAccounts();
+    await ipc.getPositions();
+    await ipc.getPortfolioHistory("1M");
+    await ipc.getExecutions("tok");
+    expect(invoke).toHaveBeenNthCalledWith(1, "list_accounts");
+    expect(invoke).toHaveBeenNthCalledWith(2, "get_positions");
+    expect(invoke).toHaveBeenNthCalledWith(3, "get_portfolio_history", { range: "1M" });
+    expect(invoke).toHaveBeenNthCalledWith(4, "get_executions", { pageToken: "tok" });
+  });
+});

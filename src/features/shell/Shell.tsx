@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link, Outlet } from "react-router-dom";
+import { usePositionUpdates } from "../../lib/events";
 import { daysUntil } from "../../lib/format";
 import { useSessionStore } from "./sessionStore";
 import { SideNav } from "./SideNav";
@@ -10,6 +11,8 @@ export function Shell() {
   const session = useSessionStore((s) => s.session);
   const buildInfo = useSessionStore((s) => s.buildInfo);
   const [dismissedExpiry, setDismissedExpiry] = useState(false);
+  // Portfolio poller → ['balances', id] / ['positions', id] query cache.
+  usePositionUpdates();
 
   const isMock = buildInfo?.build === "mock";
   const isExpired = session?.state === "expired";

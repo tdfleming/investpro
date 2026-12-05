@@ -112,6 +112,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    let portfolio_handle = handle.clone();
+    let portfolio_session = session.clone();
+    pollers::portfolio::register_portfolio_poller(
+        &pollers,
+        api.clone(),
+        Arc::new(move || portfolio_session.selected_account_id()),
+        Arc::new(move |update| {
+            if let Err(e) = portfolio_handle.emit("position-update", update) {
+                tracing::warn!(error = %e, "couldn't emit position-update");
+            }
+        }),
+    );
+
     app.manage(AppState {
         session,
         api,
@@ -153,7 +166,11 @@ pub fn run() {
         })
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
+            commands::accounts::list_accounts,
             commands::accounts::get_balances,
+            commands::accounts::get_positions,
+            commands::accounts::get_portfolio_history,
+            commands::accounts::get_executions,
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,
