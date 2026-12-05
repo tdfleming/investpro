@@ -7,6 +7,8 @@ import type {
   ExecutionPage,
   HistoryRange,
   MarketDataSnapshot,
+  Instrument,
+  InstrumentCore,
   MarketHoursDetail,
   PortfolioHistorySegment,
   Position,
@@ -55,3 +57,10 @@ export const getSnapshots = (instrumentIds: string[]) =>
 /** No API call: tells the quote poller what `owner` has on screen. `[]` removes it. */
 export const setQuoteSubscriptions = (owner: string, instrumentIds: string[]) =>
   invoke<void>("set_quote_subscriptions", { owner, instrumentIds });
+export const searchInstruments = (q: string) =>
+  invoke<InstrumentCore[]>("search_instruments", { q });
+export const getInstrument = (instrumentId: string) =>
+  invoke<Instrument>("get_instrument", { instrumentId });
+/** Borrow rate as a percent string ("0.30" means 0.30%), or null when none is cached. */
+export const getBorrowRate = (instrumentId: string) =>
+  invoke<string | null>("get_borrow_rate", { instrumentId });

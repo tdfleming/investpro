@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
+import { InstrumentPage } from "./features/market/InstrumentPage";
 import { Shell } from "./features/shell/Shell";
 
 // Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
@@ -42,7 +43,7 @@ export function AppRoutes() {
         <Route path="/portfolio" element={<PortfolioPage />} />
         <Route path="/orders" element={<PlaceholderPage title="Orders" />} />
         <Route path="/markets" element={<PlaceholderPage title="Markets" />} />
-        <Route path="/instrument/:id" element={<PlaceholderPage title="Instrument" />} />
+        <Route path="/instrument/:id" element={<InstrumentPage />} />
         <Route path="/watchlists" element={<PlaceholderPage title="Watchlists" />} />
         <Route path="/watchlists/:id" element={<PlaceholderPage title="Watchlist" />} />
         <Route path="/screeners" element={<PlaceholderPage title="Screeners" />} />

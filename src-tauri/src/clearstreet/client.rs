@@ -259,7 +259,7 @@ impl ClearStreetApi for HttpClient {
         match &envelope.error {
             // A 4xx on a read: surface ClearStreet's message.
             Some(err) if envelope.http_status >= 400 => {
-                let e = AppError::api(err.message.clone());
+                let e = AppError::api(err.message.clone()).with_http_status(envelope.http_status);
                 Err(match envelope.request_id() {
                     Some(id) => e.with_request_id(id),
                     None => e,
@@ -376,6 +376,7 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::Api);
         assert_eq!(err.message, "Instrument not found");
         assert_eq!(err.request_id.as_deref(), Some("rid-404"));
+        assert!(err.is_not_found());
         assert_eq!(server.requests().len(), 1);
     }
 

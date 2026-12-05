@@ -83,3 +83,19 @@ describe("quote wrappers", () => {
     });
   });
 });
+
+describe("market wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("pass the search term and instrument id unchanged", async () => {
+    invoke.mockResolvedValue(null);
+    await ipc.searchInstruments("TSLA  2701");
+    await ipc.getInstrument("TSLA  270115C00250000");
+    await ipc.getBorrowRate("abc");
+    expect(invoke).toHaveBeenNthCalledWith(1, "search_instruments", { q: "TSLA  2701" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "get_instrument", {
+      instrumentId: "TSLA  270115C00250000",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "get_borrow_rate", { instrumentId: "abc" });
+  });
+});

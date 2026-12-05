@@ -49,6 +49,10 @@ pub struct AppError {
     /// Extra structured detail, e.g. `{ "limitPrice": "Required for limit orders." }`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<BTreeMap<String, String>>,
+    /// HTTP status of the ClearStreet response that caused this error, when there was one.
+    /// Internal only (not part of the IPC shape); lets services treat e.g. a 404 as "none".
+    #[serde(skip)]
+    pub http_status: Option<u16>,
 }
 
 impl AppError {
@@ -58,12 +62,23 @@ impl AppError {
             message: message.into(),
             request_id: None,
             details: None,
+            http_status: None,
         }
     }
 
     pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
         self.request_id = Some(request_id.into());
         self
+    }
+
+    pub fn with_http_status(mut self, status: u16) -> Self {
+        self.http_status = Some(status);
+        self
+    }
+
+    /// True when ClearStreet answered 404.
+    pub fn is_not_found(&self) -> bool {
+        self.http_status == Some(404)
     }
 
     pub fn with_details(mut self, details: BTreeMap<String, String>) -> Self {
