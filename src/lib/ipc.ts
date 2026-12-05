@@ -6,6 +6,7 @@ import type {
   AccountBalances,
   ExecutionPage,
   HistoryRange,
+  MarketDataSnapshot,
   MarketHoursDetail,
   PortfolioHistorySegment,
   Position,
@@ -49,3 +50,8 @@ export const getExecutions = (pageToken?: string) =>
 
 // commands/market.rs
 export const getMarketStatus = () => invoke<MarketHoursDetail>("get_market_status");
+export const getSnapshots = (instrumentIds: string[]) =>
+  invoke<MarketDataSnapshot[]>("get_snapshots", { instrumentIds });
+/** No API call: tells the quote poller what `owner` has on screen. `[]` removes it. */
+export const setQuoteSubscriptions = (owner: string, instrumentIds: string[]) =>
+  invoke<void>("set_quote_subscriptions", { owner, instrumentIds });

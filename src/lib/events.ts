@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
-import type { AccountBalances, Position, SessionState } from "./types";
+import type { AccountBalances, MarketDataSnapshot, Position, SessionState } from "./types";
 
 export type PollerKind = "quotes" | "portfolio" | "orders" | "omni" | "clock";
 
@@ -27,6 +27,11 @@ export type PositionUpdateEvent = {
   positions: Position[];
 };
 
+export type MarketDataEvent = { at: string; snapshots: MarketDataSnapshot[] };
+
+/** Query key for one instrument's latest snapshot (IPC.md `market-data`). */
+export const snapshotKey = (instrumentId: string) => ["snapshot", instrumentId] as const;
+
 /** Query keys for account-scoped portfolio data; the account id keeps accounts apart. */
 export const balancesKey = (accountId: number | undefined) => ["balances", accountId] as const;
 export const positionsKey = (accountId: number | undefined) => ["positions", accountId] as const;
@@ -38,7 +43,7 @@ export type TauriEventMap = {
   "rate-limited": { until: string };
   "market-status": MarketStatusEvent;
   "position-update": PositionUpdateEvent;
-  "market-data": { at: string; snapshots: unknown[] };
+  "market-data": MarketDataEvent;
   "order-update": {
     at: string;
     open: unknown[];
@@ -93,5 +98,22 @@ export function usePositionUpdates(): void {
     const accountId = payload.balances.account_id;
     queryClient.setQueryData(balancesKey(accountId), payload.balances);
     queryClient.setQueryData(positionsKey(accountId), payload.positions);
+  });
+}
+
+/**
+ * Mount once (in the Shell): writes every snapshot from the quote poller's `market-data`
+ * event into the `['snapshot', instrumentId]` query cache (IPC.md). Read it with
+ * `useQuotes` (src/lib/useQuotes.ts).
+ */
+export function useMarketDataUpdates(): void {
+  const queryClient = useQueryClient();
+  useTauriEvent("market-data", (payload) => {
+    // Stamp the cache with the poll time so "ClearStreet · Ns ago" shows its true age.
+    const polledAt = new Date(payload.at).getTime();
+    const options = Number.isNaN(polledAt) ? undefined : { updatedAt: polledAt };
+    for (const snapshot of payload.snapshots) {
+      queryClient.setQueryData(snapshotKey(snapshot.instrument_id), snapshot, options);
+    }
   });
 }

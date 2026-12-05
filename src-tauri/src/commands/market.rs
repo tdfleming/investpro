@@ -14,3 +14,24 @@ pub async fn get_market_status(state: State<'_, AppState>) -> Result<MarketHours
     state.pollers.set_market_open(detail.status.is_open);
     Ok(detail)
 }
+
+/// `get_snapshots` (docs/IPC.md): one-off snapshots, chunked at 100 ids per API call.
+#[tauri::command]
+pub async fn get_snapshots(
+    state: State<'_, AppState>,
+    instrument_ids: Vec<String>,
+) -> Result<Vec<crate::clearstreet::models::MarketDataSnapshot>, AppError> {
+    crate::pollers::quotes::validate_ids(&instrument_ids)?;
+    crate::pollers::quotes::fetch_snapshots(state.api.as_ref(), &instrument_ids).await
+}
+
+/// `set_quote_subscriptions` (docs/IPC.md): no API call; tells the quote poller which
+/// instruments `owner` has on screen. An empty list removes the owner.
+#[tauri::command]
+pub fn set_quote_subscriptions(
+    state: State<'_, AppState>,
+    owner: String,
+    instrument_ids: Vec<String>,
+) -> Result<(), AppError> {
+    crate::pollers::quotes::set_subscriptions(&state.quotes, &state.pollers, &owner, instrument_ids)
+}

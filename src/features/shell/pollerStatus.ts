@@ -7,7 +7,7 @@ import type { PollerHealthEvent, PollerKind } from "../../lib/events";
  * Keep in step with `src-tauri/src/pollers/*.rs`.
  */
 export const POLLER_INTERVALS_MS: Record<PollerKind, { open: number; closed: number }> = {
-  quotes: { open: 5_000, closed: 60_000 },
+  quotes: { open: 3_000, closed: 60_000 }, // pollers/quotes.rs QUOTE_INTERVALS
   portfolio: { open: 10_000, closed: 300_000 }, // pollers/portfolio.rs
   orders: { open: 30_000, closed: 30_000 },
   omni: { open: 1_000, closed: 1_000 },

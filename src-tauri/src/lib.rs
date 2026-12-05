@@ -119,12 +119,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
+    let quotes_handle = handle.clone();
+    pollers::quotes::register_quote_poller(
+        &pollers,
+        api.clone(),
+        quotes.clone(),
+        Arc::new(move |event| {
+            if let Err(e) = quotes_handle.emit("market-data", event) {
+                tracing::warn!(error = %e, "couldn't emit market-data");
+            }
+        }),
+    );
+
     app.manage(AppState {
         session,
         api,
         dialog: Arc::new(TauriConfirmDialog(handle)),
         settings,
         pollers,
+        quotes,
         uses_key_file,
     });
     Ok(())
@@ -169,6 +183,8 @@ pub fn run() {
             commands::app::get_settings,
             commands::app::update_settings,
             commands::market::get_market_status,
+            commands::market::get_snapshots,
+            commands::market::set_quote_subscriptions,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,

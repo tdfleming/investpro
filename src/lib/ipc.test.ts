@@ -61,3 +61,25 @@ describe("accounts wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(4, "get_executions", { pageToken: "tok" });
   });
 });
+
+describe("quote wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("pass owner and instrumentIds untouched", async () => {
+    invoke.mockResolvedValue(undefined);
+    await ipc.getSnapshots(["TSLA  270115C00250000"]);
+    await ipc.setQuoteSubscriptions("ticket", ["TSLA  270115C00250000"]);
+    await ipc.setQuoteSubscriptions("ticket", []);
+    expect(invoke).toHaveBeenNthCalledWith(1, "get_snapshots", {
+      instrumentIds: ["TSLA  270115C00250000"],
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "set_quote_subscriptions", {
+      owner: "ticket",
+      instrumentIds: ["TSLA  270115C00250000"],
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "set_quote_subscriptions", {
+      owner: "ticket",
+      instrumentIds: [],
+    });
+  });
+});

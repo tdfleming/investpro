@@ -259,3 +259,55 @@ export type MarketHoursDetail = {
   today_sessions: TradingSessions;
   next_sessions: TradingSessions;
 };
+
+/** Mirrors Rust `MarketDataSnapshot` (GET /v1/market-data/snapshot). Prices are strings. */
+export type MarketDataSnapshot = {
+  instrument_id: string;
+  symbol: string;
+  name?: string | null;
+  session: {
+    ohlv_applicable: boolean;
+    ohlv_date?: string | null;
+    open?: string | null;
+    high?: string | null;
+    low?: string | null;
+    previous_close?: string | null;
+    previous_close_unadjusted?: string | null;
+    change?: string | null;
+    /** Already a percent ("0.9707" = 0.97 %), not a ratio. */
+    change_percent?: string | null;
+    cumulative_volume?: number | null;
+  };
+  last_quote?: {
+    bid?: string | null;
+    bid_size?: number | null;
+    bid_timestamp?: string | null;
+    bid_venue?: string | null;
+    ask?: string | null;
+    ask_size?: number | null;
+    ask_timestamp?: string | null;
+    ask_venue?: string | null;
+    midpoint?: string | null;
+  } | null;
+  last_trade?: {
+    price: string;
+    size: number;
+    timestamp?: string | null;
+    venue?: string | null;
+  } | null;
+  cumulative_volume?: number | null;
+  indicative_price?: string | null;
+  open_interest?: number | null;
+  greeks?: {
+    theo_price: string;
+    iv: string;
+    delta: string;
+    gamma: string;
+    theta: string;
+    vega: string;
+    rho: string;
+    timestamp: string;
+  } | null;
+  /** Rule 201. `null` is "unknown", never "clear to short" (SAFETY.md §3). */
+  short_sale_restricted: boolean | null;
+};
