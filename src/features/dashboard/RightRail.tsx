@@ -1,10 +1,12 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Button, EmptyState, ErrorState, Price, Qty, Skeleton } from "../../components";
 import { fmtTime } from "../../lib/format";
 import { getExecutions } from "../../lib/ipc";
-import { toAppError, type Execution } from "../../lib/types";
+import { toAppError, type Execution, type WatchlistDetail } from "../../lib/types";
+import { useWatchlist, useWatchlists, watchlistPath } from "../watchlists/queries";
+import { PctChange, PriceOrDash, SymbolCell, useWatchlistRows } from "../watchlists/WatchlistTable";
 
 export const executionsKey = (accountId: number | undefined) => ["executions", accountId] as const;
 
@@ -29,22 +31,94 @@ function RailSection({ title, children }: { title: string; children: ReactNode }
   );
 }
 
-/** Placeholder until watchlists land (P2-04). */
-function WatchlistSection() {
+/** Most watchlist rows the rail shows (UI_SPEC §5.3: 6–10 rows). */
+export const RAIL_WATCHLIST_ROWS = 10;
+
+function GoToWatchlists() {
   const navigate = useNavigate();
   return (
-    <RailSection title="Watchlist">
-      <EmptyState
-        className="py-6"
-        text={NO_WATCHLIST_TEXT}
-        action={
-          <Button size="sm" onClick={() => navigate("/watchlists")}>
-            Go to watchlists
-          </Button>
-        }
-      />
-    </RailSection>
+    <Button size="sm" onClick={() => navigate("/watchlists")}>
+      Go to watchlists
+    </Button>
   );
+}
+
+function RailLoading({ testId }: { testId: string }) {
+  return (
+    <div className="flex flex-col gap-2" data-testid={testId}>
+      {[0, 1, 2].map((i) => (
+        <Skeleton key={i} w="100%" h={28} />
+      ))}
+    </div>
+  );
+}
+
+/** First watchlist with live quotes: symbol, last, % change (UI_SPEC §5.3). */
+function WatchlistSection({ enabled }: { enabled: boolean }) {
+  const lists = useWatchlists(enabled);
+  const first = lists.data?.[0];
+
+  let body;
+  if (lists.isPending) {
+    body = <RailLoading testId="rail-watchlist-loading" />;
+  } else if (lists.isError) {
+    body = <ErrorState error={toAppError(lists.error)} onRetry={() => void lists.refetch()} />;
+  } else if (!first) {
+    body = <EmptyState className="py-6" text={NO_WATCHLIST_TEXT} action={<GoToWatchlists />} />;
+  } else {
+    body = <FirstWatchlist id={first.id} enabled={enabled} />;
+  }
+  return <RailSection title="Watchlist">{body}</RailSection>;
+}
+
+function FirstWatchlist({ id, enabled }: { id: string; enabled: boolean }) {
+  const detail = useWatchlist(id, enabled);
+  if (detail.isPending) return <RailLoading testId="rail-watchlist-loading" />;
+  if (detail.isError) {
+    return <ErrorState error={toAppError(detail.error)} onRetry={() => void detail.refetch()} />;
+  }
+  return <RailWatchlist detail={detail.data} />;
+}
+
+function RailWatchlist({ detail }: { detail: WatchlistDetail }) {
+  const items = detail.items.slice(0, RAIL_WATCHLIST_ROWS);
+  const rows = useWatchlistRows(`dashboard-watchlist:${detail.id}`, items);
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-baseline justify-between gap-2 text-[13px]">
+        <span className="min-w-0 truncate text-text-2">{detail.name}</span>
+        <Link to={watchlistPath(detail.id)} className="shrink-0 text-accent-text hover:underline">
+          View all
+        </Link>
+      </div>
+      {rows.length === 0 ? (
+        <EmptyState className="py-6" text={noSymbolsInText(detail.name)} />
+      ) : (
+        <ul aria-label={`Watchlist ${detail.name}`} className="m-0 flex list-none flex-col p-0">
+          {rows.map(({ item, snapshot }) => (
+            <li
+              key={item.id}
+              className="flex items-baseline gap-2 border-b border-line-soft py-1.5 text-[13px] last:border-b-0"
+            >
+              <span className="min-w-0 flex-1 truncate">
+                <SymbolCell item={item} />
+              </span>
+              <span className="text-text">
+                <PriceOrDash value={snapshot?.last_trade?.price} />
+              </span>
+              <span className="w-16 text-right">
+                <PctChange value={snapshot?.session.change_percent} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function noSymbolsInText(name: string): string {
+  return `No symbols in ${name} yet.`;
 }
 
 function FillRow({ e }: { e: Execution }) {
@@ -115,7 +189,7 @@ export function RightRail({ accountId, enabled }: RightRailProps) {
       aria-label="Watchlist and recent fills"
       className="flex shrink-0 flex-col gap-6 border-t border-line bg-bg-side p-4 *:shrink-0 xl:min-h-0 xl:w-[320px] xl:overflow-auto xl:border-t-0 xl:border-l"
     >
-      <WatchlistSection />
+      <WatchlistSection enabled={enabled} />
       <RecentFills accountId={accountId} enabled={enabled} />
     </aside>
   );

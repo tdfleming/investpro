@@ -40,6 +40,11 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   `2027-02-19`, strikes 230–270, calls and puts, each with a snapshot (quote, last, delta, OI).
   The `2027-01-15` 250 call is the seeded `TSLA  270115C00250000`. Other underliers go to
   Prism (its example is an AAPL chain).
+- **Watchlist `Core`** (`9a1b2c3d-…`): `AAPL`, `XLE`, `TSLA`, `TSLA  270115C00250000`. The
+  watchlist routes (`GET/POST /v1/watchlists`, `GET/DELETE /v1/watchlists/{id}`,
+  `POST /v1/watchlists/{id}/items`, `DELETE /v1/watchlists/{id}/items/{item_id}`) are
+  stateful: changes persist until `/__mock/reset`. Duplicate names and duplicate
+  instruments return 409; `instrument_id` may be a UUID or an exact symbol.
 
 ## Examples
 

@@ -114,3 +114,29 @@ describe("option chain wrappers", () => {
     });
   });
 });
+
+describe("watchlist wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("call the IPC.md command names with camelCase args", async () => {
+    invoke.mockResolvedValue(undefined);
+    await ipc.listWatchlists();
+    await ipc.getWatchlist("w1");
+    await ipc.createWatchlist("Tech");
+    await ipc.deleteWatchlist("w1");
+    await ipc.addWatchlistItem("w1", "TSLA  270115C00250000");
+    await ipc.removeWatchlistItem("w1", "i1");
+    expect(invoke).toHaveBeenNthCalledWith(1, "list_watchlists");
+    expect(invoke).toHaveBeenNthCalledWith(2, "get_watchlist", { id: "w1" });
+    expect(invoke).toHaveBeenNthCalledWith(3, "create_watchlist", { name: "Tech" });
+    expect(invoke).toHaveBeenNthCalledWith(4, "delete_watchlist", { id: "w1" });
+    expect(invoke).toHaveBeenNthCalledWith(5, "add_watchlist_item", {
+      watchlistId: "w1",
+      instrumentIdOrSymbol: "TSLA  270115C00250000",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(6, "remove_watchlist_item", {
+      watchlistId: "w1",
+      itemId: "i1",
+    });
+  });
+});

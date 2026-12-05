@@ -16,6 +16,8 @@ import type {
   SessionState,
   Settings,
   SettingsPatch,
+  WatchlistDetail,
+  WatchlistEntry,
 } from "./types";
 
 export type BuildInfo = {
@@ -71,3 +73,16 @@ export const getOptionExpiries = (underlyingId: string) =>
 /** Contracts + snapshots for one underlying and expiry. */
 export const getOptionChain = (underlyingId: string, expiry: string) =>
   invoke<OptionChain>("get_option_chain", { underlyingId, expiry });
+
+// commands/watchlists.rs
+export const listWatchlists = () => invoke<WatchlistEntry[]>("list_watchlists");
+export const getWatchlist = (id: string) => invoke<WatchlistDetail>("get_watchlist", { id });
+export const createWatchlist = (name: string) =>
+  invoke<WatchlistEntry>("create_watchlist", { name });
+/** Rust raises a native confirm first; the safe button rejects with `cancelled_by_user`. */
+export const deleteWatchlist = (id: string) => invoke<void>("delete_watchlist", { id });
+/** `instrumentIdOrSymbol` is sent exactly as given (OSI symbols keep their spaces). */
+export const addWatchlistItem = (watchlistId: string, instrumentIdOrSymbol: string) =>
+  invoke<void>("add_watchlist_item", { watchlistId, instrumentIdOrSymbol });
+export const removeWatchlistItem = (watchlistId: string, itemId: string) =>
+  invoke<void>("remove_watchlist_item", { watchlistId, itemId });

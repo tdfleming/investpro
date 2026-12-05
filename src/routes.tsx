@@ -6,6 +6,7 @@ import { PortfolioPage } from "./features/dashboard/PortfolioPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
+import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
 
 // Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
 // production builds, so this lazy import (and the gallery code) is dropped from the bundle.
@@ -45,8 +46,8 @@ export function AppRoutes() {
         <Route path="/orders" element={<PlaceholderPage title="Orders" />} />
         <Route path="/markets" element={<PlaceholderPage title="Markets" />} />
         <Route path="/instrument/:id" element={<InstrumentPage />} />
-        <Route path="/watchlists" element={<PlaceholderPage title="Watchlists" />} />
-        <Route path="/watchlists/:id" element={<PlaceholderPage title="Watchlist" />} />
+        <Route path="/watchlists" element={<WatchlistsPage />} />
+        <Route path="/watchlists/:id" element={<WatchlistsPage />} />
         <Route path="/screeners" element={<PlaceholderPage title="Screeners" />} />
         <Route path="/screeners/:id" element={<PlaceholderPage title="Screener" />} />
         <Route path="/options" element={<PlaceholderPage title="Options" />} />

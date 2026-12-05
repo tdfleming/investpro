@@ -26,6 +26,12 @@ const COMMANDS: &[&str] = &[
     "unlock_key_file",
     "forget_key",
     "select_account",
+    "list_watchlists",
+    "get_watchlist",
+    "create_watchlist",
+    "delete_watchlist",
+    "add_watchlist_item",
+    "remove_watchlist_item",
 ];
 
 fn main() {

@@ -34,6 +34,9 @@ vi.mock("../../lib/ipc", () => ({
   getPositions: vi.fn(),
   getPortfolioHistory: vi.fn(),
   getExecutions: vi.fn(),
+  listWatchlists: vi.fn(() => Promise.resolve([])),
+  getWatchlist: vi.fn(),
+  setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
 }));
 
 const ACCOUNT = 19816;
@@ -212,7 +215,7 @@ describe("PortfolioPage", () => {
     renderPage();
 
     expect(await screen.findByText(EMPTY_POSITIONS_TEXT)).toBeInTheDocument();
-    expect(screen.getByText(NO_WATCHLIST_TEXT)).toBeInTheDocument();
+    expect(await screen.findByText(NO_WATCHLIST_TEXT)).toBeInTheDocument();
     expect(screen.getByText("No recent fills.")).toBeInTheDocument();
     expect(
       await screen.findByText("No portfolio history for this period yet."),

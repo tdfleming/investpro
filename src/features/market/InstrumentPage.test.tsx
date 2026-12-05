@@ -12,6 +12,8 @@ import { InstrumentPage } from "./InstrumentPage";
 vi.mock("../../lib/ipc", () => ({
   getInstrument: vi.fn(),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
+  listWatchlists: vi.fn(() => Promise.resolve([])),
+  addWatchlistItem: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -61,6 +63,8 @@ describe("InstrumentPage", () => {
   // Braces matter: a returned function would be run (and awaited) as teardown.
   beforeEach(() => {
     getInstrument.mockReset();
+    vi.mocked(ipc.listWatchlists).mockResolvedValue([]);
+    vi.mocked(ipc.addWatchlistItem).mockReset().mockResolvedValue(undefined);
   });
 
   it("shows a skeleton while loading", () => {
@@ -152,5 +156,27 @@ describe("instrumentBadges", () => {
     expect(labels({ is_short_prohibited: true })[0]).toBe("NOT SHORTABLE");
     expect(labels({ shortable_attribute: null, is_marginable: false })).toEqual(["FRACTIONABLE"]);
     expect(instrumentBadges(instrument())[0].tone).toBe("gain");
+  });
+
+  it("disables Add to watchlist until a watchlist exists", async () => {
+    getInstrument.mockResolvedValue(instrument());
+    renderAt("/instrument/AAPL");
+    const button = await screen.findByRole("button", { name: "Add to watchlist" });
+    expect(button).toBeDisabled();
+  });
+
+  it("adds the instrument by UUID to the chosen watchlist", async () => {
+    getInstrument.mockResolvedValue(instrument());
+    vi.mocked(ipc.listWatchlists).mockResolvedValue([
+      { id: "w1", name: "Tech", created_at: "2026-01-01T00:00:00Z" },
+      { id: "w2", name: "Energy", created_at: "2026-01-02T00:00:00Z" },
+    ]);
+    const user = userEvent.setup();
+    renderAt("/instrument/AAPL");
+    const select = await screen.findByRole("combobox", { name: "Watchlist" });
+    await user.selectOptions(select, "w2");
+    await user.click(screen.getByRole("button", { name: "Add to watchlist" }));
+    expect(ipc.addWatchlistItem).toHaveBeenCalledWith("w2", "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    expect(await screen.findByRole("status")).toHaveTextContent("Added to Energy.");
   });
 });

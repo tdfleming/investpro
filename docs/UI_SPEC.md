@@ -423,6 +423,10 @@ Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
 **Replace** — Title `Replace this order?`, message `Before: …` / `After: …`, buttons
 `Keep current` / `Replace`.
 
+**Delete watchlist** (`delete_watchlist`, task P2-04) — Title `Delete watchlist
+“{name}”?`, message `It has {n} symbol(s). Deleting it can't be undone.`, buttons
+`Keep watchlist` / `Delete watchlist`.
+
 **Option instruction** — Title `{Exercise|Do not exercise|Contrary exercise} {qty}
 contract(s)?`, message: OSI symbol, quantity, `This instruction is sent to ClearStreet
 and may not be reversible.`, buttons `Cancel` / `Send instruction`.

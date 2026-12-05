@@ -202,6 +202,12 @@ pub fn run() {
             commands::session::unlock_key_file,
             commands::session::forget_key,
             commands::session::select_account,
+            commands::watchlists::list_watchlists,
+            commands::watchlists::get_watchlist,
+            commands::watchlists::create_watchlist,
+            commands::watchlists::delete_watchlist,
+            commands::watchlists::add_watchlist_item,
+            commands::watchlists::remove_watchlist_item,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
