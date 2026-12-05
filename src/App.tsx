@@ -41,8 +41,11 @@ export function SessionBootstrap() {
     };
   }, [setBuildInfo, setSession, setSessionError]);
 
+  // Dev-only routes (e.g. /dev/components) render without a session or Tauri backend.
+  const devRoute = import.meta.env.DEV && location.pathname.startsWith("/dev/");
+
   useEffect(() => {
-    if (!session) return;
+    if (!session || devRoute) return;
     if (session.state === "no_key" && location.pathname !== "/connect") {
       navigate("/connect", { replace: true });
     } else if (session.state === "locked" && location.pathname !== "/unlock") {
@@ -55,7 +58,9 @@ export function SessionBootstrap() {
     } else if (session.state === "connected" && TRANSIENT_AUTH_PATHS.has(location.pathname)) {
       navigate("/portfolio", { replace: true });
     }
-  }, [session, location.pathname, navigate]);
+  }, [session, location.pathname, navigate, devRoute]);
+
+  if (devRoute) return <AppRoutes />;
 
   if (!session && !sessionError) {
     return (
