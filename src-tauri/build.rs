@@ -1,3 +1,24 @@
+// Registering the app's commands here makes Tauri generate an `allow-<command>`
+// permission for each (underscores become dashes, e.g. `allow-get-settings`). A window
+// can then invoke only the commands its capability file lists; without this list every
+// command would be callable from every window. Keep in sync with `generate_handler!` in
+// src/lib.rs and capabilities/main.json (a unit test in lib.rs checks all three).
+const COMMANDS: &[&str] = &[
+    "get_build_info",
+    "get_settings",
+    "update_settings",
+    "get_session_state",
+    "connect_account",
+    "set_key_file_passphrase",
+    "unlock_key_file",
+    "forget_key",
+    "select_account",
+];
+
 fn main() {
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("failed to run tauri-build");
 }

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "chart",
+  "description": "Chart window. Runs TradingView's remote widget script, so it gets NO permissions at all: it can't invoke any command, read account data or use any plugin (PLAN.md §4 item 5). Never add a permission here.",
+  "windows": ["chart"],
+  "permissions": []
+}

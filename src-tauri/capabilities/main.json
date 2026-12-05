@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Main window. Core defaults plus exactly the InvestPro commands from docs/IPC.md. Deliberately NOT granted: dialog (confirm dialogs are raised from Rust so the webview can't fake or skip them, SAFETY.md), notification (sent from Rust by the alerts engine), store (settings go through get_settings/update_settings). For every new command add allow-<command> here, the name in build.rs, and the handler in generate_handler!.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-get-build-info",
+    "allow-get-settings",
+    "allow-update-settings",
+    "allow-get-session-state",
+    "allow-connect-account",
+    "allow-set-key-file-passphrase",
+    "allow-unlock-key-file",
+    "allow-forget-key",
+    "allow-select-account"
+  ]
+}
