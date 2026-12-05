@@ -6,6 +6,8 @@ import type {
   AccountBalances,
   ExecutionPage,
   HistoryRange,
+  Instrument,
+  InstrumentCore,
   MarketHoursDetail,
   PortfolioHistorySegment,
   Position,
@@ -49,3 +51,10 @@ export const getExecutions = (pageToken?: string) =>
 
 // commands/market.rs
 export const getMarketStatus = () => invoke<MarketHoursDetail>("get_market_status");
+export const searchInstruments = (q: string) =>
+  invoke<InstrumentCore[]>("search_instruments", { q });
+export const getInstrument = (instrumentId: string) =>
+  invoke<Instrument>("get_instrument", { instrumentId });
+/** Borrow rate as a percent string ("0.30" means 0.30%), or null when none is cached. */
+export const getBorrowRate = (instrumentId: string) =>
+  invoke<string | null>("get_borrow_rate", { instrumentId });

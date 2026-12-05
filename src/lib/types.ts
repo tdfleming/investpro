@@ -259,3 +259,47 @@ export type MarketHoursDetail = {
   today_sessions: TradingSessions;
   next_sessions: TradingSessions;
 };
+
+export type ShortableAttribute = "EASY_TO_BORROW" | "HARD_TO_BORROW" | "NOT_SHORTABLE" | "OTHER";
+
+export type TickRule = { start_price: string; end_price?: string | null; tick_size: string };
+
+/**
+ * Mirrors Rust `Instrument` (GET /v1/instruments/{id}); search results (`InstrumentCore`)
+ * use the same shape. `symbol` may be an OSI symbol: keep it exact (never trim).
+ */
+export type Instrument = {
+  id: string;
+  symbol: string;
+  name?: string | null;
+  instrument_type?: SecurityType | null;
+  /** Listing venue (MIC), e.g. "XNAS". */
+  venue: string;
+  country_of_issue: string;
+  currency: string;
+  is_tradable: boolean;
+  is_fractionable: boolean;
+  is_marginable: boolean;
+  is_liquidation_only: boolean;
+  is_new_issue: boolean;
+  is_ptp: boolean;
+  is_threshold_security: boolean;
+  is_short_prohibited: boolean;
+  easy_to_borrow: boolean;
+  /** null = unknown; SAFETY.md S-7 treats it as not shortable. */
+  shortable_attribute?: ShortableAttribute | null;
+  not_shortable_reasons?: string[] | null;
+  long_margin_rate?: string | null;
+  short_margin_rate?: string | null;
+  previous_close?: string | null;
+  cax_adjusted_previous_close?: string | null;
+  adv?: string | null;
+  notional_adv?: string | null;
+  tick_rules: TickRule[];
+  options_expiry_dates?: string[] | null;
+  options_contract_expiry_dates?:
+    { date: string; has_settles_on_close: boolean; has_settles_on_open: boolean }[] | null;
+};
+
+/** Search result row (IPC.md `InstrumentCore`). */
+export type InstrumentCore = Instrument;
