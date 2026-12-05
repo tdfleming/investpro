@@ -1,3 +1,4 @@
+pub mod chart;
 pub mod clearstreet;
 pub mod commands;
 pub mod config;
@@ -140,6 +141,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        // The chart window's page, served with its own CSP (chart.rs, PLAN.md §4.5).
+        .register_uri_scheme_protocol(chart::SCHEME, |_ctx, request| {
+            chart::respond(&request.uri().to_string())
+        })
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
