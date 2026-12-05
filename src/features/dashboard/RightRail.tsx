@@ -113,7 +113,7 @@ export function RightRail({ accountId, enabled }: RightRailProps) {
   return (
     <aside
       aria-label="Watchlist and recent fills"
-      className="flex shrink-0 flex-col gap-6 border-t border-line bg-bg-side p-4 xl:min-h-0 xl:w-[320px] xl:overflow-auto xl:border-t-0 xl:border-l"
+      className="flex shrink-0 flex-col gap-6 border-t border-line bg-bg-side p-4 *:shrink-0 xl:min-h-0 xl:w-[320px] xl:overflow-auto xl:border-t-0 xl:border-l"
     >
       <WatchlistSection />
       <RecentFills accountId={accountId} enabled={enabled} />

@@ -20,7 +20,7 @@ export function Shell() {
           {/* Global banners (UI_SPEC §6.2) */}
           <Banners />
 
-          <main className="min-h-0 flex-1 overflow-auto p-6">
+          <main className="relative min-h-0 flex-1 overflow-auto p-6">
             <Outlet />
           </main>
         </div>
