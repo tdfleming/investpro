@@ -2,7 +2,8 @@
 // Uses Node built-ins only (no external dependencies).
 //
 // Listens on http://127.0.0.1:4011 by default and proxies unhandled paths to Prism on
-// http://127.0.0.1:4010. Order endpoints and scenario/fill controls arrive in task P3-01.
+// http://127.0.0.1:4010. Order endpoints, the submit/instruction scenarios and the fill
+// control arrive in task P3-01 (the `rateLimit` scenario exists since P1-05).
 
 import http from "node:http";
 import { Buffer } from "node:buffer";
@@ -37,6 +38,42 @@ function sendJson(res, status, payload) {
 function sendApiError(res, status, message, details = undefined) {
   const err = details ? { code: status, message, details } : { code: status, message };
   sendJson(res, status, envelope(null, err));
+}
+
+/** Seconds sent in `Retry-After` by the `rateLimit` scenario (docs/TESTING.md §4). */
+export const RATE_LIMIT_RETRY_AFTER_SECS = 5;
+
+function sendRateLimited(res) {
+  const body = JSON.stringify(
+    envelope(null, { code: 429, message: "Too many requests (mock rateLimit scenario)." }),
+  );
+  res.writeHead(429, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": String(Buffer.byteLength(body, "utf8")),
+    "retry-after": String(RATE_LIMIT_RETRY_AFTER_SECS),
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      if (!raw.trim()) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
 }
 
 function hasBearerAuth(headers) {
@@ -102,6 +139,40 @@ function proxyToPrism(req, res, prismOrigin) {
  */
 export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyToPrism } = {}) {
   let state = createSeedState();
+  // `/__mock/scenario` switches (docs/TESTING.md §4). Only `rateLimit` exists so far;
+  // the `submit` and `instruction` scenarios arrive with the order endpoints in P3-01.
+  let scenario = { rateLimit: false };
+
+  async function handleScenario(req, res) {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendApiError(res, 400, "Scenario body must be JSON.");
+      return;
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      sendApiError(res, 400, "Scenario body must be a JSON object.");
+      return;
+    }
+    const unsupported = Object.keys(body).filter((k) => k !== "rateLimit");
+    if (unsupported.length > 0) {
+      sendApiError(
+        res,
+        400,
+        `Scenario keys not supported yet (arrive in P3-01): ${unsupported.join(", ")}`,
+      );
+      return;
+    }
+    if ("rateLimit" in body) {
+      if (typeof body.rateLimit !== "boolean") {
+        sendApiError(res, 400, "rateLimit must be true or false.");
+        return;
+      }
+      scenario = { ...scenario, rateLimit: body.rateLimit };
+    }
+    sendJson(res, 200, { ok: true, scenario });
+  }
 
   function findAccount(id) {
     return state.accounts.find((a) => a.id === id) ?? null;
@@ -119,6 +190,7 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
   function handleControl(method, pathname, res) {
     if (method === "POST" && pathname === "/__mock/reset") {
       state = createSeedState();
+      scenario = { rateLimit: false };
       sendJson(res, 200, { ok: true });
       return true;
     }
@@ -327,6 +399,10 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
 
     // Control endpoints are always accessible (no auth required).
     if (pathname.startsWith("/__mock/")) {
+      if (method === "POST" && pathname === "/__mock/scenario") {
+        void handleScenario(req, res);
+        return;
+      }
       if (!handleControl(method, pathname, res)) {
         sendApiError(res, 404, `Unknown mock control endpoint: ${method} ${pathname}`);
       }
@@ -342,6 +418,10 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       sendApiError(res, 401, "Missing or invalid Authorization: Bearer <token> header.");
       return;
     }
+    if (scenario.rateLimit) {
+      sendRateLimited(res);
+      return;
+    }
 
     if (handleApi(method, url, res)) {
       return;
@@ -353,6 +433,7 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
   return {
     handler,
     getState: () => state,
+    getScenario: () => scenario,
   };
 }
 

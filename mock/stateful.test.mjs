@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 
 import { INSTRUMENT_IDS, TSLA_CALL_OSI } from "./seed.mjs";
-import { createMockHandler } from "./stateful.mjs";
+import { RATE_LIMIT_RETRY_AFTER_SECS, createMockHandler } from "./stateful.mjs";
 
 /** Invokes the handler in-process without opening sockets. */
 function invoke(handler, { method = "GET", url, headers = {} }) {
@@ -180,5 +181,86 @@ describe("stateful mock server (base, P0-11)", () => {
     const okAccounts = await invoke(handler, { url: "/v1/accounts", headers: AUTH });
     assert.equal(okAccounts.status, 200);
     assert.equal(okAccounts.json.data.length, 2);
+  });
+});
+
+/** A request with a JSON body (the handler reads it as a stream). */
+function withBody(method, url, body) {
+  const req = Readable.from([typeof body === "string" ? body : JSON.stringify(body)]);
+  return Object.assign(req, { method, url, headers: {} });
+}
+
+function invokeReq(handler, req) {
+  return new Promise((resolve) => {
+    let status = 200;
+    let resHeaders = {};
+    const res = {
+      headersSent: false,
+      writeHead(code, hdrs = {}) {
+        status = code;
+        resHeaders = hdrs;
+        this.headersSent = true;
+      },
+      end(chunk = "") {
+        resolve({ status, headers: resHeaders, json: chunk ? JSON.parse(chunk) : null });
+      },
+    };
+    handler(req, res);
+  });
+}
+
+describe("rateLimit scenario (P1-05)", () => {
+  it("returns 429 with Retry-After: 5 on every API request until turned off", async () => {
+    const { handler, getScenario } = createMockHandler({
+      proxy: () => assert.fail("rate-limited requests must not be proxied"),
+    });
+
+    const on = await invokeReq(handler, withBody("POST", "/__mock/scenario", { rateLimit: true }));
+    assert.equal(on.status, 200);
+    assert.deepEqual(getScenario(), { rateLimit: true });
+
+    for (const url of ["/v1/accounts", "/v1/clock"]) {
+      const res = await invoke(handler, { url, headers: AUTH });
+      assert.equal(res.status, 429);
+      assert.equal(res.headers["retry-after"], String(RATE_LIMIT_RETRY_AFTER_SECS));
+      assert.equal(RATE_LIMIT_RETRY_AFTER_SECS, 5);
+      assert.equal(res.json.error.code, 429);
+      assert.ok(res.json.metadata.request_id);
+    }
+
+    const off = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/scenario", { rateLimit: false }),
+    );
+    assert.equal(off.status, 200);
+    const ok = await invoke(handler, { url: "/v1/accounts", headers: AUTH });
+    assert.equal(ok.status, 200);
+  });
+
+  it("is cleared by /__mock/reset", async () => {
+    const { handler, getScenario } = createMockHandler();
+    await invokeReq(handler, withBody("POST", "/__mock/scenario", { rateLimit: true }));
+    await invoke(handler, { method: "POST", url: "/__mock/reset" });
+    assert.deepEqual(getScenario(), { rateLimit: false });
+    const ok = await invoke(handler, { url: "/v1/accounts", headers: AUTH });
+    assert.equal(ok.status, 200);
+  });
+
+  it("rejects bad JSON, non-boolean rateLimit, and scenarios that don't exist yet", async () => {
+    const { handler, getScenario } = createMockHandler();
+    const bad = await invokeReq(handler, withBody("POST", "/__mock/scenario", "{nope"));
+    assert.equal(bad.status, 400);
+    const notBool = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/scenario", { rateLimit: "yes" }),
+    );
+    assert.equal(notBool.status, 400);
+    const later = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/scenario", { submit: "timeout" }),
+    );
+    assert.equal(later.status, 400);
+    assert.match(later.json.error.message, /P3-01/);
+    assert.deepEqual(getScenario(), { rateLimit: false });
   });
 });

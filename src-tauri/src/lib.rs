@@ -20,7 +20,7 @@ use crate::clearstreet::{HttpClient, RateLimiter};
 use crate::keystore::KeyBackend;
 use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
-use crate::session::{Emitter, KeyHolder, Session, SessionState};
+use crate::session::{Emitter, KeyHolder, Session};
 use crate::settings::SettingsService;
 use crate::state::AppState;
 
@@ -59,13 +59,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
     let emit: Emitter = Arc::new(move |state| {
-        match state {
-            SessionState::Connected { .. } => emit_pollers.resume_all(),
-            SessionState::NoKey
-            | SessionState::Locked
-            | SessionState::NeedsPassphrase
-            | SessionState::Expired => emit_pollers.pause_all(),
-        }
+        session::apply_state_effects(state, &emit_pollers);
         if let Err(e) = emit_handle.emit("session-changed", state) {
             tracing::warn!(error = %e, "couldn't emit session-changed");
         }
@@ -88,15 +82,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let hook_session = session.clone();
     let hook_pollers = pollers.clone();
     api.set_on_unauthorized(Arc::new(move || {
-        hook_pollers.pause_all();
-        hook_session.on_unauthorized();
+        session::handle_unauthorized(&hook_session, &hook_pollers);
     }));
 
     let rl_handle = handle.clone();
     api.set_on_rate_limited(Arc::new(move |pause| {
-        let until =
-            (chrono::Utc::now() + chrono::Duration::seconds(pause.as_secs() as i64)).to_rfc3339();
-        if let Err(e) = rl_handle.emit("rate-limited", serde_json::json!({ "until": until })) {
+        let event = session::rate_limited_event(chrono::Utc::now(), pause);
+        if let Err(e) = rl_handle.emit("rate-limited", event) {
             tracing::warn!(error = %e, "couldn't emit rate-limited");
         }
     }));
