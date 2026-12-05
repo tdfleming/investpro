@@ -15,6 +15,8 @@ import type {
   SessionState,
   Settings,
   SettingsPatch,
+  WatchlistDetail,
+  WatchlistEntry,
 } from "./types";
 
 export type BuildInfo = {
@@ -64,3 +66,16 @@ export const getInstrument = (instrumentId: string) =>
 /** Borrow rate as a percent string ("0.30" means 0.30%), or null when none is cached. */
 export const getBorrowRate = (instrumentId: string) =>
   invoke<string | null>("get_borrow_rate", { instrumentId });
+
+// commands/watchlists.rs
+export const listWatchlists = () => invoke<WatchlistEntry[]>("list_watchlists");
+export const getWatchlist = (id: string) => invoke<WatchlistDetail>("get_watchlist", { id });
+export const createWatchlist = (name: string) =>
+  invoke<WatchlistEntry>("create_watchlist", { name });
+/** Rust raises a native confirm first; the safe button rejects with `cancelled_by_user`. */
+export const deleteWatchlist = (id: string) => invoke<void>("delete_watchlist", { id });
+/** `instrumentIdOrSymbol` is sent exactly as given (OSI symbols keep their spaces). */
+export const addWatchlistItem = (watchlistId: string, instrumentIdOrSymbol: string) =>
+  invoke<void>("add_watchlist_item", { watchlistId, instrumentIdOrSymbol });
+export const removeWatchlistItem = (watchlistId: string, itemId: string) =>
+  invoke<void>("remove_watchlist_item", { watchlistId, itemId });

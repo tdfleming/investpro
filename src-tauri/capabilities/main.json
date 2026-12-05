@@ -24,6 +24,12 @@
     "allow-set-key-file-passphrase",
     "allow-unlock-key-file",
     "allow-forget-key",
-    "allow-select-account"
+    "allow-select-account",
+    "allow-list-watchlists",
+    "allow-get-watchlist",
+    "allow-create-watchlist",
+    "allow-delete-watchlist",
+    "allow-add-watchlist-item",
+    "allow-remove-watchlist-item"
   ]
 }

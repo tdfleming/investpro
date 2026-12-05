@@ -355,3 +355,21 @@ export type Instrument = {
 
 /** Search result row (IPC.md `InstrumentCore`). */
 export type InstrumentCore = Instrument;
+
+/** Mirrors Rust `WatchlistEntry` (GET /v1/watchlists), passed through unchanged. */
+export type WatchlistEntry = {
+  id: string;
+  name: string;
+  created_at: string;
+};
+
+/** One row of a watchlist. `instrument` is null when ClearStreet has no detail for it. */
+export type WatchlistItemEntry = {
+  id: string;
+  added_at: string;
+  added_price?: string | null;
+  instrument?: Instrument | null;
+};
+
+/** Mirrors Rust `WatchlistDetail` (GET /v1/watchlists/{id}). */
+export type WatchlistDetail = WatchlistEntry & { items: WatchlistItemEntry[] };

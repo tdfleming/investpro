@@ -35,6 +35,11 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   - `GME` — `HARD_TO_BORROW`, `short_sale_restricted: true`
   - `NOSH` — `NOT_SHORTABLE`, `short_sale_restricted: null`
   - `PROH` — `EASY_TO_BORROW` with `is_short_prohibited: true`
+- **Watchlist `Core`** (`9a1b2c3d-…`): `AAPL`, `XLE`, `TSLA`, `TSLA  270115C00250000`. The
+  watchlist routes (`GET/POST /v1/watchlists`, `GET/DELETE /v1/watchlists/{id}`,
+  `POST /v1/watchlists/{id}/items`, `DELETE /v1/watchlists/{id}/items/{item_id}`) are
+  stateful: changes persist until `/__mock/reset`. Duplicate names and duplicate
+  instruments return 409; `instrument_id` may be a UUID or an exact symbol.
 
 ## Examples
 

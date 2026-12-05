@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorState, Skeleton } from "../../components";
 import { getInstrument } from "../../lib/ipc";
 import { toAppError, type Instrument } from "../../lib/types";
+import { AddToWatchlist } from "../watchlists/AddToWatchlist";
 import { instrumentBadges } from "./instrument";
 import { QuoteBlock } from "./QuoteBlock";
 
@@ -110,9 +111,7 @@ function Actions({ inst }: { inst: Instrument }) {
       <Button disabled title="Order ticket arrives in Phase 3">
         Sell
       </Button>
-      <Button disabled title="Watchlists arrive in a later task">
-        Add to watchlist
-      </Button>
+      <AddToWatchlist instrumentId={inst.id} />
       <Button disabled title="Chart window arrives in a later task">
         Open chart
       </Button>

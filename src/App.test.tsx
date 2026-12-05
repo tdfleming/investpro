@@ -29,6 +29,9 @@ vi.mock("./lib/ipc", () => ({
   getMarketStatus: vi.fn(),
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  listWatchlists: vi.fn(() => Promise.resolve([])),
+  getWatchlist: vi.fn(),
+  setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
 }));
 
 const MOCK_BALANCES: AccountBalances = {

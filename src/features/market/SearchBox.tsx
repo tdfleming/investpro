@@ -64,7 +64,31 @@ function useDebounced(value: string, ms: number): string {
  * Escape closes the popover. The query is sent exactly as typed (an OSI prefix keeps its
  * spaces), and symbols render monospace with `white-space: pre` (CLAUDE.md rule 6).
  */
-export function SearchBox() {
+export type SearchBoxProps = {
+  /**
+   * Called with the chosen result instead of opening its instrument page (e.g. the
+   * watchlist "Add symbol" search). Default: navigate to `/instrument/:id`.
+   */
+  onSelect?: (inst: InstrumentCore) => void;
+  /** Visually hidden label. Default "Search symbols". */
+  label?: string;
+  /** Placeholder. Default "Search ⌘K" (or "Search" without the global shortcut). */
+  placeholder?: string;
+  /** Register the ⌘K / Ctrl+K focus shortcut. Default true; only the top bar uses it. */
+  globalShortcut?: boolean;
+  /** Width class for the wrapper. Default "w-64". */
+  className?: string;
+  disabled?: boolean;
+};
+
+export function SearchBox({
+  onSelect,
+  label = "Search symbols",
+  placeholder,
+  globalShortcut = true,
+  className = "w-64",
+  disabled = false,
+}: SearchBoxProps = {}) {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -86,6 +110,7 @@ export function SearchBox() {
 
   // ⌘K / Ctrl+K focuses the search from anywhere in the window.
   useEffect(() => {
+    if (!globalShortcut) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -96,7 +121,7 @@ export function SearchBox() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [globalShortcut]);
 
   const showPopover = open && text.trim() !== "";
   const waiting = text !== debounced || (hasQuery && search.isPending);
@@ -105,6 +130,10 @@ export function SearchBox() {
   function choose(inst: InstrumentCore) {
     setOpen(false);
     setText("");
+    if (onSelect) {
+      onSelect(inst);
+      return;
+    }
     inputRef.current?.blur();
     navigate(instrumentPath(inst.id));
   }
@@ -137,9 +166,9 @@ export function SearchBox() {
   }
 
   return (
-    <div className="relative w-64">
+    <div className={`relative ${className}`}>
       <label htmlFor={`${listId}-input`} className="sr-only">
-        Search symbols
+        {label}
       </label>
       <input
         ref={inputRef}
@@ -154,7 +183,8 @@ export function SearchBox() {
         autoCorrect="off"
         autoCapitalize="off"
         spellCheck={false}
-        placeholder={`Search ${searchShortcutLabel()}`}
+        placeholder={placeholder ?? (globalShortcut ? `Search ${searchShortcutLabel()}` : "Search")}
+        disabled={disabled}
         value={text}
         onChange={(e) => {
           setText(e.target.value);

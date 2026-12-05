@@ -626,8 +626,52 @@ function makeSnapshots() {
 }
 
 /** Returns a fresh mutable copy of the initial mock state (used at startup and /__mock/reset). */
+/** Seeded watchlist ids (stateful routes in stateful.mjs; P2-04). */
+export const WATCHLIST_IDS = {
+  CORE: "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+};
+
+// Server-side watchlists. Items store `instrument_id`; the mock resolves the full
+// instrument when serving GET /v1/watchlists/{id}.
+function makeWatchlists() {
+  return [
+    {
+      id: WATCHLIST_IDS.CORE,
+      name: "Core",
+      created_at: "2026-11-02T14:30:00Z",
+      items: [
+        {
+          id: "0b1c2d3e-4f50-4a61-9b72-c3d4e5f60718",
+          added_at: "2026-11-02T14:31:00Z",
+          added_price: "205.10",
+          instrument_id: INSTRUMENT_IDS.AAPL,
+        },
+        {
+          id: "1c2d3e4f-5061-4b72-8c83-d4e5f6071829",
+          added_at: "2026-11-02T14:32:00Z",
+          added_price: "90.25",
+          instrument_id: INSTRUMENT_IDS.XLE,
+        },
+        {
+          id: "2d3e4f50-6172-4c83-9d94-e5f60718293a",
+          added_at: "2026-11-02T14:33:00Z",
+          added_price: null,
+          instrument_id: INSTRUMENT_IDS.TSLA,
+        },
+        {
+          id: "3e4f5061-7283-4d94-8ea5-f60718293a4b",
+          added_at: "2026-11-02T14:34:00Z",
+          added_price: "3.80",
+          instrument_id: INSTRUMENT_IDS.TSLA_CALL,
+        },
+      ],
+    },
+  ];
+}
+
 export function createSeedState() {
   return {
+    watchlists: makeWatchlists(),
     keyExpired: false,
     accounts: makeAccounts(),
     balances: makeBalances(),
