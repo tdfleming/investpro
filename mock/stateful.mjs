@@ -1,0 +1,374 @@
+// Local stateful mock server sitting in front of Prism (docs/TESTING.md §4).
+// Uses Node built-ins only (no external dependencies).
+//
+// Listens on http://127.0.0.1:4011 by default and proxies unhandled paths to Prism on
+// http://127.0.0.1:4010. Order endpoints and scenario/fill controls arrive in task P3-01.
+
+import http from "node:http";
+import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+import { createSeedState } from "./seed.mjs";
+
+const DEFAULT_PORT = 4011;
+const DEFAULT_HOST = "127.0.0.1";
+const DEFAULT_PRISM_URL = "http://127.0.0.1:4010";
+
+function envelope(data, error = null) {
+  return {
+    data,
+    error,
+    metadata: {
+      request_id: randomUUID(),
+    },
+  };
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": String(Buffer.byteLength(body, "utf8")),
+  });
+  res.end(body);
+}
+
+function sendApiError(res, status, message, details = undefined) {
+  const err = details ? { code: status, message, details } : { code: status, message };
+  sendJson(res, status, envelope(null, err));
+}
+
+function hasBearerAuth(headers) {
+  const raw = headers.authorization;
+  if (typeof raw !== "string") return false;
+  const match = /^Bearer\s+(\S+)$/i.exec(raw.trim());
+  return match !== null;
+}
+
+/** Collects comma-separated and repeated query values, e.g. ?instrument_ids=a,b&instrument_ids=c */
+function getListParam(searchParams, key) {
+  const raw = searchParams.getAll(key);
+  if (raw.length === 0) return [];
+  return raw
+    .flatMap((v) => v.split(","))
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+function parseAccountId(segment) {
+  if (!/^\d+$/.test(segment)) return null;
+  const id = Number.parseInt(segment, 10);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+function proxyToPrism(req, res, prismOrigin) {
+  const target = new URL(req.url || "/", prismOrigin);
+  const headers = { ...req.headers, host: target.host };
+  // Avoid stale content-length issues only if needed; otherwise forward headers as-is.
+  const upstream = http.request(
+    {
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === "https:" ? 443 : 80),
+      method: req.method,
+      path: `${target.pathname}${target.search}`,
+      headers,
+    },
+    (upRes) => {
+      res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+      upRes.pipe(res);
+    },
+  );
+
+  upstream.on("error", (err) => {
+    if (!res.headersSent) {
+      sendApiError(
+        res,
+        502,
+        `Mock upstream (Prism) is unreachable at ${prismOrigin}: ${err.message}`,
+      );
+    } else {
+      res.destroy(err);
+    }
+  });
+
+  req.pipe(upstream);
+}
+
+/**
+ * Builds the request handler and mutable mock state. Exposed for unit testing and for
+ * extension in task P3-01.
+ */
+export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyToPrism } = {}) {
+  let state = createSeedState();
+
+  function findAccount(id) {
+    return state.accounts.find((a) => a.id === id) ?? null;
+  }
+
+  function findInstrument(idOrSymbol) {
+    const decoded = decodeURIComponent(idOrSymbol);
+    return (
+      state.instruments.find((inst) => inst.id === decoded) ??
+      state.instruments.find((inst) => inst.symbol === decoded) ??
+      null
+    );
+  }
+
+  function handleControl(method, pathname, res) {
+    if (method === "POST" && pathname === "/__mock/reset") {
+      state = createSeedState();
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    if (method === "POST" && pathname === "/__mock/expire-key") {
+      state.keyExpired = true;
+      sendJson(res, 200, { ok: true, keyExpired: true });
+      return true;
+    }
+    return false;
+  }
+
+  function handleApi(method, url, res) {
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    const segs = pathname.split("/").filter(Boolean);
+    const params = url.searchParams;
+
+    // GET /v1/accounts
+    if (method === "GET" && segs.length === 2 && segs[0] === "v1" && segs[1] === "accounts") {
+      let accounts = state.accounts;
+      const accountIdParam = params.get("account_id");
+      if (accountIdParam !== null) {
+        const id = parseAccountId(accountIdParam);
+        accounts = id === null ? [] : accounts.filter((a) => a.id === id);
+      }
+      const nameParam = params.get("account_name");
+      if (nameParam) {
+        const needle = nameParam.toLowerCase();
+        accounts = accounts.filter(
+          (a) =>
+            a.full_name.toLowerCase().includes(needle) ||
+            a.short_name.toLowerCase().includes(needle),
+        );
+      }
+      sendJson(res, 200, envelope(accounts));
+      return true;
+    }
+
+    // GET /v1/accounts/{account_id}
+    if (method === "GET" && segs.length === 3 && segs[0] === "v1" && segs[1] === "accounts") {
+      const id = parseAccountId(segs[2]);
+      const account = id === null ? null : findAccount(id);
+      if (!account) {
+        sendApiError(res, 404, `Account ${segs[2]} not found.`);
+        return true;
+      }
+      sendJson(res, 200, envelope(account));
+      return true;
+    }
+
+    // GET /v1/accounts/{account_id}/balances
+    if (
+      method === "GET" &&
+      segs.length === 4 &&
+      segs[0] === "v1" &&
+      segs[1] === "accounts" &&
+      segs[3] === "balances"
+    ) {
+      const id = parseAccountId(segs[2]);
+      if (id === null || !state.balances[id]) {
+        sendApiError(res, 404, `Balances for account ${segs[2]} not found.`);
+        return true;
+      }
+      sendJson(res, 200, envelope(state.balances[id]));
+      return true;
+    }
+
+    // GET /v1/accounts/{account_id}/positions
+    if (
+      method === "GET" &&
+      segs.length === 4 &&
+      segs[0] === "v1" &&
+      segs[1] === "accounts" &&
+      segs[3] === "positions"
+    ) {
+      const id = parseAccountId(segs[2]);
+      if (id === null || !state.positions[id]) {
+        sendApiError(res, 404, `Positions for account ${segs[2]} not found.`);
+        return true;
+      }
+      let positions = state.positions[id];
+      const filterIds = getListParam(params, "instrument_ids");
+      if (filterIds.length > 0) {
+        positions = positions.filter((p) => filterIds.includes(p.instrument_id));
+      }
+      const filterTypes = getListParam(params, "instrument_type");
+      if (filterTypes.length > 0) {
+        positions = positions.filter((p) => filterTypes.includes(p.instrument_type));
+      }
+      sendJson(res, 200, envelope(positions));
+      return true;
+    }
+
+    // GET /v1/accounts/{account_id}/positions/{instrument_id}
+    if (
+      method === "GET" &&
+      segs.length === 5 &&
+      segs[0] === "v1" &&
+      segs[1] === "accounts" &&
+      segs[3] === "positions" &&
+      segs[4] !== "instructions"
+    ) {
+      const id = parseAccountId(segs[2]);
+      if (id === null || !state.positions[id]) {
+        sendApiError(res, 404, `Account ${segs[2]} not found.`);
+        return true;
+      }
+      const targetId = decodeURIComponent(segs[4]);
+      const position = state.positions[id].find((p) => p.instrument_id === targetId);
+      if (!position) {
+        sendApiError(res, 404, `Position ${targetId} not found.`);
+        return true;
+      }
+      sendJson(res, 200, envelope(position));
+      return true;
+    }
+
+    // GET /v1/instruments
+    if (method === "GET" && segs.length === 2 && segs[0] === "v1" && segs[1] === "instruments") {
+      let items = state.instruments;
+      const filterIds = getListParam(params, "instrument_ids");
+      if (filterIds.length > 0) {
+        items = items.filter((i) => filterIds.includes(i.id));
+      }
+      const filterTypes = getListParam(params, "instrument_type");
+      if (filterTypes.length > 0) {
+        items = items.filter((i) => filterTypes.includes(i.instrument_type));
+      }
+      const marginable = params.get("is_marginable");
+      if (marginable === "true" || marginable === "false") {
+        const flag = marginable === "true";
+        items = items.filter((i) => i.is_marginable === flag);
+      }
+      const etb = params.get("easy_to_borrow");
+      if (etb === "true" || etb === "false") {
+        const flag = etb === "true";
+        items = items.filter((i) => i.easy_to_borrow === flag);
+      }
+      sendJson(res, 200, envelope(items));
+      return true;
+    }
+
+    // GET /v1/instruments/search
+    if (
+      method === "GET" &&
+      segs.length === 3 &&
+      segs[0] === "v1" &&
+      segs[1] === "instruments" &&
+      segs[2] === "search"
+    ) {
+      const q = (params.get("q") ?? "").trim().toLowerCase();
+      const matches = q
+        ? state.instruments.filter(
+            (i) => i.symbol.toLowerCase().includes(q) || (i.name ?? "").toLowerCase().includes(q),
+          )
+        : state.instruments;
+      sendJson(res, 200, envelope(matches));
+      return true;
+    }
+
+    // GET /v1/instruments/{instrument_id} (only for seeded instruments; unknown paths go to Prism)
+    if (
+      method === "GET" &&
+      segs.length === 3 &&
+      segs[0] === "v1" &&
+      segs[1] === "instruments" &&
+      segs[2] !== "events"
+    ) {
+      const inst = findInstrument(segs[2]);
+      if (inst) {
+        sendJson(res, 200, envelope(inst));
+        return true;
+      }
+      return false;
+    }
+
+    // GET /v1/market-data/snapshot (serve seeded IDs; proxy option-chain or unknown IDs to Prism)
+    if (
+      method === "GET" &&
+      segs.length === 3 &&
+      segs[0] === "v1" &&
+      segs[1] === "market-data" &&
+      segs[2] === "snapshot"
+    ) {
+      if (params.has("underlying_instrument_id")) {
+        return false;
+      }
+      const ids = getListParam(params, "instrument_ids");
+      if (ids.length === 0) {
+        return false;
+      }
+      const matched = ids.map((id) => state.snapshots[id]).filter(Boolean);
+      if (matched.length > 0) {
+        sendJson(res, 200, envelope(matched));
+        return true;
+      }
+      return false;
+    }
+
+    return false;
+  }
+
+  function handler(req, res) {
+    const method = (req.method ?? "GET").toUpperCase();
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+
+    // Control endpoints are always accessible (no auth required).
+    if (pathname.startsWith("/__mock/")) {
+      if (!handleControl(method, pathname, res)) {
+        sendApiError(res, 404, `Unknown mock control endpoint: ${method} ${pathname}`);
+      }
+      return;
+    }
+
+    // Auth / expired-key gate applies to every API request, including proxied ones.
+    if (state.keyExpired) {
+      sendApiError(res, 401, "API key expired or revoked (mock).");
+      return;
+    }
+    if (!hasBearerAuth(req.headers)) {
+      sendApiError(res, 401, "Missing or invalid Authorization: Bearer <token> header.");
+      return;
+    }
+
+    if (handleApi(method, url, res)) {
+      return;
+    }
+
+    proxy(req, res, prismUrl);
+  }
+
+  return {
+    handler,
+    getState: () => state,
+  };
+}
+
+export function createMockServer(options = {}) {
+  const { handler } = createMockHandler(options);
+  return http.createServer(handler);
+}
+
+// Run as a CLI server when invoked directly (`node mock/stateful.mjs`).
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  const port = Number.parseInt(process.env.MOCK_PORT ?? String(DEFAULT_PORT), 10);
+  const host = process.env.MOCK_HOST ?? DEFAULT_HOST;
+  const prismUrl = process.env.PRISM_URL ?? DEFAULT_PRISM_URL;
+  const server = createMockServer({ prismUrl });
+  server.listen(port, host, () => {
+    console.log(`[mock] stateful proxy listening on http://${host}:${port} -> Prism ${prismUrl}`);
+  });
+}
