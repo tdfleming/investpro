@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "get_build_info",
     "get_settings",
     "update_settings",
+    "open_chart_window",
     "get_market_status",
     "get_snapshots",
     "set_quote_subscriptions",

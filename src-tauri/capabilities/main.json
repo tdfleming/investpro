@@ -13,6 +13,7 @@
     "allow-get-build-info",
     "allow-get-settings",
     "allow-update-settings",
+    "allow-open-chart-window",
     "allow-get-market-status",
     "allow-get-snapshots",
     "allow-set-quote-subscriptions",

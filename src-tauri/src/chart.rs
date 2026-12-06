@@ -204,25 +204,144 @@ pub fn navigation_allowed(url: &url::Url) -> bool {
         || ALLOWED_NAV_ORIGINS.contains(&scheme_host.as_str())
 }
 
+/// TradingView exchange prefix for an instrument's listing venue (`Instrument.venue`, the
+/// MIC of the primary listing venue), or `None` when we don't know it. MICs and the
+/// common exchange names are both accepted, case-insensitively.
+///
+/// The Nasdaq market-tier MICs (`XNGS`, `XNMS`, `XNCM`) map to `NASDAQ` like `XNAS`: the
+/// API spec's own `Instrument.venue` example is `XNMS`.
+pub fn tv_prefix(exchange: &str) -> Option<&'static str> {
+    match exchange.trim().to_ascii_uppercase().as_str() {
+        "XNAS" | "XNGS" | "XNMS" | "XNCM" | "NASDAQ" => Some("NASDAQ"),
+        "XNYS" | "NYSE" => Some("NYSE"),
+        "ARCX" | "NYSE ARCA" | "NYSEARCA" | "ARCA" => Some("AMEX"),
+        "BATS" | "CBOE BZX" | "BZX" => Some("BATS"),
+        _ => None,
+    }
+}
+
+/// Length of an OSI option symbol: 6-char root (space padded) + YYMMDD + C/P + 8-digit
+/// strike, e.g. `"TSLA  250117C00190000"`.
+const OSI_LEN: usize = 21;
+const OSI_ROOT_LEN: usize = 6;
+
+/// Whether `symbol` is an OSI option symbol. The symbol is checked exactly as given,
+/// never trimmed (CLAUDE.md rule 6): the padding spaces are part of the format.
+pub fn is_osi_symbol(symbol: &str) -> bool {
+    let b = symbol.as_bytes();
+    if b.len() != OSI_LEN {
+        return false;
+    }
+    let (root, rest) = b.split_at(OSI_ROOT_LEN);
+    // Root: 1-6 letters/digits, then only padding spaces.
+    let used = root.iter().take_while(|c| **c != b' ').count();
+    let root_ok = used >= 1
+        && root[..used]
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && root[used..].iter().all(|c| *c == b' ');
+    root_ok
+        && rest[..6].iter().all(u8::is_ascii_digit)
+        && matches!(rest[6], b'C' | b'P')
+        && rest[7..].iter().all(u8::is_ascii_digit)
+}
+
+/// The OSI root of an option symbol: the fixed-width 6-char root with only its trailing
+/// padding spaces removed (`"TSLA  250117C00190000"` → `"TSLA"`). `None` if `symbol`
+/// isn't an OSI symbol. The root is usually, but not always, the underlying's ticker
+/// (e.g. `SPXW` for `SPX`), so prefer the contract's `underlying_instrument_id`.
+pub fn osi_root(symbol: &str) -> Option<&str> {
+    if !is_osi_symbol(symbol) {
+        return None;
+    }
+    Some(symbol[..OSI_ROOT_LEN].trim_end_matches(' '))
+}
+
+/// Whether `interval` is one the Advanced Chart widget accepts.
+pub fn is_valid_interval(interval: &str) -> bool {
+    INTERVALS.contains(&interval)
+}
+
+/// What the chart window should show: the page URL and the window title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChartTarget {
+    pub url: url::Url,
+    pub title: String,
+}
+
+impl ChartTarget {
+    /// Target for an equity/ETF `ticker` listed on `exchange`. An unknown exchange still
+    /// opens the window, on a URL whose symbol is the bare ticker: it fails the page's
+    /// `EXCHANGE:TICKER` validation, so the page shows "No chart available for {TICKER}."
+    pub fn for_listing(ticker: &str, exchange: &str, interval: Option<&str>) -> Self {
+        let symbol = match tv_prefix(exchange) {
+            Some(prefix) => format!("{prefix}:{ticker}"),
+            None => ticker.to_string(),
+        };
+        Self {
+            url: page_url(&symbol, interval),
+            title: format!("Chart: {ticker}"),
+        }
+    }
+}
+
+/// What `open_chart_window` does with the window, decided without touching one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowAction {
+    /// No chart window yet: build it on the target.
+    Create(ChartTarget),
+    /// The chart window is open: navigate it to the target, retitle and focus it. It
+    /// can't `listen`, so events can't change its symbol (IPC.md § Window capabilities).
+    Reuse(ChartTarget),
+}
+
+pub fn plan_window(window_exists: bool, target: ChartTarget) -> WindowAction {
+    if window_exists {
+        WindowAction::Reuse(target)
+    } else {
+        WindowAction::Create(target)
+    }
+}
+
 /// Builds the chart window. It gets no capabilities (label `chart`), may only navigate
 /// to the chart page and TradingView's widget frames, and can't open new windows.
 pub fn build_window<R: Runtime>(
     app: &AppHandle<R>,
-    tv_symbol: &str,
-    interval: Option<&str>,
+    target: &ChartTarget,
 ) -> tauri::Result<WebviewWindow<R>> {
-    let ticker = tv_symbol.rsplit(':').next().unwrap_or(tv_symbol);
     WebviewWindowBuilder::new(
         app,
         WINDOW_LABEL,
-        WebviewUrl::CustomProtocol(page_url(tv_symbol, interval)),
+        WebviewUrl::CustomProtocol(target.url.clone()),
     )
-    .title(format!("Chart: {ticker}"))
+    .title(&target.title)
     .inner_size(1100.0, 700.0)
     .min_inner_size(640.0, 400.0)
     .on_navigation(navigation_allowed)
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .build()
+}
+
+/// Opens the chart window on `target`, or points the open one at it.
+pub fn show<R: Runtime>(app: &AppHandle<R>, target: ChartTarget) -> tauri::Result<()> {
+    use tauri::Manager as _;
+    let existing = app.get_webview_window(WINDOW_LABEL);
+    match plan_window(existing.is_some(), target) {
+        WindowAction::Create(target) => {
+            build_window(app, &target)?;
+        }
+        WindowAction::Reuse(target) => {
+            // plan_window returns Reuse only when the window exists.
+            let Some(window) = existing else {
+                return Ok(());
+            };
+            window.navigate(target.url)?;
+            window.set_title(&target.title)?;
+            window.unminimize()?;
+            window.set_focus()?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -333,5 +452,97 @@ mod tests {
         assert!(!ok("https://evil.example/"));
         assert!(!ok("tauri://localhost/"));
         assert!(!ok("http://localhost:1420/"));
+    }
+
+    #[test]
+    fn exchange_mapping() {
+        for (venue, prefix) in [
+            ("XNAS", "NASDAQ"),
+            ("NASDAQ", "NASDAQ"),
+            ("XNMS", "NASDAQ"),
+            ("XNGS", "NASDAQ"),
+            ("XNCM", "NASDAQ"),
+            ("xnas", "NASDAQ"),
+            ("XNYS", "NYSE"),
+            ("NYSE", "NYSE"),
+            ("ARCX", "AMEX"),
+            ("NYSE Arca", "AMEX"),
+            ("BATS", "BATS"),
+            ("Cboe BZX", "BATS"),
+        ] {
+            assert_eq!(tv_prefix(venue), Some(prefix), "{venue}");
+        }
+        // XASE (NYSE American) and BATO (Cboe options) aren't in the TASKS.md list.
+        for unknown in ["", "XLON", "BATO", "OTC", "XASE", "NASDAQ:"] {
+            assert_eq!(tv_prefix(unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn listing_target_known_exchange_renders_chart() {
+        let t = ChartTarget::for_listing("AAPL", "XNAS", None);
+        assert_eq!(t.title, "Chart: AAPL");
+        assert_eq!(t.url, page_url("NASDAQ:AAPL", None));
+        let html = render_page(&t.url);
+        assert!(html.contains(r#""symbol":"NASDAQ:AAPL""#));
+        assert!(html.contains(FOOTER));
+
+        let t = ChartTarget::for_listing("SPY", "ARCX", Some("60"));
+        assert_eq!(t.url, page_url("AMEX:SPY", Some("60")));
+    }
+
+    #[test]
+    fn listing_target_unknown_exchange_shows_no_chart() {
+        let t = ChartTarget::for_listing("VOD", "XLON", None);
+        assert_eq!(t.title, "Chart: VOD");
+        let html = render_page(&t.url);
+        assert!(html.contains("No chart available for VOD."));
+        assert!(!html.contains("<script"));
+        assert!(html.contains(FOOTER));
+    }
+
+    #[test]
+    fn osi_detection_and_root() {
+        assert_eq!(osi_root("TSLA  250117C00190000"), Some("TSLA"));
+        assert_eq!(osi_root("SPXW  261218P05000000"), Some("SPXW"));
+        assert_eq!(osi_root("BRKB1 260320C00500000"), Some("BRKB1"));
+        assert_eq!(osi_root("ABCDEF260320C00500000"), Some("ABCDEF"));
+        assert_eq!(osi_root("A     260320C00500000"), Some("A"));
+
+        // Checked exactly as given, never trimmed: a missing or extra space is not OSI.
+        for not_osi in [
+            "TSLA 250117C00190000",
+            " TSLA 250117C00190000",
+            "TSLA  250117C00190000 ",
+            "TS LA 250117C00190000",
+            "      250117C00190000",
+            "TSLA  250117X00190000",
+            "tsla  250117C00190000",
+            "TSLA  2501A7C00190000",
+            "AAPL",
+            "BRK.B",
+        ] {
+            assert!(!is_osi_symbol(not_osi), "{not_osi:?}");
+            assert_eq!(osi_root(not_osi), None);
+        }
+    }
+
+    #[test]
+    fn window_plan_reuses_an_open_window() {
+        let t = ChartTarget::for_listing("MSFT", "XNAS", None);
+        assert_eq!(
+            plan_window(false, t.clone()),
+            WindowAction::Create(t.clone())
+        );
+        assert_eq!(plan_window(true, t.clone()), WindowAction::Reuse(t));
+    }
+
+    #[test]
+    fn interval_validation() {
+        assert!(is_valid_interval("D"));
+        assert!(is_valid_interval("60"));
+        assert!(!is_valid_interval("d"));
+        assert!(!is_valid_interval(""));
+        assert!(!is_valid_interval("2"));
     }
 }
