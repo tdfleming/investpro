@@ -5,6 +5,7 @@ import { getInstrument } from "../../lib/ipc";
 import { toAppError, type Instrument } from "../../lib/types";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
 import { instrumentBadges } from "./instrument";
+import { OpenChartButton } from "./OpenChartButton";
 import { QuoteBlock } from "./QuoteBlock";
 
 export const instrumentKey = (id: string) => ["instrument", id] as const;
@@ -112,9 +113,7 @@ function Actions({ inst }: { inst: Instrument }) {
         Sell
       </Button>
       <AddToWatchlist instrumentId={inst.id} />
-      <Button disabled title="Chart window arrives in a later task">
-        Open chart
-      </Button>
+      <OpenChartButton inst={inst} />
       {!isOption && (
         <Button onClick={() => navigate(`/options/${encodeURIComponent(inst.id)}`)}>
           Option chain

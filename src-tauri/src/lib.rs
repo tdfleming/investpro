@@ -188,6 +188,7 @@ pub fn run() {
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,
+            commands::app::open_chart_window,
             commands::market::get_market_status,
             commands::market::get_snapshots,
             commands::market::set_quote_subscriptions,

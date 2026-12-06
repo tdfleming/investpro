@@ -32,6 +32,9 @@ export const getBuildInfo = () => invoke<BuildInfo>("get_build_info");
 export const getSettings = () => invoke<Settings>("get_settings");
 export const updateSettings = (patch: SettingsPatch) =>
   invoke<Settings>("update_settings", { patch });
+/** Opens (or retargets) the isolated chart window. Options open their underlying. */
+export const openChartWindow = (symbol: string, exchange: string, interval?: string) =>
+  invoke<void>("open_chart_window", { symbol, exchange, interval });
 
 // commands/session.rs
 export const getSessionState = () => invoke<SessionState>("get_session_state");
