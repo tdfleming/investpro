@@ -187,6 +187,142 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
     );
   }
 
+  function contractsFor(underlyingId) {
+    return state.optionContracts.filter((c) => c.underlying_instrument_id === underlyingId);
+  }
+
+  /** Max items per watchlist (spec: "Watchlist cannot exceed 1000 items"). */
+  const WATCHLIST_CAPACITY = 1000;
+
+  function watchlistEntry(w) {
+    return { id: w.id, name: w.name, created_at: w.created_at };
+  }
+
+  function watchlistDetail(w) {
+    return {
+      ...watchlistEntry(w),
+      items: w.items.map((it) => ({
+        id: it.id,
+        added_at: it.added_at,
+        added_price: it.added_price,
+        instrument: state.instruments.find((inst) => inst.id === it.instrument_id) ?? null,
+      })),
+    };
+  }
+
+  // Stateful watchlist routes (task P2-04): create/delete/add/remove persist until
+  // /__mock/reset. `instrument_id` in the add body is a UUID or an exact symbol (OSI
+  // symbols keep their spaces; nothing is trimmed).
+  async function handleWatchlists(method, segs, req, res) {
+    const findList = (id) => state.watchlists.find((w) => w.id === decodeURIComponent(id));
+
+    // GET /v1/watchlists
+    if (segs.length === 2 && method === "GET") {
+      sendJson(res, 200, envelope(state.watchlists.map(watchlistEntry)));
+      return;
+    }
+
+    // POST /v1/watchlists
+    if (segs.length === 2 && method === "POST") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        sendApiError(res, 400, "Failed to parse the request body as JSON.");
+        return;
+      }
+      const name = body?.name;
+      if (typeof name !== "string" || name.trim() === "") {
+        sendApiError(res, 400, "name is required.");
+        return;
+      }
+      if (state.watchlists.some((w) => w.name === name)) {
+        sendApiError(res, 409, "Resource already exists");
+        return;
+      }
+      const w = { id: randomUUID(), name, created_at: new Date().toISOString(), items: [] };
+      state.watchlists.push(w);
+      sendJson(res, 200, envelope(watchlistEntry(w)));
+      return;
+    }
+
+    const list = segs.length >= 3 ? findList(segs[2]) : undefined;
+
+    // GET / DELETE /v1/watchlists/{id}
+    if (segs.length === 3 && (method === "GET" || method === "DELETE")) {
+      if (!list) {
+        sendApiError(res, 404, "Watchlist not found");
+        return;
+      }
+      if (method === "GET") {
+        sendJson(res, 200, envelope(watchlistDetail(list)));
+      } else {
+        state.watchlists = state.watchlists.filter((w) => w !== list);
+        sendJson(res, 200, envelope(null));
+      }
+      return;
+    }
+
+    // POST /v1/watchlists/{id}/items
+    if (segs.length === 4 && segs[3] === "items" && method === "POST") {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        sendApiError(res, 400, "Failed to parse the request body as JSON.");
+        return;
+      }
+      if (!list) {
+        sendApiError(res, 404, "Watchlist not found");
+        return;
+      }
+      const ref = body?.instrument_id;
+      if (typeof ref !== "string" || ref.length === 0) {
+        sendApiError(res, 400, "instrument_id is required.");
+        return;
+      }
+      const inst =
+        state.instruments.find((i) => i.id === ref) ??
+        state.instruments.find((i) => i.symbol === ref);
+      if (!inst) {
+        sendApiError(res, 404, `Instrument not found: ${ref}`);
+        return;
+      }
+      if (list.items.some((it) => it.instrument_id === inst.id)) {
+        sendApiError(res, 409, "Instrument already exists in watchlist");
+        return;
+      }
+      if (list.items.length >= WATCHLIST_CAPACITY) {
+        sendApiError(res, 400, `Watchlist cannot exceed ${WATCHLIST_CAPACITY} items`);
+        return;
+      }
+      const snapshot = state.snapshots[inst.id];
+      const newItem = {
+        id: randomUUID(),
+        added_at: new Date().toISOString(),
+        added_price: snapshot?.last_trade?.price ?? null,
+        instrument_id: inst.id,
+      };
+      list.items.push(newItem);
+      sendJson(res, 200, envelope({ item_id: newItem.id }));
+      return;
+    }
+
+    // DELETE /v1/watchlists/{id}/items/{item_id}
+    if (segs.length === 5 && segs[3] === "items" && method === "DELETE") {
+      const itemId = decodeURIComponent(segs[4]);
+      if (!list || !list.items.some((it) => it.id === itemId)) {
+        sendApiError(res, 404, "Watchlist or watchlist item was not found");
+        return;
+      }
+      list.items = list.items.filter((it) => it.id !== itemId);
+      sendJson(res, 200, envelope(null));
+      return;
+    }
+
+    sendApiError(res, 404, `Unknown watchlist route: ${method} /${segs.join("/")}`);
+  }
+
   function handleControl(method, pathname, res) {
     if (method === "POST" && pathname === "/__mock/reset") {
       state = createSeedState();
@@ -350,6 +486,45 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       return true;
     }
 
+    // GET /v1/instruments/options/contracts (seeded chains only; other underliers go to Prism,
+    // whose spec example is an AAPL chain). One page; `expiry` / `contract_type` filter.
+    if (
+      method === "GET" &&
+      segs.length === 4 &&
+      segs[0] === "v1" &&
+      segs[1] === "instruments" &&
+      segs[2] === "options" &&
+      segs[3] === "contracts"
+    ) {
+      const underlierParam = params.get("underlying_instrument_id") ?? params.get("root");
+      const contractIds = getListParam(params, "contract_ids");
+      if ((underlierParam === null) === (contractIds.length === 0)) {
+        sendApiError(
+          res,
+          400,
+          "Exactly one identifier must be provided: root, underlying_instrument_id, or contract_ids",
+        );
+        return true;
+      }
+      let items;
+      if (underlierParam !== null) {
+        const underlier = findInstrument(underlierParam);
+        items = underlier ? contractsFor(underlier.id) : [];
+        if (items.length === 0) return false;
+      } else {
+        items = state.optionContracts.filter(
+          (c) => contractIds.includes(c.id) || contractIds.includes(c.symbol),
+        );
+        if (items.length === 0) return false;
+      }
+      const expiry = params.get("expiry");
+      if (expiry) items = items.filter((c) => c.expiry === expiry);
+      const type = params.get("contract_type");
+      if (type) items = items.filter((c) => c.contract_type === type);
+      sendJson(res, 200, envelope(items));
+      return true;
+    }
+
     // GET /v1/instruments/{instrument_id} (only for seeded instruments; unknown paths go to Prism)
     if (
       method === "GET" &&
@@ -366,7 +541,7 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       return false;
     }
 
-    // GET /v1/market-data/snapshot (serve seeded IDs; proxy option-chain or unknown IDs to Prism)
+    // GET /v1/market-data/snapshot (seeded IDs and seeded chains; anything else goes to Prism)
     if (
       method === "GET" &&
       segs.length === 3 &&
@@ -375,7 +550,19 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       segs[2] === "snapshot"
     ) {
       if (params.has("underlying_instrument_id")) {
-        return false;
+        // Chain mode: serve seeded chains (TSLA); other underliers go to Prism.
+        const underlier = findInstrument(params.get("underlying_instrument_id") ?? "");
+        const expiry = params.get("expiry");
+        const seeded = underlier ? contractsFor(underlier.id) : [];
+        if (!expiry || seeded.length === 0) {
+          return false;
+        }
+        const chain = seeded
+          .filter((c) => c.expiry === expiry)
+          .map((c) => state.snapshots[c.id])
+          .filter(Boolean);
+        sendJson(res, 200, envelope(chain));
+        return true;
       }
       const ids = getListParam(params, "instrument_ids");
       if (ids.length === 0) {
@@ -420,6 +607,12 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
     }
     if (scenario.rateLimit) {
       sendRateLimited(res);
+      return;
+    }
+
+    const segs = pathname.split("/").filter(Boolean);
+    if (segs[0] === "v1" && segs[1] === "watchlists") {
+      void handleWatchlists(method, segs, req, res);
       return;
     }
 

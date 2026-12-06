@@ -61,3 +61,82 @@ describe("accounts wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(4, "get_executions", { pageToken: "tok" });
   });
 });
+
+describe("quote wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("pass owner and instrumentIds untouched", async () => {
+    invoke.mockResolvedValue(undefined);
+    await ipc.getSnapshots(["TSLA  270115C00250000"]);
+    await ipc.setQuoteSubscriptions("ticket", ["TSLA  270115C00250000"]);
+    await ipc.setQuoteSubscriptions("ticket", []);
+    expect(invoke).toHaveBeenNthCalledWith(1, "get_snapshots", {
+      instrumentIds: ["TSLA  270115C00250000"],
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "set_quote_subscriptions", {
+      owner: "ticket",
+      instrumentIds: ["TSLA  270115C00250000"],
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "set_quote_subscriptions", {
+      owner: "ticket",
+      instrumentIds: [],
+    });
+  });
+});
+
+describe("market wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("pass the search term and instrument id unchanged", async () => {
+    invoke.mockResolvedValue(null);
+    await ipc.searchInstruments("TSLA  2701");
+    await ipc.getInstrument("TSLA  270115C00250000");
+    await ipc.getBorrowRate("abc");
+    expect(invoke).toHaveBeenNthCalledWith(1, "search_instruments", { q: "TSLA  2701" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "get_instrument", {
+      instrumentId: "TSLA  270115C00250000",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "get_borrow_rate", { instrumentId: "abc" });
+  });
+});
+
+describe("option chain wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("pass the underlying and expiry in camelCase", async () => {
+    invoke.mockResolvedValue([]);
+    await ipc.getOptionExpiries("tsla-id");
+    await ipc.getOptionChain("tsla-id", "2027-01-15");
+    expect(invoke).toHaveBeenNthCalledWith(1, "get_option_expiries", { underlyingId: "tsla-id" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "get_option_chain", {
+      underlyingId: "tsla-id",
+      expiry: "2027-01-15",
+    });
+  });
+});
+
+describe("watchlist wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("call the IPC.md command names with camelCase args", async () => {
+    invoke.mockResolvedValue(undefined);
+    await ipc.listWatchlists();
+    await ipc.getWatchlist("w1");
+    await ipc.createWatchlist("Tech");
+    await ipc.deleteWatchlist("w1");
+    await ipc.addWatchlistItem("w1", "TSLA  270115C00250000");
+    await ipc.removeWatchlistItem("w1", "i1");
+    expect(invoke).toHaveBeenNthCalledWith(1, "list_watchlists");
+    expect(invoke).toHaveBeenNthCalledWith(2, "get_watchlist", { id: "w1" });
+    expect(invoke).toHaveBeenNthCalledWith(3, "create_watchlist", { name: "Tech" });
+    expect(invoke).toHaveBeenNthCalledWith(4, "delete_watchlist", { id: "w1" });
+    expect(invoke).toHaveBeenNthCalledWith(5, "add_watchlist_item", {
+      watchlistId: "w1",
+      instrumentIdOrSymbol: "TSLA  270115C00250000",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(6, "remove_watchlist_item", {
+      watchlistId: "w1",
+      itemId: "i1",
+    });
+  });
+});

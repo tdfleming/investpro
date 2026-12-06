@@ -242,3 +242,15 @@ export function daysUntil(iso: string, now: number = Date.now()): number | null 
   if (Number.isNaN(target)) return null;
   return Math.max(0, Math.ceil((target - now) / 86_400_000));
 }
+
+/**
+ * Formats a plain decimal (e.g. an option delta) to exactly `decimals` places, half-up, with
+ * `−` for negatives and no sign for positives: ("-0.4812", 2) → "−0.48".
+ */
+export function fmtFixed(value: string, decimals: number): string {
+  const parsed = parseDecimal(value);
+  if (!parsed) return "—";
+  const r = roundHalfUp(parsed, decimals);
+  const sign = r.negative ? MINUS : "";
+  return r.fracDigits ? `${sign}${r.intDigits}.${r.fracDigits}` : `${sign}${r.intDigits}`;
+}

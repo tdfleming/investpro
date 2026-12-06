@@ -1,0 +1,585 @@
+//! Quote poller and subscription registry (docs/PLAN.md §11, docs/TASKS.md P2-03).
+//!
+//! Views tell Rust which instruments are on screen with `set_quote_subscriptions(owner,
+//! ids)`. The poller takes the union of every owner's ids, fetches
+//! `GET /v1/market-data/snapshot` in chunks of 100 ids, and emits one `market-data` event
+//! per poll. With nothing subscribed it makes no API call at all.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::Serialize;
+
+use crate::clearstreet::ClearStreetApi;
+use crate::clearstreet::models::MarketDataSnapshot;
+use crate::error::AppError;
+use crate::pollers::{Intervals, PollFn, PollerHub, PollerKind};
+
+/// Open-market quote interval. PLAN.md §11 allows 2–5 s; change it here (and in
+/// `src/features/shell/pollerStatus.ts`) if needed. The bounds are checked at compile time.
+pub const QUOTE_OPEN_INTERVAL: Duration = Duration::from_secs(3);
+/// Allowed range for [`QUOTE_OPEN_INTERVAL`].
+pub const QUOTE_OPEN_INTERVAL_MIN: Duration = Duration::from_secs(2);
+pub const QUOTE_OPEN_INTERVAL_MAX: Duration = Duration::from_secs(5);
+/// Closed-market quote interval.
+pub const QUOTE_CLOSED_INTERVAL: Duration = Duration::from_secs(60);
+
+const _: () = assert!(
+    QUOTE_OPEN_INTERVAL.as_millis() >= QUOTE_OPEN_INTERVAL_MIN.as_millis()
+        && QUOTE_OPEN_INTERVAL.as_millis() <= QUOTE_OPEN_INTERVAL_MAX.as_millis(),
+    "QUOTE_OPEN_INTERVAL must be 2–5 s (PLAN.md §11)"
+);
+
+pub const QUOTE_INTERVALS: Intervals = Intervals::new(QUOTE_OPEN_INTERVAL, QUOTE_CLOSED_INTERVAL);
+
+/// The snapshot endpoint accepts 1–100 `instrument_ids` per call (spec `get_snapshots`).
+pub const SNAPSHOT_CHUNK: usize = 100;
+
+const SNAPSHOT_PATH: &str = "/v1/market-data/snapshot";
+
+/// Payload of the `market-data` Tauri event (docs/IPC.md § Events). Snapshots keep their
+/// snake_case API field names and decimal strings.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketDataEvent {
+    pub at: String,
+    pub snapshots: Vec<MarketDataSnapshot>,
+}
+
+pub type MarketDataEmitter = Arc<dyn Fn(&MarketDataEvent) + Send + Sync>;
+
+/// Which instruments each view (owner) has on screen. Ids are kept byte-for-byte (OSI
+/// symbols have significant spaces, CLAUDE.md rule 6).
+#[derive(Debug, Default)]
+pub struct QuoteSubscriptions {
+    owners: Mutex<BTreeMap<String, BTreeSet<String>>>,
+}
+
+impl QuoteSubscriptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<String>>> {
+        // Holds only plain collections; a poisoned lock still has consistent data.
+        self.owners.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Replaces `owner`'s ids. An empty list removes the owner. Returns true when the
+    /// union gained an id nobody was subscribed to before (the caller can poll at once).
+    pub fn set(&self, owner: &str, ids: Vec<String>) -> bool {
+        let mut owners = self.lock();
+        let before: BTreeSet<String> = owners.values().flatten().cloned().collect();
+        let ids: BTreeSet<String> = ids.into_iter().collect();
+        let added = ids.iter().any(|id| !before.contains(id));
+        if ids.is_empty() {
+            owners.remove(owner);
+        } else {
+            owners.insert(owner.to_string(), ids);
+        }
+        added
+    }
+
+    /// Every owner's ids, deduplicated and sorted.
+    pub fn union(&self) -> Vec<String> {
+        let owners = self.lock();
+        let all: BTreeSet<&String> = owners.values().flatten().collect();
+        all.into_iter().cloned().collect()
+    }
+
+    /// Owners that currently hold at least one id.
+    pub fn owners(&self) -> Vec<String> {
+        self.lock().keys().cloned().collect()
+    }
+}
+
+/// Validates a list of instrument ids: none may be blank. Ids are not trimmed (OSI).
+pub fn validate_ids(ids: &[String]) -> Result<(), AppError> {
+    validate_subscription("ids", ids)
+}
+
+/// Validates `set_quote_subscriptions` input: `owner` must be non-blank and every id
+/// non-empty. Ids are not trimmed (OSI symbols).
+pub fn validate_subscription(owner: &str, ids: &[String]) -> Result<(), AppError> {
+    let mut details = BTreeMap::new();
+    if owner.trim().is_empty() {
+        details.insert("owner".to_string(), "Owner is required.".to_string());
+    }
+    if ids.iter().any(|id| id.trim().is_empty()) {
+        details.insert(
+            "instrumentIds".to_string(),
+            "Instrument IDs can't be blank.".to_string(),
+        );
+    }
+    if details.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::validation(details))
+    }
+}
+
+/// `GET /v1/market-data/snapshot` for `ids`: deduplicated, split into chunks of
+/// [`SNAPSHOT_CHUNK`], fetched one chunk after another (through the shared rate limiter).
+/// No call when `ids` is empty. Any failed chunk fails the whole fetch.
+pub async fn fetch_snapshots(
+    api: &dyn ClearStreetApi,
+    ids: &[String],
+) -> Result<Vec<MarketDataSnapshot>, AppError> {
+    let mut seen = BTreeSet::new();
+    let unique: Vec<&String> = ids.iter().filter(|id| seen.insert(id.as_str())).collect();
+    let mut out = Vec::with_capacity(unique.len());
+    for chunk in unique.chunks(SNAPSHOT_CHUNK) {
+        let joined = chunk
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let env = api
+            .get_json(SNAPSHOT_PATH, &[("instrument_ids", joined)])
+            .await?;
+        let list: Vec<MarketDataSnapshot> = match env.data {
+            Some(data) => serde_json::from_value(data)?,
+            None => Vec::new(),
+        };
+        out.extend(list);
+    }
+    Ok(out)
+}
+
+/// One poll: snapshots for the union of all subscriptions, emitted as `market-data`.
+/// Does nothing (no API call, no event) when nobody is subscribed.
+pub async fn poll_once(
+    api: &dyn ClearStreetApi,
+    subs: &QuoteSubscriptions,
+    emit: &MarketDataEmitter,
+) -> Result<(), AppError> {
+    let ids = subs.union();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let snapshots = fetch_snapshots(api, &ids).await?;
+    emit(&MarketDataEvent {
+        at: Utc::now().to_rfc3339(),
+        snapshots,
+    });
+    Ok(())
+}
+
+/// Registers the quote poller on `hub`.
+pub fn register_quote_poller(
+    hub: &PollerHub,
+    api: Arc<dyn ClearStreetApi>,
+    subs: Arc<QuoteSubscriptions>,
+    emit: MarketDataEmitter,
+) {
+    let run_once: PollFn = Arc::new(move || {
+        let api = api.clone();
+        let subs = subs.clone();
+        let emit = emit.clone();
+        Box::pin(async move { poll_once(api.as_ref(), &subs, &emit).await })
+    });
+    hub.register(PollerKind::Quotes, QUOTE_INTERVALS, run_once);
+}
+
+/// Service behind `set_quote_subscriptions`: validate, update the registry, and poll at
+/// once when a new id appeared (so a new view doesn't wait up to 60 s for its first quote).
+pub fn set_subscriptions(
+    subs: &QuoteSubscriptions,
+    hub: &PollerHub,
+    owner: &str,
+    ids: Vec<String>,
+) -> Result<(), AppError> {
+    validate_subscription(owner, &ids)?;
+    if subs.set(owner, ids) {
+        hub.trigger(PollerKind::Quotes);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use async_trait::async_trait;
+    use reqwest::Method;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::clearstreet::envelope::{Envelope, ResponseMetadata};
+    use crate::error::ErrorKind;
+    use crate::pollers::{HealthEmitter, HealthState, PollerHealth};
+    use crate::safety::TradingGuard;
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Answers every snapshot call with one spec-example snapshot per requested id,
+    /// recording the `instrument_ids` query of each call.
+    struct FakeSnapshotApi {
+        calls: Mutex<Vec<Vec<String>>>,
+        fail: AtomicBool,
+    }
+
+    impl FakeSnapshotApi {
+        fn new() -> Self {
+            Self {
+                calls: Mutex::new(vec![]),
+                fail: AtomicBool::new(false),
+            }
+        }
+
+        fn calls(&self) -> Vec<Vec<String>> {
+            self.calls.lock().expect("lock").clone()
+        }
+    }
+
+    fn example_snapshot() -> Value {
+        let path = format!(
+            "{}/tests/fixtures/snapshot.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).expect("snapshot fixture");
+        let all: serde_json::Map<String, Value> = serde_json::from_str(&text).expect("json");
+        let first = all.values().next().expect("an example");
+        first["data"][0].clone()
+    }
+
+    #[async_trait]
+    impl ClearStreetApi for FakeSnapshotApi {
+        async fn get_json(
+            &self,
+            path: &str,
+            query: &[(&str, String)],
+        ) -> Result<Envelope<Value>, AppError> {
+            assert_eq!(path, SNAPSHOT_PATH);
+            let requested: Vec<String> = query
+                .iter()
+                .find(|(k, _)| *k == "instrument_ids")
+                .map(|(_, v)| v.split(',').map(String::from).collect())
+                .expect("instrument_ids param");
+            self.calls.lock().expect("lock").push(requested.clone());
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(AppError::network("offline"));
+            }
+            let template = example_snapshot();
+            let data: Vec<Value> = requested
+                .iter()
+                .map(|id| {
+                    let mut s = template.clone();
+                    s["instrument_id"] = Value::from(id.as_str());
+                    s
+                })
+                .collect();
+            Ok(Envelope {
+                data: Some(Value::from(data)),
+                error: None,
+                metadata: ResponseMetadata::default(),
+                http_status: 200,
+            })
+        }
+
+        async fn send_json(
+            &self,
+            _: Method,
+            _: &str,
+            _: Option<Value>,
+            _: Option<&TradingGuard>,
+            _: Duration,
+        ) -> Result<Envelope<Value>, AppError> {
+            unreachable!("the quote poller never sends")
+        }
+    }
+
+    // ---- subscription set ----
+
+    #[test]
+    fn union_merges_owners_and_dedupes() {
+        let subs = QuoteSubscriptions::new();
+        subs.set("instrument:AAPL", ids(&["AAPL-ID"]));
+        subs.set(
+            "watchlist:1",
+            ids(&["AAPL-ID", "XLE-ID", "TSLA  270115C00250000"]),
+        );
+        assert_eq!(
+            subs.union(),
+            ids(&["AAPL-ID", "TSLA  270115C00250000", "XLE-ID"])
+        );
+        assert_eq!(subs.owners(), ids(&["instrument:AAPL", "watchlist:1"]));
+    }
+
+    #[test]
+    fn set_replaces_an_owners_ids() {
+        let subs = QuoteSubscriptions::new();
+        subs.set("ticket", ids(&["A", "B"]));
+        subs.set("ticket", ids(&["C"]));
+        assert_eq!(subs.union(), ids(&["C"]));
+    }
+
+    #[test]
+    fn empty_list_removes_the_owner_but_keeps_ids_others_hold() {
+        let subs = QuoteSubscriptions::new();
+        subs.set("instrument:AAPL", ids(&["AAPL-ID"]));
+        subs.set("watchlist:1", ids(&["AAPL-ID", "XLE-ID"]));
+
+        subs.set("watchlist:1", vec![]);
+        assert_eq!(subs.owners(), ids(&["instrument:AAPL"]));
+        assert_eq!(subs.union(), ids(&["AAPL-ID"]), "AAPL still on screen");
+
+        subs.set("instrument:AAPL", vec![]);
+        assert!(subs.owners().is_empty());
+        assert!(subs.union().is_empty());
+
+        // Removing an unknown owner is a no-op.
+        assert!(!subs.set("nobody", vec![]));
+    }
+
+    #[test]
+    fn set_reports_whether_a_new_id_joined_the_union() {
+        let subs = QuoteSubscriptions::new();
+        assert!(subs.set("a", ids(&["X"])));
+        assert!(!subs.set("b", ids(&["X"])), "X already polled");
+        assert!(subs.set("b", ids(&["X", "Y"])));
+        assert!(!subs.set("a", vec![]));
+    }
+
+    #[test]
+    fn osi_symbols_are_kept_byte_for_byte() {
+        let subs = QuoteSubscriptions::new();
+        subs.set("chain", ids(&["TSLA  270115C00250000"]));
+        assert_eq!(subs.union()[0], "TSLA  270115C00250000");
+    }
+
+    #[test]
+    fn validation_rejects_blank_owner_and_blank_ids() {
+        assert!(validate_subscription("ticket", &ids(&["A"])).is_ok());
+        assert!(
+            validate_subscription("ticket", &[]).is_ok(),
+            "empty = remove"
+        );
+
+        let err = validate_subscription("  ", &ids(&["A"])).expect_err("blank owner");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        let err = validate_subscription("ticket", &ids(&["A", " "])).expect_err("blank id");
+        assert_eq!(err.kind, ErrorKind::Validation);
+    }
+
+    // ---- fetching ----
+
+    #[tokio::test]
+    async fn fetch_chunks_at_100_ids() {
+        let api = FakeSnapshotApi::new();
+        let all: Vec<String> = (0..250).map(|i| format!("id-{i:03}")).collect();
+        let got = fetch_snapshots(&api, &all).await.expect("ok");
+
+        let calls = api.calls();
+        assert_eq!(
+            calls.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![100, 100, 50]
+        );
+        assert_eq!(calls.concat(), all, "every id once, in order");
+        assert_eq!(got.len(), 250);
+        assert_eq!(got[249].instrument_id, "id-249");
+    }
+
+    #[tokio::test]
+    async fn fetch_exactly_100_is_one_call_and_duplicates_collapse() {
+        let api = FakeSnapshotApi::new();
+        let mut all: Vec<String> = (0..100).map(|i| format!("id-{i}")).collect();
+        all.extend(ids(&["id-0", "id-1"]));
+        fetch_snapshots(&api, &all).await.expect("ok");
+        assert_eq!(api.calls().len(), 1);
+        assert_eq!(api.calls()[0].len(), 100);
+    }
+
+    #[tokio::test]
+    async fn no_call_and_no_event_when_nothing_is_subscribed() {
+        let api = FakeSnapshotApi::new();
+        let subs = QuoteSubscriptions::new();
+        let events = Arc::new(Mutex::new(Vec::<MarketDataEvent>::new()));
+        let seen = events.clone();
+        let emit: MarketDataEmitter = Arc::new(move |e| seen.lock().expect("lock").push(e.clone()));
+
+        poll_once(&api, &subs, &emit).await.expect("ok");
+        assert!(api.calls().is_empty());
+        assert!(events.lock().expect("lock").is_empty());
+
+        assert!(fetch_snapshots(&api, &[]).await.expect("ok").is_empty());
+        assert!(api.calls().is_empty());
+    }
+
+    #[test]
+    fn event_serialises_camel_case_wrapper_with_snake_case_snapshots() {
+        let snap: MarketDataSnapshot = serde_json::from_value(example_snapshot()).expect("s");
+        let v = serde_json::to_value(MarketDataEvent {
+            at: "2026-12-05T15:00:00+00:00".into(),
+            snapshots: vec![snap],
+        })
+        .expect("ser");
+        assert_eq!(v["at"], "2026-12-05T15:00:00+00:00");
+        assert!(v["snapshots"][0]["instrument_id"].is_string());
+        assert!(
+            v["snapshots"][0]["last_quote"]["bid"].is_string(),
+            "price as string"
+        );
+        assert!(v["snapshots"][0]["session"]["change_percent"].is_string());
+    }
+
+    // ---- poller cadence ----
+
+    struct Harness {
+        hub: Arc<PollerHub>,
+        api: Arc<FakeSnapshotApi>,
+        subs: Arc<QuoteSubscriptions>,
+        events: Arc<Mutex<Vec<MarketDataEvent>>>,
+        health: Arc<Mutex<Vec<PollerHealth>>>,
+    }
+
+    fn harness(market_open: bool) -> Harness {
+        let health = Arc::new(Mutex::new(Vec::new()));
+        let seen_health = health.clone();
+        let health_emit: HealthEmitter =
+            Arc::new(move |h| seen_health.lock().expect("lock").push(h.clone()));
+        let hub = Arc::new(PollerHub::new(health_emit));
+        hub.set_market_open(market_open);
+        let api = Arc::new(FakeSnapshotApi::new());
+        let subs = Arc::new(QuoteSubscriptions::new());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        register_quote_poller(
+            &hub,
+            api.clone(),
+            subs.clone(),
+            Arc::new(move |e| seen.lock().expect("lock").push(e.clone())),
+        );
+        Harness {
+            hub,
+            api,
+            subs,
+            events,
+            health,
+        }
+    }
+
+    async fn advance(dur: Duration) {
+        tokio::time::advance(dur).await;
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn event_count(h: &Harness) -> usize {
+        h.events.lock().expect("lock").len()
+    }
+
+    #[test]
+    fn open_interval_is_3s_within_the_allowed_range_and_closed_is_60s() {
+        assert_eq!(QUOTE_INTERVALS.open, Duration::from_secs(3));
+        assert_eq!(QUOTE_INTERVALS.closed, Duration::from_secs(60));
+        assert!(QUOTE_OPEN_INTERVAL >= QUOTE_OPEN_INTERVAL_MIN);
+        assert!(QUOTE_OPEN_INTERVAL <= QUOTE_OPEN_INTERVAL_MAX);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn polls_every_3s_while_open() {
+        let h = harness(true);
+        h.subs.set("instrument:AAPL", ids(&["AAPL-ID"]));
+        advance(Duration::ZERO).await;
+        assert_eq!(event_count(&h), 1, "first poll runs immediately");
+
+        advance(Duration::from_secs(2)).await;
+        assert_eq!(event_count(&h), 1);
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(event_count(&h), 2);
+        advance(Duration::from_secs(3)).await;
+        assert_eq!(event_count(&h), 3);
+
+        let events = h.events.lock().expect("lock");
+        assert_eq!(events[2].snapshots[0].instrument_id, "AAPL-ID");
+        drop(events);
+        assert!(
+            h.health
+                .lock()
+                .expect("lock")
+                .iter()
+                .all(|e| e.poller == PollerKind::Quotes && e.state == HealthState::Ok)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn polls_every_60s_while_closed() {
+        let h = harness(false);
+        h.subs.set("instrument:AAPL", ids(&["AAPL-ID"]));
+        advance(Duration::ZERO).await;
+        assert_eq!(event_count(&h), 1);
+
+        advance(Duration::from_secs(59)).await;
+        assert_eq!(event_count(&h), 1);
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(event_count(&h), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_poller_makes_no_calls_and_a_new_subscription_polls_at_once() {
+        let h = harness(false);
+        advance(Duration::from_secs(600)).await;
+        assert!(h.api.calls().is_empty(), "nothing subscribed → no API call");
+        assert_eq!(event_count(&h), 0);
+
+        set_subscriptions(&h.subs, &h.hub, "instrument:AAPL", ids(&["AAPL-ID"])).expect("ok");
+        advance(Duration::ZERO).await;
+        assert_eq!(event_count(&h), 1, "no 60 s wait for the first quote");
+
+        // Same id from a second owner: no extra poll.
+        set_subscriptions(&h.subs, &h.hub, "watchlist:1", ids(&["AAPL-ID"])).expect("ok");
+        advance(Duration::ZERO).await;
+        assert_eq!(event_count(&h), 1);
+
+        // Leaving every view stops the API calls.
+        set_subscriptions(&h.subs, &h.hub, "instrument:AAPL", vec![]).expect("ok");
+        set_subscriptions(&h.subs, &h.hub, "watchlist:1", vec![]).expect("ok");
+        let calls_before = h.api.calls().len();
+        advance(Duration::from_secs(600)).await;
+        assert_eq!(h.api.calls().len(), calls_before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn errors_back_off_and_recovery_resumes_the_3s_cadence() {
+        let h = harness(true);
+        h.subs.set("ticket", ids(&["AAPL-ID"]));
+        h.api.fail.store(true, Ordering::SeqCst);
+        advance(Duration::ZERO).await;
+        assert_eq!(h.api.calls().len(), 1);
+        assert_eq!(event_count(&h), 0, "failed poll emits nothing");
+        let last = h.health.lock().expect("lock").last().cloned().expect("h");
+        assert_eq!(last.state, HealthState::BackingOff);
+
+        // 3 s × 2 = 6 s after one failure.
+        advance(Duration::from_secs(5)).await;
+        assert_eq!(h.api.calls().len(), 1);
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(h.api.calls().len(), 2);
+
+        // Second failure → 12 s.
+        h.api.fail.store(false, Ordering::SeqCst);
+        advance(Duration::from_secs(11)).await;
+        assert_eq!(h.api.calls().len(), 2);
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(h.api.calls().len(), 3);
+        assert_eq!(event_count(&h), 1);
+
+        // Recovered: back to every 3 s.
+        advance(Duration::from_secs(3)).await;
+        assert_eq!(event_count(&h), 2);
+    }
+
+    #[test]
+    fn set_subscriptions_validates_before_touching_the_registry() {
+        let hub = PollerHub::new(Arc::new(|_| {}));
+        let subs = QuoteSubscriptions::new();
+        assert!(set_subscriptions(&subs, &hub, "", ids(&["A"])).is_err());
+        assert!(subs.union().is_empty());
+    }
+}

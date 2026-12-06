@@ -1,3 +1,4 @@
+pub mod chart;
 pub mod clearstreet;
 pub mod commands;
 pub mod config;
@@ -5,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod keystore;
 pub mod logging;
+pub mod option_chain;
 pub mod pollers;
 pub mod safety;
 pub mod session;
@@ -119,12 +121,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
+    let quotes_handle = handle.clone();
+    pollers::quotes::register_quote_poller(
+        &pollers,
+        api.clone(),
+        quotes.clone(),
+        Arc::new(move |event| {
+            if let Err(e) = quotes_handle.emit("market-data", event) {
+                tracing::warn!(error = %e, "couldn't emit market-data");
+            }
+        }),
+    );
+
     app.manage(AppState {
         session,
         api,
         dialog: Arc::new(TauriConfirmDialog(handle)),
         settings,
         pollers,
+        quotes,
         uses_key_file,
     });
     Ok(())
@@ -140,6 +156,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        // The chart window's page, served with its own CSP (chart.rs, PLAN.md §4.5).
+        .register_uri_scheme_protocol(chart::SCHEME, |_ctx, request| {
+            chart::respond(&request.uri().to_string())
+        })
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
@@ -168,13 +188,27 @@ pub fn run() {
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,
+            commands::app::open_chart_window,
             commands::market::get_market_status,
+            commands::market::get_snapshots,
+            commands::market::set_quote_subscriptions,
+            commands::market::search_instruments,
+            commands::market::get_instrument,
+            commands::market::get_borrow_rate,
+            commands::market::get_option_expiries,
+            commands::market::get_option_chain,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,
             commands::session::unlock_key_file,
             commands::session::forget_key,
             commands::session::select_account,
+            commands::watchlists::list_watchlists,
+            commands::watchlists::get_watchlist,
+            commands::watchlists::create_watchlist,
+            commands::watchlists::delete_watchlist,
+            commands::watchlists::add_watchlist_item,
+            commands::watchlists::remove_watchlist_item,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

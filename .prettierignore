@@ -5,3 +5,4 @@ src/api-types
 docs
 pnpm-lock.yaml
 CLAUDE.md
+.claude

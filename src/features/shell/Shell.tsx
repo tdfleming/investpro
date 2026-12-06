@@ -1,5 +1,5 @@
 import { Outlet } from "react-router-dom";
-import { usePositionUpdates } from "../../lib/events";
+import { useMarketDataUpdates, usePositionUpdates } from "../../lib/events";
 import { Banners } from "./Banners";
 import { SideNav } from "./SideNav";
 import { StatusBar } from "./StatusBar";
@@ -8,6 +8,8 @@ import { TopBar } from "./TopBar";
 export function Shell() {
   // Portfolio poller → ['balances', id] / ['positions', id] query cache.
   usePositionUpdates();
+  // Quote poller → ['snapshot', instrumentId] query cache.
+  useMarketDataUpdates();
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg text-text">

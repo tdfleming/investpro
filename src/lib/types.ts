@@ -259,3 +259,148 @@ export type MarketHoursDetail = {
   today_sessions: TradingSessions;
   next_sessions: TradingSessions;
 };
+
+/** Mirrors Rust `MarketDataSnapshot` (GET /v1/market-data/snapshot). Prices are strings. */
+export type MarketDataSnapshot = {
+  instrument_id: string;
+  symbol: string;
+  name?: string | null;
+  session: {
+    ohlv_applicable: boolean;
+    ohlv_date?: string | null;
+    open?: string | null;
+    high?: string | null;
+    low?: string | null;
+    previous_close?: string | null;
+    previous_close_unadjusted?: string | null;
+    change?: string | null;
+    /** Already a percent ("0.9707" = 0.97 %), not a ratio. */
+    change_percent?: string | null;
+    cumulative_volume?: number | null;
+  };
+  last_quote?: {
+    bid?: string | null;
+    bid_size?: number | null;
+    bid_timestamp?: string | null;
+    bid_venue?: string | null;
+    ask?: string | null;
+    ask_size?: number | null;
+    ask_timestamp?: string | null;
+    ask_venue?: string | null;
+    midpoint?: string | null;
+  } | null;
+  last_trade?: {
+    price: string;
+    size: number;
+    timestamp?: string | null;
+    venue?: string | null;
+  } | null;
+  cumulative_volume?: number | null;
+  indicative_price?: string | null;
+  open_interest?: number | null;
+  greeks?: {
+    theo_price: string;
+    iv: string;
+    delta: string;
+    gamma: string;
+    theta: string;
+    vega: string;
+    rho: string;
+    timestamp: string;
+  } | null;
+  /** Rule 201. `null` is "unknown", never "clear to short" (SAFETY.md §3). */
+  short_sale_restricted: boolean | null;
+};
+
+export type ShortableAttribute = "EASY_TO_BORROW" | "HARD_TO_BORROW" | "NOT_SHORTABLE" | "OTHER";
+
+export type TickRule = { start_price: string; end_price?: string | null; tick_size: string };
+
+/**
+ * Mirrors Rust `Instrument` (GET /v1/instruments/{id}); search results (`InstrumentCore`)
+ * use the same shape. `symbol` may be an OSI symbol: keep it exact (never trim).
+ */
+export type Instrument = {
+  id: string;
+  symbol: string;
+  name?: string | null;
+  instrument_type?: SecurityType | null;
+  /** Listing venue (MIC), e.g. "XNAS". */
+  venue: string;
+  country_of_issue: string;
+  currency: string;
+  is_tradable: boolean;
+  is_fractionable: boolean;
+  is_marginable: boolean;
+  is_liquidation_only: boolean;
+  is_new_issue: boolean;
+  is_ptp: boolean;
+  is_threshold_security: boolean;
+  is_short_prohibited: boolean;
+  easy_to_borrow: boolean;
+  /** null = unknown; SAFETY.md S-7 treats it as not shortable. */
+  shortable_attribute?: ShortableAttribute | null;
+  not_shortable_reasons?: string[] | null;
+  long_margin_rate?: string | null;
+  short_margin_rate?: string | null;
+  previous_close?: string | null;
+  cax_adjusted_previous_close?: string | null;
+  adv?: string | null;
+  notional_adv?: string | null;
+  tick_rules: TickRule[];
+  options_expiry_dates?: string[] | null;
+  options_contract_expiry_dates?:
+    { date: string; has_settles_on_close: boolean; has_settles_on_open: boolean }[] | null;
+};
+
+/** Search result row (IPC.md `InstrumentCore`). */
+export type InstrumentCore = Instrument;
+
+/** Mirrors Rust `OptionsContract` (GET /v1/instruments/options/contracts). */
+export type OptionsContract = {
+  id: string;
+  /** Padded OSI symbol, e.g. "TSLA  270115C00250000". Never trim (CLAUDE.md rule 6). */
+  symbol: string;
+  currency: string;
+  exchange: string;
+  /** YYYY-MM-DD */
+  expiry: string;
+  contract_type: "CALL" | "PUT" | "OTHER";
+  strike_price: string;
+  multiplier: string;
+  exercise_style: "AMERICAN" | "EUROPEAN" | "OTHER";
+  listing_type: "STANDARD" | "FLEX" | "OTC" | "OTHER";
+  is_liquidation_only: boolean;
+  is_marginable: boolean;
+  is_tradable: boolean;
+  is_settle_on_open?: boolean | null;
+  last_trade_cutoff?: string | null;
+  open_interest?: number | null;
+  tick_rules?: { start_price: string; end_price?: string | null; tick_size: string }[] | null;
+  underlying_instrument_id?: string | null;
+  underlying_instrument_type?: SecurityType | null;
+};
+
+/** Return value of `get_option_chain`. Contracts are sorted by strike, calls first. */
+export type OptionChain = {
+  contracts: OptionsContract[];
+  snapshots: MarketDataSnapshot[];
+};
+
+/** Mirrors Rust `WatchlistEntry` (GET /v1/watchlists), passed through unchanged. */
+export type WatchlistEntry = {
+  id: string;
+  name: string;
+  created_at: string;
+};
+
+/** One row of a watchlist. `instrument` is null when ClearStreet has no detail for it. */
+export type WatchlistItemEntry = {
+  id: string;
+  added_at: string;
+  added_price?: string | null;
+  instrument?: Instrument | null;
+};
+
+/** Mirrors Rust `WatchlistDetail` (GET /v1/watchlists/{id}). */
+export type WatchlistDetail = WatchlistEntry & { items: WatchlistItemEntry[] };

@@ -1,0 +1,433 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useMarketDataUpdates } from "../../lib/events";
+import { createQueryClient } from "../../lib/queryClient";
+import type { MarketDataSnapshot, OptionChain, OptionsContract } from "../../lib/types";
+import { flushQuoteSubscriptions } from "../../lib/useQuotes";
+import {
+  buildRows,
+  ChainPage,
+  fmtExpiry,
+  isItm,
+  IV_WITHHELD_TEXT,
+  NO_CONTRACTS_TEXT,
+  NO_EXPIRIES_TEXT,
+  TICKET_STUB_TEXT,
+} from "./ChainPage";
+
+type Listener = (event: { payload: unknown }) => void;
+const listeners = new Map<string, Listener>();
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn((event: string, cb: Listener) => {
+    listeners.set(event, cb);
+    return Promise.resolve(() => listeners.delete(event));
+  }),
+}));
+
+type Handler = (args: Record<string, unknown> | undefined) => Promise<unknown>;
+let handlers: Record<string, Handler> = {};
+const invoke = vi.fn((cmd: string, args?: Record<string, unknown>) => {
+  const h = handlers[cmd];
+  return h ? h(args) : Promise.resolve(undefined);
+});
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (cmd: string, args?: Record<string, unknown>) => invoke(cmd, args),
+}));
+
+const TSLA = "d4d5d6d7-e4e5-f4f5-a4a5-a6a7a8a9aaab";
+const JAN = "2027-01-15";
+const FEB = "2027-02-19";
+const OSI_250C = "TSLA  270115C00250000";
+
+function contract(
+  id: string,
+  symbol: string,
+  type: "CALL" | "PUT",
+  strike: string,
+  expiry = JAN,
+): OptionsContract {
+  return {
+    id,
+    symbol,
+    currency: "USD",
+    exchange: "BATO",
+    expiry,
+    contract_type: type,
+    strike_price: strike,
+    multiplier: "100",
+    exercise_style: "AMERICAN",
+    listing_type: "STANDARD",
+    is_liquidation_only: false,
+    is_marginable: false,
+    is_tradable: true,
+    open_interest: 900,
+    underlying_instrument_id: TSLA,
+    underlying_instrument_type: "COMMON_STOCK",
+  };
+}
+
+function snap(
+  id: string,
+  symbol: string,
+  q: { bid?: string; ask?: string; last?: string; delta?: string; oi?: number },
+): MarketDataSnapshot {
+  return {
+    instrument_id: id,
+    symbol,
+    session: { ohlv_applicable: true },
+    last_quote: { bid: q.bid ?? null, ask: q.ask ?? null },
+    last_trade: q.last ? { price: q.last, size: 1 } : null,
+    open_interest: q.oi ?? null,
+    greeks: q.delta
+      ? {
+          theo_price: "4.01",
+          iv: "0",
+          delta: q.delta,
+          gamma: "0.01",
+          theta: "-0.05",
+          vega: "0.2",
+          rho: "0.1",
+          timestamp: "2026-12-04T20:00:00Z",
+        }
+      : null,
+    short_sale_restricted: null,
+  };
+}
+
+const JAN_CHAIN: OptionChain = {
+  contracts: [
+    contract("c240", "TSLA  270115C00240000", "CALL", "240"),
+    contract("p240", "TSLA  270115P00240000", "PUT", "240"),
+    contract("c250", OSI_250C, "CALL", "250.00"),
+    contract("p250", "TSLA  270115P00250000", "PUT", "250"),
+    contract("c260", "TSLA  270115C00260000", "CALL", "260"),
+  ],
+  snapshots: [
+    snap("c240", "TSLA  270115C00240000", { bid: "10.10", ask: "10.30", last: "10.20" }),
+    snap("c250", OSI_250C, { bid: "3.95", ask: "4.05", last: "4", delta: "0.4812", oi: 1850 }),
+    snap("p250", "TSLA  270115P00250000", { bid: "6.40", ask: "6.60", delta: "-0.5188" }),
+  ],
+};
+
+const FEB_CHAIN: OptionChain = {
+  contracts: [
+    contract("c300", "TSLA  270219C00300000", "CALL", "300", FEB),
+    contract("p300", "TSLA  270219P00300000", "PUT", "300", FEB),
+  ],
+  snapshots: [],
+};
+
+function underlying(last: string): MarketDataSnapshot {
+  return {
+    instrument_id: TSLA,
+    symbol: "TSLA",
+    name: "Tesla, Inc.",
+    session: { ohlv_applicable: true },
+    last_quote: { bid: "247.45", ask: "247.55" },
+    last_trade: { price: last, size: 50 },
+    short_sale_restricted: false,
+  };
+}
+
+function Writer() {
+  useMarketDataUpdates();
+  return null;
+}
+
+function renderPage() {
+  const client = createQueryClient();
+  return render(
+    <QueryClientProvider client={client}>
+      <Writer />
+      <MemoryRouter initialEntries={[`/options/${TSLA}`]}>
+        <Routes>
+          <Route path="/options/:underlyingId" element={<ChainPage />} />
+          <Route path="/instrument/:id" element={<p>Instrument page</p>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+async function emit(snapshots: MarketDataSnapshot[]) {
+  await act(async () => {
+    listeners.get("market-data")?.({ payload: { at: new Date().toISOString(), snapshots } });
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+function standardHandlers() {
+  handlers = {
+    get_option_expiries: () => Promise.resolve([JAN, FEB]),
+    get_option_chain: (args) => Promise.resolve(args?.expiry === FEB ? FEB_CHAIN : JAN_CHAIN),
+  };
+}
+
+function rowFor(strike: string): HTMLElement {
+  const header = screen.getByRole("rowheader", { name: strike });
+  const row = header.closest("tr");
+  if (!row) throw new Error(`no row for ${strike}`);
+  return row;
+}
+
+/** The six data cells + OSI cell of one side, in DOM order. */
+function sideCells(row: HTMLElement, side: "call" | "put"): HTMLElement[] {
+  const cells = Array.from(row.querySelectorAll("td"));
+  return side === "call" ? cells.slice(0, 7) : cells.slice(7);
+}
+
+const READ_ONLY_COMMANDS = new Set([
+  "get_option_expiries",
+  "get_option_chain",
+  "set_quote_subscriptions",
+]);
+
+describe("ChainPage", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+    standardHandlers();
+  });
+
+  it("shows skeleton rows while expiries load", () => {
+    handlers.get_option_expiries = () => new Promise(() => {});
+    renderPage();
+    expect(screen.getByLabelText("Loading option chain")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("heading", { name: "Options chain" })).toBeInTheDocument();
+  });
+
+  it("shows the empty state with one action when there are no expiries", async () => {
+    handlers.get_option_expiries = () => Promise.resolve([]);
+    renderPage();
+    expect(await screen.findByText(NO_EXPIRIES_TEXT)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Back to instrument" }));
+    expect(screen.getByText("Instrument page")).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("get_option_chain", expect.anything());
+  });
+
+  it("shows the error with request ID and retries", async () => {
+    let calls = 0;
+    handlers.get_option_expiries = () => {
+      calls += 1;
+      return calls === 1
+        ? Promise.reject({
+            kind: "network",
+            message: "Can't reach ClearStreet.",
+            requestId: "r-42",
+          })
+        : Promise.resolve([JAN]);
+    };
+    renderPage();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Can't reach ClearStreet.");
+    expect(alert).toHaveTextContent("r-42");
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("rowheader", { name: "240.00" })).toBeInTheDocument();
+  });
+
+  it("shows a chain error and an empty chain", async () => {
+    handlers.get_option_chain = (args) =>
+      args?.expiry === JAN
+        ? Promise.reject({ kind: "server", message: "ClearStreet had a problem." })
+        : Promise.resolve({ contracts: [], snapshots: [] });
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("ClearStreet had a problem.");
+
+    await userEvent.click(screen.getByRole("button", { name: "Feb 19, 2027" }));
+    expect(await screen.findByText(NO_CONTRACTS_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  });
+
+  it("renders calls and puts by strike with BID/ASK/LAST/IV/DELTA/OI", async () => {
+    renderPage();
+    expect(await screen.findByRole("rowheader", { name: "250.00" })).toBeInTheDocument();
+    expect(screen.getAllByTestId("chain-row")).toHaveLength(3);
+
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers).toEqual([
+      "Calls",
+      "Strike",
+      "Puts",
+      "Contract",
+      "Bid",
+      "Ask",
+      "Last",
+      "IV",
+      "Delta",
+      "OI",
+      "Strike",
+      "Bid",
+      "Ask",
+      "Last",
+      "IV",
+      "Delta",
+      "OI",
+      "Contract",
+    ]);
+
+    const row = rowFor("250.00");
+    const call = sideCells(row, "call").map((c) => c.textContent);
+    expect(call).toEqual([OSI_250C, "3.95", "4.05", "4.00", "—", "0.48", "1,850"]);
+    const put = sideCells(row, "put").map((c) => c.textContent);
+    // No snapshot OI → falls back to the contract's open_interest.
+    expect(put).toEqual(["6.40", "6.60", "—", "—", "−0.52", "900", "TSLA  270115P00250000"]);
+
+    // IV is withheld by the API (always "0"): never shown as a number.
+    expect(sideCells(row, "call")[4]).toHaveAttribute("title", IV_WITHHELD_TEXT);
+
+    // Strike 260 has no put: dashes, no buttons.
+    const lonely = sideCells(rowFor("260.00"), "put");
+    expect(lonely.every((c) => c.textContent === "—")).toBe(true);
+    expect(within(rowFor("260.00")).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("subscribes the underlying and every contract under one owner", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    await act(async () => {
+      await flushQuoteSubscriptions();
+    });
+    expect(invoke).toHaveBeenLastCalledWith("set_quote_subscriptions", {
+      owner: `options:${TSLA}`,
+      instrumentIds: [TSLA, "c240", "p240", "c250", "p250", "c260"],
+    });
+  });
+
+  it("switches expiry tabs", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    const tabs = screen.getByRole("group", { name: "Expiry" });
+    expect(within(tabs).getByRole("button", { name: "Jan 15, 2027" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await userEvent.click(within(tabs).getByRole("button", { name: "Feb 19, 2027" }));
+    expect(await screen.findByRole("rowheader", { name: "300.00" })).toBeInTheDocument();
+    expect(screen.queryByRole("rowheader", { name: "250.00" })).not.toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("get_option_chain", { underlyingId: TSLA, expiry: FEB });
+    expect(within(tabs).getByRole("button", { name: "Feb 19, 2027" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("shades ITM cells from the underlying last price", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    // No underlying price yet: nothing is shaded.
+    expect(document.querySelectorAll("[data-itm]")).toHaveLength(0);
+
+    await emit([underlying("247.50")]);
+    expect(screen.getByRole("heading", { name: "TSLA options" })).toBeInTheDocument();
+
+    const itm = (strike: string, side: "call" | "put") =>
+      sideCells(rowFor(strike), side).every((c) => c.dataset.itm === "true");
+    const otm = (strike: string, side: "call" | "put") =>
+      sideCells(rowFor(strike), side).every((c) => c.dataset.itm === undefined);
+
+    expect(itm("240.00", "call")).toBe(true);
+    expect(otm("240.00", "put")).toBe(true);
+    expect(otm("250.00", "call")).toBe(true);
+    expect(itm("250.00", "put")).toBe(true);
+    expect(otm("260.00", "call")).toBe(true);
+    expect(sideCells(rowFor("240.00"), "call")[1]).toHaveClass("bg-s2");
+
+    // At the money (strike == last, "250.00" vs "250") is neither.
+    await emit([underlying("250")]);
+    expect(otm("250.00", "call")).toBe(true);
+    expect(otm("250.00", "put")).toBe(true);
+  });
+
+  it("shows OSI symbols exactly, double space included", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    const osi = screen.getAllByTestId("osi").find((el) => el.textContent === OSI_250C);
+    expect(osi).toBeDefined();
+    expect(osi?.textContent).toBe("TSLA  270115C00250000");
+    expect(osi?.textContent).toHaveLength(21);
+    expect(osi?.textContent).not.toBe("TSLA 270115C00250000");
+    expect(osi).toHaveStyle({ whiteSpace: "pre" });
+    expect(osi).toHaveClass("font-num");
+  });
+
+  it("uses live poller prices over the chain's first snapshot", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    await emit([snap("c250", OSI_250C, { bid: "4.10", ask: "4.20", last: "4.15" })]);
+    const call = sideCells(rowFor("250.00"), "call").map((c) => c.textContent);
+    expect(call.slice(1, 4)).toEqual(["4.10", "4.20", "4.15"]);
+  });
+
+  it("opens the ticket stub on a price click and sends nothing", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    // Accessible names collapse whitespace (ARIA name computation), so the query uses one
+    // space; the aria-label attribute itself carries the exact OSI symbol.
+    const bid = screen.getByRole("button", { name: "Sell TSLA 270115C00250000 at bid 3.95" });
+    expect(bid).toHaveAttribute("aria-label", `Sell ${OSI_250C} at bid 3.95`);
+    await userEvent.click(bid);
+
+    const dialog = screen.getByRole("dialog", { name: "Order ticket" });
+    expect(within(dialog).getByTestId("osi").textContent).toBe(OSI_250C);
+    expect(within(dialog).getByTestId("ticket-side")).toHaveTextContent("Sell");
+    expect(dialog).toHaveTextContent("3.95");
+    expect(dialog).toHaveTextContent(TICKET_STUB_TEXT);
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(bid).toHaveFocus());
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Buy TSLA 270115C00250000 at ask 4.05" }),
+    );
+    expect(screen.getByTestId("ticket-side")).toHaveTextContent("Buy");
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Only read-only commands were ever invoked.
+    for (const [cmd] of invoke.mock.calls) {
+      expect(READ_ONLY_COMMANDS.has(cmd)).toBe(true);
+    }
+  });
+});
+
+describe("chain helpers", () => {
+  it("groups by exact strike value, ascending", () => {
+    const rows = buildRows([
+      contract("c1000", "TSLA  270115C01000000", "CALL", "1000"),
+      contract("p250", "TSLA  270115P00250000", "PUT", "250"),
+      contract("c250", OSI_250C, "CALL", "250.00"),
+      contract("c97", "TSLA  270115C00097500", "CALL", "97.5"),
+    ]);
+    // "250" and "250.00" are one strike; the row keeps the first spelling it saw.
+    expect(rows.map((r) => [r.strike, r.call?.id, r.put?.id])).toEqual([
+      ["97.5", "c97", undefined],
+      ["250", "c250", "p250"],
+      ["1000", "c1000", undefined],
+    ]);
+  });
+
+  it("decides ITM with exact decimals, never text order", () => {
+    expect(isItm("CALL", "240", "247.50")).toBe(true);
+    expect(isItm("PUT", "240", "247.50")).toBe(false);
+    // "1000" < "247.50" as text; as a number it is above, so the put is ITM.
+    expect(isItm("PUT", "1000", "247.50")).toBe(true);
+    expect(isItm("CALL", "1000", "247.50")).toBe(false);
+    expect(isItm("CALL", "250.00", "250")).toBe(false);
+    expect(isItm("PUT", "250.00", "250")).toBe(false);
+    expect(isItm("CALL", "240", null)).toBe(false);
+    expect(isItm("OTHER", "240", "247.50")).toBe(false);
+  });
+
+  it("formats expiry dates without a timezone shift", () => {
+    expect(fmtExpiry("2027-01-15")).toBe("Jan 15, 2027");
+    expect(fmtExpiry("2026-12-05")).toBe("Dec 5, 2026");
+    expect(fmtExpiry("junk")).toBe("junk");
+  });
+});

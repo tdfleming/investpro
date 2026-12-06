@@ -1,4 +1,5 @@
 import logoUrl from "../../assets/logo.svg";
+import { SearchBox } from "../market/SearchBox";
 import { AccountPicker } from "./AccountPicker";
 import { MarketStatus } from "./MarketStatus";
 
@@ -18,20 +19,8 @@ export function TopBar() {
         {/* Account picker: hidden when there is only one account (UI_SPEC §4) */}
         <AccountPicker />
 
-        {/* Search placeholder (enabled in P2-02) */}
-        <div className="relative w-64">
-          <label htmlFor="global-search" className="sr-only">
-            Search symbols
-          </label>
-          <input
-            id="global-search"
-            type="search"
-            disabled
-            placeholder="Search ⌘K"
-            title="Symbol search arrives in Phase 2"
-            className="h-8 w-full cursor-not-allowed rounded-sm border border-line bg-bg px-3 text-[13px] text-text placeholder:text-muted opacity-70"
-          />
-        </div>
+        {/* Symbol search, ⌘K / Ctrl+K (UI_SPEC §4, task P2-02) */}
+        <SearchBox />
       </div>
 
       <div className="flex shrink-0 items-center gap-2.5">

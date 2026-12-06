@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 
-import { INSTRUMENT_IDS, TSLA_CALL_OSI } from "./seed.mjs";
+import { INSTRUMENT_IDS, TSLA_CALL_OSI, TSLA_OPTION_EXPIRIES, WATCHLIST_IDS } from "./seed.mjs";
 import { RATE_LIMIT_RETRY_AFTER_SECS, createMockHandler } from "./stateful.mjs";
 
 /** Invokes the handler in-process without opening sockets. */
@@ -262,5 +262,188 @@ describe("rateLimit scenario (P1-05)", () => {
     assert.equal(later.status, 400);
     assert.match(later.json.error.message, /P3-01/);
     assert.deepEqual(getScenario(), { rateLimit: false });
+  });
+});
+
+describe("TSLA option chain (P2-05)", () => {
+  const noProxy = { proxy: () => assert.fail("should be served by the mock, not Prism") };
+
+  it("lists contracts for both expiries with exact OSI symbols", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, {
+      url: `/v1/instruments/options/contracts?underlying_instrument_id=${INSTRUMENT_IDS.TSLA}`,
+      headers: AUTH,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.length, 20);
+    assert.deepEqual([...new Set(res.json.data.map((c) => c.expiry))], TSLA_OPTION_EXPIRIES);
+    const call = res.json.data.find((c) => c.symbol === TSLA_CALL_OSI);
+    assert.equal(call.id, INSTRUMENT_IDS.TSLA_CALL, "the seeded call is part of the chain");
+    assert.equal(call.symbol.length, 21);
+    assert.ok(res.json.data.every((c) => typeof c.strike_price === "string"));
+  });
+
+  it("filters by expiry and contract type, and accepts the ticker", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, {
+      url: "/v1/instruments/options/contracts?underlying_instrument_id=TSLA&expiry=2027-02-19&contract_type=PUT",
+      headers: AUTH,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.length, 5);
+    assert.ok(res.json.data.every((c) => c.expiry === "2027-02-19" && c.contract_type === "PUT"));
+  });
+
+  it("requires exactly one identifier", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, { url: "/v1/instruments/options/contracts", headers: AUTH });
+    assert.equal(res.status, 400);
+  });
+
+  it("serves chain-mode snapshots for one expiry, keeping the seeded call quote", async () => {
+    const { handler } = createMockHandler(noProxy);
+    const res = await invoke(handler, {
+      url: `/v1/market-data/snapshot?underlying_instrument_id=${INSTRUMENT_IDS.TSLA}&expiry=2027-01-15`,
+      headers: AUTH,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.length, 10);
+    const call = res.json.data.find((s) => s.instrument_id === INSTRUMENT_IDS.TSLA_CALL);
+    assert.equal(call.last_quote.bid, "3.95");
+    assert.ok(res.json.data.every((s) => s.symbol.startsWith("TSLA  2701")));
+  });
+
+  it("proxies underliers without a seeded chain to Prism", async () => {
+    let proxied = 0;
+    const { handler } = createMockHandler({
+      proxy: (_req, res) => {
+        proxied += 1;
+        res.writeHead(200);
+        res.end("{}");
+      },
+    });
+    await invoke(handler, {
+      url: `/v1/instruments/options/contracts?underlying_instrument_id=${INSTRUMENT_IDS.AAPL}`,
+      headers: AUTH,
+    });
+    await invoke(handler, {
+      url: `/v1/market-data/snapshot?underlying_instrument_id=${INSTRUMENT_IDS.AAPL}&expiry=2026-03-20`,
+      headers: AUTH,
+    });
+    assert.equal(proxied, 2);
+  });
+});
+
+describe("watchlists (P2-04)", () => {
+  const authed = (method, url, body) => {
+    const req = body === undefined ? withBody(method, url, "") : withBody(method, url, body);
+    req.headers = AUTH;
+    return req;
+  };
+
+  it("lists the seeded watchlist and serves its items with full instruments", async () => {
+    const { handler } = createMockHandler({ proxy: () => assert.fail("should not proxy") });
+    const list = await invokeReq(handler, authed("GET", "/v1/watchlists"));
+    assert.equal(list.status, 200);
+    assert.deepEqual(
+      list.json.data.map((w) => [w.id, w.name]),
+      [[WATCHLIST_IDS.CORE, "Core"]],
+    );
+    assert.equal(list.json.data[0].items, undefined);
+
+    const detail = await invokeReq(handler, authed("GET", `/v1/watchlists/${WATCHLIST_IDS.CORE}`));
+    assert.equal(detail.status, 200);
+    const symbols = detail.json.data.items.map((it) => it.instrument.symbol);
+    assert.deepEqual(symbols, ["AAPL", "XLE", "TSLA", TSLA_CALL_OSI]);
+  });
+
+  it("creates, adds (by id and exact OSI symbol), removes and deletes, persisting state", async () => {
+    const { handler } = createMockHandler({ proxy: () => assert.fail("should not proxy") });
+    const created = await invokeReq(handler, authed("POST", "/v1/watchlists", { name: "Growth" }));
+    assert.equal(created.status, 200);
+    const id = created.json.data.id;
+    assert.equal(created.json.data.name, "Growth");
+
+    const dup = await invokeReq(handler, authed("POST", "/v1/watchlists", { name: "Growth" }));
+    assert.equal(dup.status, 409);
+    const blank = await invokeReq(handler, authed("POST", "/v1/watchlists", { name: "  " }));
+    assert.equal(blank.status, 400);
+
+    const byId = await invokeReq(
+      handler,
+      authed("POST", `/v1/watchlists/${id}/items`, { instrument_id: INSTRUMENT_IDS.GME }),
+    );
+    assert.equal(byId.status, 200);
+    assert.ok(byId.json.data.item_id);
+    const byOsi = await invokeReq(
+      handler,
+      authed("POST", `/v1/watchlists/${id}/items`, { instrument_id: TSLA_CALL_OSI }),
+    );
+    assert.equal(byOsi.status, 200);
+    const trimmed = await invokeReq(
+      handler,
+      authed("POST", `/v1/watchlists/${id}/items`, { instrument_id: "TSLA 270115C00250000" }),
+    );
+    assert.equal(trimmed.status, 404, "a single-space OSI symbol is a different symbol");
+    const again = await invokeReq(
+      handler,
+      authed("POST", `/v1/watchlists/${id}/items`, { instrument_id: "GME" }),
+    );
+    assert.equal(again.status, 409);
+
+    let detail = await invokeReq(handler, authed("GET", `/v1/watchlists/${id}`));
+    assert.deepEqual(
+      detail.json.data.items.map((it) => it.instrument.symbol),
+      ["GME", TSLA_CALL_OSI],
+    );
+
+    const removed = await invokeReq(
+      handler,
+      authed("DELETE", `/v1/watchlists/${id}/items/${byId.json.data.item_id}`),
+    );
+    assert.equal(removed.status, 200);
+    const removedAgain = await invokeReq(
+      handler,
+      authed("DELETE", `/v1/watchlists/${id}/items/${byId.json.data.item_id}`),
+    );
+    assert.equal(removedAgain.status, 404);
+    detail = await invokeReq(handler, authed("GET", `/v1/watchlists/${id}`));
+    assert.equal(detail.json.data.items.length, 1);
+
+    const deleted = await invokeReq(handler, authed("DELETE", `/v1/watchlists/${id}`));
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.json.data, null);
+    const gone = await invokeReq(handler, authed("GET", `/v1/watchlists/${id}`));
+    assert.equal(gone.status, 404);
+  });
+
+  it("returns 404 for unknown watchlists and instruments, and resets on /__mock/reset", async () => {
+    const { handler } = createMockHandler({ proxy: () => assert.fail("should not proxy") });
+    const missing = await invokeReq(
+      handler,
+      authed("POST", "/v1/watchlists/00000000-0000-0000-0000-000000000000/items", {
+        instrument_id: "AAPL",
+      }),
+    );
+    assert.equal(missing.status, 404);
+    const noInst = await invokeReq(
+      handler,
+      authed("POST", `/v1/watchlists/${WATCHLIST_IDS.CORE}/items`, { instrument_id: "NOPE" }),
+    );
+    assert.equal(noInst.status, 404);
+    assert.equal(noInst.json.error.message, "Instrument not found: NOPE");
+
+    await invokeReq(handler, authed("DELETE", `/v1/watchlists/${WATCHLIST_IDS.CORE}`));
+    const empty = await invokeReq(handler, authed("GET", "/v1/watchlists"));
+    assert.equal(empty.json.data.length, 0);
+    await invokeReq(handler, withBody("POST", "/__mock/reset", ""));
+    const back = await invokeReq(handler, authed("GET", "/v1/watchlists"));
+    assert.equal(back.json.data.length, 1);
+  });
+
+  it("requires auth like every other route", async () => {
+    const { handler } = createMockHandler({ proxy: () => assert.fail("should not proxy") });
+    const res = await invokeReq(handler, withBody("GET", "/v1/watchlists", ""));
+    assert.equal(res.status, 401);
   });
 });

@@ -5,6 +5,7 @@
 
 pub mod clock;
 pub mod portfolio;
+pub mod quotes;
 pub mod scheduler;
 
 use std::collections::BTreeMap;
@@ -147,6 +148,17 @@ impl PollerHub {
             if !poller.is_paused() {
                 poller.trigger_now();
             }
+        }
+    }
+
+    /// Triggers an immediate poll on one poller if it is registered and unpaused (e.g.
+    /// the quote poller when a view subscribes to a new instrument).
+    pub fn trigger(&self, kind: PollerKind) {
+        let inner = self.lock();
+        if let Some(poller) = inner.pollers.get(&kind)
+            && !poller.is_paused()
+        {
+            poller.trigger_now();
         }
     }
 

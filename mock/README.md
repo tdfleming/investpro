@@ -35,6 +35,16 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   - `GME` — `HARD_TO_BORROW`, `short_sale_restricted: true`
   - `NOSH` — `NOT_SHORTABLE`, `short_sale_restricted: null`
   - `PROH` — `EASY_TO_BORROW` with `is_short_prohibited: true`
+- **TSLA option chain** (served at `/v1/instruments/options/contracts` and chain-mode
+  `/v1/market-data/snapshot?underlying_instrument_id=…&expiry=…`): expiries `2027-01-15` and
+  `2027-02-19`, strikes 230–270, calls and puts, each with a snapshot (quote, last, delta, OI).
+  The `2027-01-15` 250 call is the seeded `TSLA  270115C00250000`. Other underliers go to
+  Prism (its example is an AAPL chain).
+- **Watchlist `Core`** (`9a1b2c3d-…`): `AAPL`, `XLE`, `TSLA`, `TSLA  270115C00250000`. The
+  watchlist routes (`GET/POST /v1/watchlists`, `GET/DELETE /v1/watchlists/{id}`,
+  `POST /v1/watchlists/{id}/items`, `DELETE /v1/watchlists/{id}/items/{item_id}`) are
+  stateful: changes persist until `/__mock/reset`. Duplicate names and duplicate
+  instruments return 409; `instrument_id` may be a UUID or an exact symbol.
 
 ## Examples
 
@@ -54,6 +64,12 @@ curl -s -H 'Authorization: Bearer test' 'http://localhost:4011/v1/instruments/se
 # Market-data snapshot for AAPL
 curl -s -H 'Authorization: Bearer test' \
   'http://localhost:4011/v1/market-data/snapshot?instrument_ids=a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8' | jq
+
+# TSLA option chain: expiries, then one expiry's contracts and snapshots
+curl -s -H 'Authorization: Bearer test' \
+  'http://localhost:4011/v1/instruments/options/contracts?underlying_instrument_id=TSLA' | jq '[.data[].expiry] | unique'
+curl -s -H 'Authorization: Bearer test' \
+  'http://localhost:4011/v1/market-data/snapshot?underlying_instrument_id=TSLA&expiry=2027-01-15' | jq
 
 # Proxied to Prism (e.g. market clock)
 curl -s -H 'Authorization: Bearer test' http://localhost:4011/v1/clock | jq
