@@ -1,5 +1,7 @@
 import { Outlet } from "react-router-dom";
+import { LiveRegion } from "../../components";
 import { useMarketDataUpdates, usePositionUpdates } from "../../lib/events";
+import { useOrderUpdates } from "../orders/useOrderData";
 import { Banners } from "./Banners";
 import { SideNav } from "./SideNav";
 import { StatusBar } from "./StatusBar";
@@ -10,6 +12,8 @@ export function Shell() {
   usePositionUpdates();
   // Quote poller → ['snapshot', instrumentId] query cache.
   useMarketDataUpdates();
+  // Orders poller → ['orders','open',id] / ['executions','today',id] + live region.
+  useOrderUpdates();
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg text-text">
@@ -29,6 +33,9 @@ export function Shell() {
       </div>
 
       <StatusBar />
+
+      {/* The one polite live region (UI_SPEC §9): order status changes. */}
+      <LiveRegion />
     </div>
   );
 }

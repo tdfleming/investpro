@@ -11,6 +11,8 @@ import type {
   InstrumentCore,
   MarketHoursDetail,
   OptionChain,
+  OrderListFilter,
+  OrderPage,
   PortfolioHistorySegment,
   Position,
   SessionState,
@@ -64,6 +66,9 @@ export const getPortfolioHistory = (range: HistoryRange) =>
   invoke<PortfolioHistorySegment[]>("get_portfolio_history", { range });
 export const getExecutions = (pageToken?: string) =>
   invoke<ExecutionPage>("get_executions", { pageToken });
+
+// commands/orders.rs (read-only list; order-changing commands go through safety/)
+export const listOrders = (filter: OrderListFilter) => invoke<OrderPage>("list_orders", { filter });
 
 // commands/market.rs
 export const getMarketStatus = () => invoke<MarketHoursDetail>("get_market_status");

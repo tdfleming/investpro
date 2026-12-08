@@ -151,6 +151,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    // Orders poller (P3-08): read-only GETs, 2 s while orders are open, else 30 s.
+    let orders_handle = handle.clone();
+    let orders_session = session.clone();
+    pollers::orders::register_orders_poller(
+        &pollers,
+        api.clone(),
+        Arc::new(move || orders_session.selected_account_id()),
+        pollers::orders::unknown_from_db(db.clone()),
+        Arc::new(move |update| {
+            if let Err(e) = orders_handle.emit("order-update", update) {
+                tracing::warn!(error = %e, "couldn't emit order-update");
+            }
+        }),
+    );
+
     let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
     let quotes_handle = handle.clone();
     pollers::quotes::register_quote_poller(
@@ -217,6 +232,7 @@ pub fn run() {
             commands::accounts::get_positions,
             commands::accounts::get_portfolio_history,
             commands::accounts::get_executions,
+            commands::order_lists::list_orders,
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,

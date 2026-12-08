@@ -83,6 +83,18 @@ impl Intervals {
 pub type PollFuture = Pin<Box<dyn Future<Output = Result<(), AppError>> + Send>>;
 pub type PollFn = Arc<dyn Fn() -> PollFuture + Send + Sync>;
 
+/// Optional per-poller cadence override, read before every sleep. `Some(d)` replaces the
+/// open/closed [`Intervals`] with `d` (backoff still applies); `None` keeps them. The
+/// orders poller uses it to run every 2 s while open orders exist (PLAN.md §11).
+pub type CadenceFn = Arc<dyn Fn() -> Option<Duration> + Send + Sync>;
+
+fn effective_intervals(intervals: Intervals, cadence: Option<&CadenceFn>) -> Intervals {
+    cadence
+        .and_then(|c| c())
+        .map(Intervals::fixed)
+        .unwrap_or(intervals)
+}
+
 /// Computes the sleep duration after a run: `base × 2^consecutive_errors`, capped at
 /// `MAX_BACKOFF` (or `base` if `base` itself exceeds `MAX_BACKOFF`).
 pub fn compute_delay(intervals: Intervals, market_open: bool, consecutive_errors: u32) -> Duration {
@@ -119,12 +131,26 @@ impl Poller {
         run_once: PollFn,
         emit: HealthEmitter,
     ) -> Self {
+        Self::spawn_with_cadence(kind, intervals, None, paused, market_open, run_once, emit)
+    }
+
+    /// Like [`Poller::spawn`], with an optional [`CadenceFn`] that can override the
+    /// interval after each run.
+    pub fn spawn_with_cadence(
+        kind: PollerKind,
+        intervals: Intervals,
+        cadence: Option<CadenceFn>,
+        paused: bool,
+        market_open: bool,
+        run_once: PollFn,
+        emit: HealthEmitter,
+    ) -> Self {
         let (control_tx, control_rx) = watch::channel(Control {
             paused,
             market_open,
             generation: 0,
         });
-        let fut = run_loop(kind, intervals, control_rx, run_once, emit);
+        let fut = run_loop(kind, intervals, cadence, control_rx, run_once, emit);
         // Prefer the current Tokio runtime when entered (e.g. async commands and paused-time
         // tests); fall back to Tauri's runtime when called from synchronous `setup()`.
         let task = match tokio::runtime::Handle::try_current() {
@@ -185,6 +211,7 @@ impl Drop for Poller {
 async fn run_loop(
     kind: PollerKind,
     intervals: Intervals,
+    cadence: Option<CadenceFn>,
     mut control_rx: watch::Receiver<Control>,
     run_once: PollFn,
     emit: HealthEmitter,
@@ -260,7 +287,8 @@ async fn run_loop(
             continue;
         }
 
-        let delay = compute_delay(intervals, after.market_open, consecutive_errors);
+        let current = effective_intervals(intervals, cadence.as_ref());
+        let delay = compute_delay(current, after.market_open, consecutive_errors);
         let sleep = tokio::time::sleep(delay);
         tokio::pin!(sleep);
 
@@ -278,7 +306,7 @@ async fn run_loop(
                     if next.market_open != after.market_open {
                         // Market open/closed changed mid-sleep: reset timer to the new cadence.
                         after = next;
-                        let new_delay = compute_delay(intervals, next.market_open, consecutive_errors);
+                        let new_delay = compute_delay(current, next.market_open, consecutive_errors);
                         sleep.as_mut().reset(tokio::time::Instant::now() + new_delay);
                     }
                 }

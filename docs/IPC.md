@@ -185,7 +185,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
-| `list_orders` | `filter: { status?: 'open'\|'today'\|'all'; pageToken?: string }` | `{ items: Order[]; nextPageToken?: string }` | `open` = statuses PENDING_NEW, QUEUED, PENDING_TRIGGER, NEW, PARTIALLY_FILLED, PENDING_CANCEL, PENDING_REPLACE. Includes local UNKNOWN rows from SQLite with `status: 'UNKNOWN'`. |
+| `list_orders` | `filter: { status?: 'open'\|'today'\|'all'; pageToken?: string }` | `{ items: Order[]; nextPageToken?: string }` | `open` = statuses PENDING_NEW, QUEUED, PENDING_TRIGGER, NEW, PARTIALLY_FILLED, PENDING_CANCEL, PENDING_REPLACE; `today` = `from` New York midnight; missing = `all`. One page of 100. Read-only (lives in `commands/order_lists.rs`, service in `pollers/orders.rs`). Includes local UNKNOWN rows from SQLite with `status: 'UNKNOWN'` (**TODO P3-07**; until then UNKNOWN rows reach the UI only via `order-update.unknown`). |
 | `validate_order` | `draft: OrderDraft` | `ValidationResult` | Pure + reads cached positions/open orders/instrument. Called on every ticket change (debounce 250 ms). Never errors for bad input; returns `ok:false`. |
 | `preview_batch` | `drafts: OrderDraft[]` (1–50) | `PreviewResult` | Refreshes positions + open orders first, re-validates (SAFETY.md §2), splits, assigns client IDs, calls `POST …/orders/preview`, stores the batch under a token. |
 | `submit_batch` | `token: string` | `SubmitResult` | Gate: live trading on → token valid & unexpired → native dialog → `POST …/orders` with exactly the stored orders. `cancelled_by_user` if the safe button is pressed. |
@@ -274,7 +274,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `session-changed` | `SessionState` | session, client on 401 | Route to `/connect`, `/unlock`, or show 401 banner. |
 | `market-data` | `{ at: string; snapshots: MarketDataSnapshot[] }` | quote poller | `queryClient.setQueryData(['snapshot', id], …)` per snapshot. |
 | `position-update` | `{ at: string; balances: AccountBalances; positions: Position[] }` | portfolio poller | Update `['balances']`, `['positions']`. |
-| `order-update` | `{ at: string; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller | Update `['orders','open']`, fills, unknown rows; announce status changes. |
+| `order-update` | `{ at: string; accountId: number; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller (2 s while orders are open, else 30 s) | Update `['orders','open',accountId]`, `['executions','today',accountId]` (fills since New York midnight), `['orders','unknown',accountId]`; announce status changes in the live region; invalidate `['orders','all',accountId]` when the open set changed. `accountId` keys the cache even when `open` is empty. |
 | `omni-response` | `{ responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string }` | Omni poller | Render parts; when `final` stop spinner. |
 | `market-status` | `{ at: string; isOpen: boolean; session: 'overnight'\|'pre_market'\|'regular'\|'after_hours'\|null; nextChange?: string }` | clock poller | Top-bar status; poll pacing. |
 | `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |
