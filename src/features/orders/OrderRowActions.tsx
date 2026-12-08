@@ -2,13 +2,20 @@
 //
 // Open orders: "Replace" (opens the ticket in Replace order mode) and "Cancel" (Rust raises
 // the native "Cancel this order?" dialog; allowed with live trading off). Nothing here
-// sends anything without a native dialog raised by Rust, and nothing is retried.
+// sends anything without a native dialog raised by Rust, and nothing is retried. UNKNOWN
+// rows: "Check now" / "Dismiss" / "Send again…" (SAFETY.md §5).
 
 import { useRef, useState } from "react";
 import { Button } from "../../components";
 import { announce } from "../../lib/announce";
-import { cancelOrder } from "../../lib/ipc";
-import { toAppError, type AppError, type Order } from "../../lib/types";
+import { fmtClientId } from "../../lib/format";
+import {
+  cancelOrder,
+  checkUnknownOrder,
+  dismissUnknownOrder,
+  resubmitUnknownOrder,
+} from "../../lib/ipc";
+import { toAppError, type AppError, type Order, type UnknownOrderStatus } from "../../lib/types";
 import { orderSummary } from "./orderFormat";
 import { useTicketStore } from "./useTicketStore";
 
@@ -31,6 +38,103 @@ function ActionError({ error }: { error: AppError }) {
         </>
       )}
     </span>
+  );
+}
+
+export const SEND_AGAIN_READY =
+  "A new preview with a new client ID is in Batch preview. Nothing was sent: submit it to send.";
+
+/**
+ * UNKNOWN rows (SAFETY.md §5, UI_SPEC §5.4): "Check now" (any state; one lookup by client
+ * ID, GET only), and for rows not found after the automatic checks "Dismiss" and
+ * "Send again…". "Send again…" only builds a **new** preview (new client ID) and loads it
+ * into Batch preview; the user still has to press Submit and confirm the native dialog.
+ */
+export function UnknownRowActions({ row }: { row: UnknownOrderStatus }) {
+  const setPreview = useTicketStore((s) => s.setPreview);
+  const [busy, setBusy] = useState<"check" | "dismiss" | "resend" | null>(null);
+  const busyRef = useRef(false);
+  const [error, setError] = useState<AppError | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const id = row.clientOrderId;
+  const notFound = row.state === "not_found";
+
+  async function run(kind: "check" | "dismiss" | "resend") {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(kind);
+    setError(null);
+    setNote(null);
+    try {
+      if (kind === "check") {
+        const result = await checkUnknownOrder(id);
+        const text = result.found
+          ? "Found at ClearStreet. It now appears with the open orders."
+          : "Not found at ClearStreet yet.";
+        setNote(text);
+        announce(text);
+      } else if (kind === "dismiss") {
+        await dismissUnknownOrder(id);
+        announce("Dismissed.");
+      } else {
+        const preview = await resubmitUnknownOrder(id);
+        setPreview(preview, "resubmit");
+        setNote(SEND_AGAIN_READY);
+        announce(SEND_AGAIN_READY);
+      }
+    } catch (e) {
+      const err = toAppError(e);
+      setError(err);
+      announce(err.message);
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
+    }
+  }
+
+  const label = fmtClientId(id);
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <div className="flex items-center gap-1.5">
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy !== null}
+          aria-label={`Check now ${label}`}
+          onClick={() => void run("check")}
+        >
+          {busy === "check" ? "Checking…" : "Check now"}
+        </Button>
+        {notFound && (
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy !== null}
+              aria-label={`Dismiss ${label}`}
+              onClick={() => void run("dismiss")}
+            >
+              Dismiss
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy !== null}
+              aria-label={`Send again ${label}`}
+              onClick={() => void run("resend")}
+            >
+              Send again…
+            </Button>
+          </>
+        )}
+      </div>
+      {note && (
+        <span role="status" className="max-w-[240px] text-[12px] whitespace-normal text-text-2">
+          {note}
+        </span>
+      )}
+      {error && <ActionError error={error} />}
+    </div>
   );
 }
 

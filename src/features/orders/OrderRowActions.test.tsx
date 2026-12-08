@@ -5,11 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAnnounceStore } from "../../lib/announce";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
-import type { Order, OrderUpdate } from "../../lib/types";
+import type { Order, OrderUpdate, PreviewResult, UnknownOrderStatus } from "../../lib/types";
 import { useSessionStore } from "../shell/sessionStore";
 import { LIVE_OFF_TOOLTIP } from "./BatchPreview";
 import { OrderLists } from "./OrderLists";
-import { OrderRowActions } from "./OrderRowActions";
+import { OrderRowActions, SEND_AGAIN_READY, UnknownRowActions } from "./OrderRowActions";
 import { REPLACE_NOTE, ReplaceTicket } from "./ReplaceTicket";
 import { useOrderUpdates } from "./useOrderData";
 import { useTicketStore } from "./useTicketStore";
@@ -32,6 +32,9 @@ vi.mock("../../lib/ipc", () => ({
   cancelOrder: vi.fn(),
   previewReplace: vi.fn(),
   submitReplace: vi.fn(),
+  checkUnknownOrder: vi.fn(),
+  dismissUnknownOrder: vi.fn(),
+  resubmitUnknownOrder: vi.fn(),
 }));
 
 const ACCOUNT = 19816;
@@ -61,14 +64,8 @@ function order(overrides: Partial<Order> = {}): Order {
   };
 }
 
-function update(open: Order[]): OrderUpdate {
-  return {
-    at: "2026-12-07T15:00:00Z",
-    accountId: ACCOUNT,
-    open,
-    recentExecutions: [],
-    unknown: [],
-  };
+function update(open: Order[], unknown: UnknownOrderStatus[] = []): OrderUpdate {
+  return { at: "2026-12-07T15:00:00Z", accountId: ACCOUNT, open, recentExecutions: [], unknown };
 }
 
 function Harness() {
@@ -77,12 +74,15 @@ function Harness() {
   return (
     <>
       {target && <ReplaceTicket key={target.id} order={target} />}
-      <OrderLists actions={(o) => <OrderRowActions order={o} />} />
+      <OrderLists
+        actions={(o) => <OrderRowActions order={o} />}
+        unknownActions={(row) => <UnknownRowActions row={row} />}
+      />
     </>
   );
 }
 
-async function setup(open: Order[]) {
+async function setup(open: Order[], unknown: UnknownOrderStatus[] = []) {
   render(
     <QueryClientProvider client={createQueryClient()}>
       <Harness />
@@ -90,7 +90,7 @@ async function setup(open: Order[]) {
   );
   await waitFor(() => expect(listeners.get("order-update")).toBeDefined());
   await act(async () => {
-    listeners.get("order-update")?.({ payload: update(open) });
+    listeners.get("order-update")?.({ payload: update(open, unknown) });
     await new Promise((r) => setTimeout(r, 0));
   });
 }
@@ -108,6 +108,9 @@ beforeEach(() => {
   vi.mocked(ipc.cancelOrder).mockReset();
   vi.mocked(ipc.previewReplace).mockReset();
   vi.mocked(ipc.submitReplace).mockReset();
+  vi.mocked(ipc.checkUnknownOrder).mockReset();
+  vi.mocked(ipc.dismissUnknownOrder).mockReset();
+  vi.mocked(ipc.resubmitUnknownOrder).mockReset();
   useTicketStore.getState().reset();
   useAnnounceStore.setState({ message: "", seq: 0 });
   useSessionStore.setState({
@@ -250,5 +253,84 @@ describe("Replace", () => {
     expect(screen.queryByRole("button", { name: "Replace order…" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Preview replace" })).toBeInTheDocument();
     expect(ipc.submitReplace).toHaveBeenCalledTimes(1);
+  });
+});
+
+const CID = "ip-0193a7f2-0000-7000-8000-00000000abcd";
+const LABEL = "ip-0193\u2026abcd";
+
+describe("UNKNOWN rows (SAFETY.md §5)", () => {
+  it("checking rows offer only Check now", async () => {
+    await setup([], [{ clientOrderId: CID, state: "checking" }]);
+    expect(screen.getByRole("button", { name: `Check now ${LABEL}` })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: `Dismiss ${LABEL}` })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: `Send again ${LABEL}` })).not.toBeInTheDocument();
+  });
+
+  it("Check now looks the order up by client ID and reports the result", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.checkUnknownOrder).mockResolvedValue({ found: false });
+    await setup([], [{ clientOrderId: CID, state: "checking" }]);
+    await user.click(screen.getByRole("button", { name: `Check now ${LABEL}` }));
+    expect(ipc.checkUnknownOrder).toHaveBeenCalledWith(CID);
+    expect(await screen.findByText("Not found at ClearStreet yet.")).toBeInTheDocument();
+  });
+
+  it("not-found rows add Dismiss and Send again…", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.dismissUnknownOrder).mockResolvedValue(undefined);
+    await setup([], [{ clientOrderId: CID, state: "not_found" }]);
+    expect(screen.getByText("UNKNOWN · NOT FOUND")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: `Dismiss ${LABEL}` }));
+    expect(ipc.dismissUnknownOrder).toHaveBeenCalledWith(CID);
+    await waitFor(() => expect(useAnnounceStore.getState().message).toBe("Dismissed."));
+  });
+
+  it("Send again… loads a new preview into Batch preview and sends nothing", async () => {
+    const user = userEvent.setup();
+    const fresh: PreviewResult = {
+      token: "pv-new",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      entries: [],
+      readyCount: 1,
+      rejectedCount: 0,
+    };
+    vi.mocked(ipc.resubmitUnknownOrder).mockResolvedValue(fresh);
+    useTicketStore.getState().addToBatch({
+      draft: {
+        draftId: "keep",
+        symbol: "AAPL",
+        side: "BUY",
+        quantity: "1",
+        orderType: "MARKET",
+        timeInForce: "DAY",
+        strategy: "SOR",
+        extendedHours: false,
+        source: "ticket",
+      },
+      planned: [],
+    });
+    await setup([], [{ clientOrderId: CID, state: "not_found" }]);
+    await user.click(screen.getByRole("button", { name: `Send again ${LABEL}` }));
+    expect(ipc.resubmitUnknownOrder).toHaveBeenCalledWith(CID);
+    expect(await screen.findByText(SEND_AGAIN_READY)).toBeInTheDocument();
+    const st = useTicketStore.getState();
+    expect(st.preview).toEqual(fresh);
+    expect(st.previewStatus).toBe("fresh");
+    expect(st.previewOrigin).toBe("resubmit");
+    expect(st.batch).toHaveLength(1);
+  });
+
+  it("shows a blocked answer (e.g. found after all) without retrying", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.resubmitUnknownOrder).mockRejectedValue({
+      kind: "blocked",
+      message: "ClearStreet has this order after all. Nothing to send.",
+    });
+    await setup([], [{ clientOrderId: CID, state: "not_found" }]);
+    await user.click(screen.getByRole("button", { name: `Send again ${LABEL}` }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("after all");
+    expect(ipc.resubmitUnknownOrder).toHaveBeenCalledTimes(1);
+    expect(useTicketStore.getState().preview).toBeNull();
   });
 });

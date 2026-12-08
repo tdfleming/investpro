@@ -4,7 +4,7 @@
 
 import { BatchPreview } from "./BatchPreview";
 import { OrderLists } from "./OrderLists";
-import { OrderRowActions } from "./OrderRowActions";
+import { OrderRowActions, UnknownRowActions } from "./OrderRowActions";
 import { ReplaceTicket } from "./ReplaceTicket";
 import { Ticket } from "./Ticket";
 import { useTicketStore } from "./useTicketStore";
@@ -24,7 +24,10 @@ export function OrdersPage() {
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-4">
           <BatchPreview />
-          <OrderLists actions={(order) => <OrderRowActions order={order} />} />
+          <OrderLists
+            actions={(order) => <OrderRowActions order={order} />}
+            unknownActions={(row) => <UnknownRowActions row={row} />}
+          />
         </div>
       </div>
     </section>
