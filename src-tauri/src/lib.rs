@@ -22,6 +22,7 @@ use crate::clearstreet::{HttpClient, RateLimiter};
 use crate::keystore::KeyBackend;
 use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
+use crate::safety::live::{LiveTrading, LiveTradingChanged};
 use crate::session::{Emitter, KeyHolder, Session};
 use crate::settings::SettingsService;
 use crate::state::AppState;
@@ -57,11 +58,38 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let pollers = Arc::new(PollerHub::new_paused(health_emit));
     pollers.set_tray_mode(settings.get().tray_mode);
 
+    let db = Arc::new(db::open(
+        &app.path().app_data_dir()?.join("investpro.sqlite3"),
+    )?);
+
+    // Live trading: off at every start, memory only (SAFETY.md S-3, §7).
+    let live_handle = handle.clone();
+    let audit_db = db.clone();
+    let live = Arc::new(LiveTrading::new(
+        Arc::new(move |on| {
+            if let Err(e) = live_handle.emit("live-trading-changed", LiveTradingChanged { on }) {
+                tracing::warn!(error = %e, "couldn't emit live-trading-changed");
+            }
+        }),
+        Arc::new(move |entry, outcome| {
+            // SQLite is blocking IO: keep it off the caller (which may be async code).
+            let db = audit_db.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let res = db::audit(&db, &entry)
+                    .and_then(|id| db::audit_outcome(&db, id, outcome, None, None));
+                if let Err(e) = res {
+                    tracing::error!(error = %e.message, action = entry.action.as_str(), "couldn't write audit row");
+                }
+            });
+        }),
+    ));
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
+    let emit_live = live.clone();
     let emit: Emitter = Arc::new(move |state| {
-        session::apply_state_effects(state, &emit_pollers);
+        session::apply_state_effects(state, &emit_pollers, &emit_live);
         if let Err(e) = emit_handle.emit("session-changed", state) {
             tracing::warn!(error = %e, "couldn't emit session-changed");
         }
@@ -85,8 +113,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     )?);
     let hook_session = session.clone();
     let hook_pollers = pollers.clone();
+    let hook_live = live.clone();
     api.set_on_unauthorized(Arc::new(move || {
-        session::handle_unauthorized(&hook_session, &hook_pollers);
+        session::handle_unauthorized(&hook_session, &hook_pollers, &hook_live);
     }));
 
     let rl_handle = handle.clone();
@@ -138,6 +167,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         session,
         api,
         dialog: Arc::new(TauriConfirmDialog(handle)),
+        live,
+        db,
         settings,
         pollers,
         quotes,
@@ -189,6 +220,8 @@ pub fn run() {
             commands::app::get_settings,
             commands::app::update_settings,
             commands::app::open_chart_window,
+            commands::live::get_live_trading,
+            commands::live::set_live_trading,
             commands::market::get_market_status,
             commands::market::get_snapshots,
             commands::market::set_quote_subscriptions,

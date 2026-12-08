@@ -32,6 +32,20 @@ describe("ipc", () => {
   });
 });
 
+describe("live trading wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names", async () => {
+    invoke.mockResolvedValue(false);
+    await ipc.getLiveTrading();
+    await ipc.setLiveTrading(true);
+    await ipc.setLiveTrading(false);
+    expect(invoke).toHaveBeenNthCalledWith(1, "get_live_trading");
+    expect(invoke).toHaveBeenNthCalledWith(2, "set_live_trading", { on: true });
+    expect(invoke).toHaveBeenNthCalledWith(3, "set_live_trading", { on: false });
+  });
+});
+
 describe("session wrappers", () => {
   beforeEach(() => invoke.mockReset());
 
