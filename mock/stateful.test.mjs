@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 
@@ -217,7 +218,7 @@ describe("rateLimit scenario (P1-05)", () => {
 
     const on = await invokeReq(handler, withBody("POST", "/__mock/scenario", { rateLimit: true }));
     assert.equal(on.status, 200);
-    assert.deepEqual(getScenario(), { rateLimit: true });
+    assert.deepEqual(getScenario(), { submit: "ok", instruction: "ok", rateLimit: true });
 
     for (const url of ["/v1/accounts", "/v1/clock"]) {
       const res = await invoke(handler, { url, headers: AUTH });
@@ -241,12 +242,12 @@ describe("rateLimit scenario (P1-05)", () => {
     const { handler, getScenario } = createMockHandler();
     await invokeReq(handler, withBody("POST", "/__mock/scenario", { rateLimit: true }));
     await invoke(handler, { method: "POST", url: "/__mock/reset" });
-    assert.deepEqual(getScenario(), { rateLimit: false });
+    assert.deepEqual(getScenario(), { submit: "ok", instruction: "ok", rateLimit: false });
     const ok = await invoke(handler, { url: "/v1/accounts", headers: AUTH });
     assert.equal(ok.status, 200);
   });
 
-  it("rejects bad JSON, non-boolean rateLimit, and scenarios that don't exist yet", async () => {
+  it("rejects bad JSON, unknown keys and unknown values without changing anything", async () => {
     const { handler, getScenario } = createMockHandler();
     const bad = await invokeReq(handler, withBody("POST", "/__mock/scenario", "{nope"));
     assert.equal(bad.status, 400);
@@ -255,13 +256,18 @@ describe("rateLimit scenario (P1-05)", () => {
       withBody("POST", "/__mock/scenario", { rateLimit: "yes" }),
     );
     assert.equal(notBool.status, 400);
-    const later = await invokeReq(
+    const unknownKey = await invokeReq(
       handler,
-      withBody("POST", "/__mock/scenario", { submit: "timeout" }),
+      withBody("POST", "/__mock/scenario", { cancel: "timeout" }),
     );
-    assert.equal(later.status, 400);
-    assert.match(later.json.error.message, /P3-01/);
-    assert.deepEqual(getScenario(), { rateLimit: false });
+    assert.equal(unknownKey.status, 400);
+    const badValue = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/scenario", { submit: "timeout", instruction: "nope" }),
+    );
+    assert.equal(badValue.status, 400);
+    assert.match(badValue.json.error.message, /instruction must be one of/);
+    assert.deepEqual(getScenario(), { submit: "ok", instruction: "ok", rateLimit: false });
   });
 });
 
@@ -445,5 +451,418 @@ describe("watchlists (P2-04)", () => {
     const { handler } = createMockHandler({ proxy: () => assert.fail("should not proxy") });
     const res = await invokeReq(handler, withBody("GET", "/v1/watchlists", ""));
     assert.equal(res.status, 401);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Orders, fills and position instructions (P3-01)
+// ---------------------------------------------------------------------------
+
+/** Authenticated request with an optional JSON body. */
+function api(method, url, body) {
+  const req = withBody(method, url, body === undefined ? "" : body);
+  req.headers = { ...AUTH };
+  return req;
+}
+
+/** Like invokeReq, but also resolves when the handler destroys the response. */
+function invokeOrDestroy(handler, req) {
+  return new Promise((resolve) => {
+    let status = 200;
+    const res = {
+      headersSent: false,
+      writeHead(code) {
+        status = code;
+        this.headersSent = true;
+      },
+      end(chunk = "") {
+        resolve({ status, destroyed: false, json: chunk ? JSON.parse(chunk) : null });
+      },
+      destroy() {
+        resolve({ status: null, destroyed: true, json: null });
+      },
+    };
+    handler(req, res);
+  });
+}
+
+const ORDERS = "/v1/accounts/19816/orders";
+const limitBuy = (id, extra = {}) => ({
+  id,
+  symbol: "AAPL",
+  side: "BUY",
+  quantity: "10",
+  order_type: "LIMIT",
+  limit_price: "150.00",
+  time_in_force: "DAY",
+  ...extra,
+});
+const noOrderProxy = { proxy: () => assert.fail("order routes must not reach Prism") };
+const setScenario = (handler, body) =>
+  invokeReq(handler, withBody("POST", "/__mock/scenario", body));
+
+describe("orders (P3-01)", () => {
+  it("submits orders as NEW, echoes id as client_order_id, and lists them", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    const res = await invokeReq(handler, api("POST", ORDERS, [limitBuy("c-1"), limitBuy("c-2")]));
+    assert.equal(res.status, 200);
+    assert.equal(res.json.error, null);
+    assert.ok(res.json.metadata.request_id);
+    assert.equal(res.json.data.length, 2);
+    const [first] = res.json.data;
+    assert.equal(first.status, "NEW");
+    assert.equal(first.client_order_id, "c-1");
+    assert.match(first.id, /^[0-9a-f-]{36}$/);
+    assert.equal(first.account_id, 19816);
+    assert.equal(first.instrument_id, INSTRUMENT_IDS.AAPL);
+    assert.equal(first.filled_quantity, "0");
+    assert.equal(first.leaves_quantity, "10");
+    assert.equal(first.limit_price, "150.00");
+
+    const all = await invokeReq(handler, api("GET", ORDERS));
+    assert.deepEqual(
+      all.json.data.map((o) => o.client_order_id),
+      ["c-1", "c-2"],
+    );
+    // order_ids matches either id or client_order_id.
+    const byIds = await invokeReq(handler, api("GET", `${ORDERS}?order_ids=${first.id},c-2`));
+    assert.equal(byIds.json.data.length, 2);
+    const byStatus = await invokeReq(handler, api("GET", `${ORDERS}?status=CANCELED`));
+    assert.deepEqual(byStatus.json.data, []);
+    // Other accounts don't see them.
+    const other = await invokeReq(handler, api("GET", "/v1/accounts/22070/orders"));
+    assert.deepEqual(other.json.data, []);
+
+    const one = await invokeReq(handler, api("GET", `${ORDERS}/c-1`));
+    assert.equal(one.status, 200);
+    assert.equal(one.json.data.id, first.id);
+  });
+
+  it("keeps OSI symbols exactly and rejects unknown symbols per order", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    const res = await invokeReq(
+      handler,
+      api("POST", ORDERS, [
+        limitBuy("opt", { symbol: TSLA_CALL_OSI, quantity: "1", limit_price: "4.00" }),
+        limitBuy("bad", { symbol: "BADSYM" }),
+      ]),
+    );
+    assert.equal(res.status, 200);
+    const [opt, bad] = res.json.data;
+    assert.equal(opt.symbol, TSLA_CALL_OSI);
+    assert.equal(opt.instrument_type, "OPTION");
+    assert.equal(opt.underlying_instrument_id, INSTRUMENT_IDS.TSLA);
+    assert.equal(bad.status, "REJECTED");
+    assert.match(bad.details[0], /BADSYM/);
+  });
+
+  it("validates like the spec (422 malformed, 400 invalid, 404 unknown account)", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    const missing = await invokeReq(
+      handler,
+      api("POST", ORDERS, [{ symbol: "AAPL", side: "BUY" }]),
+    );
+    assert.equal(missing.status, 422);
+    const notArray = await invokeReq(handler, api("POST", ORDERS, limitBuy("x")));
+    assert.equal(notArray.status, 422);
+    const zero = await invokeReq(handler, api("POST", ORDERS, [limitBuy("z", { quantity: "0" })]));
+    assert.equal(zero.status, 400);
+    const noLimit = await invokeReq(
+      handler,
+      api("POST", ORDERS, [limitBuy("n", { limit_price: undefined })]),
+    );
+    assert.equal(noLimit.status, 400);
+    const unknown = await invokeReq(
+      handler,
+      api("POST", "/v1/accounts/99999/orders", [limitBuy("u")]),
+    );
+    assert.equal(unknown.status, 404);
+    await invokeReq(handler, api("POST", ORDERS, [limitBuy("dup")]));
+    const dup = await invokeReq(handler, api("POST", ORDERS, [limitBuy("dup")]));
+    assert.equal(dup.status, 400);
+  });
+
+  it("replaces an open order and keeps it NEW", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    await invokeReq(handler, api("POST", ORDERS, [limitBuy("r-1")]));
+    const res = await invokeReq(
+      handler,
+      api("PATCH", `${ORDERS}/r-1`, { limit_price: "151.25", quantity: "12" }),
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.status, "NEW");
+    assert.equal(res.json.data.limit_price, "151.25");
+    assert.equal(res.json.data.quantity, "12");
+    assert.equal(res.json.data.leaves_quantity, "12");
+    const empty = await invokeReq(handler, api("PATCH", `${ORDERS}/r-1`, {}));
+    assert.equal(empty.status, 400);
+    const missing = await invokeReq(handler, api("PATCH", `${ORDERS}/nope`, { quantity: "1" }));
+    assert.equal(missing.status, 404);
+  });
+
+  it("cancels one order, then cancel-all cancels the rest (404 when none open)", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    const sub = await invokeReq(
+      handler,
+      api("POST", ORDERS, [limitBuy("k-1"), limitBuy("k-2"), limitBuy("k-3")]),
+    );
+    const k1 = sub.json.data[0];
+
+    const one = await invokeReq(handler, api("DELETE", `${ORDERS}/${k1.id}`));
+    assert.equal(one.status, 200);
+    assert.equal(one.json.data.status, "CANCELED");
+    assert.equal(one.json.data.leaves_quantity, "0");
+    const again = await invokeReq(handler, api("DELETE", `${ORDERS}/${k1.id}`));
+    assert.equal(again.status, 400);
+    // client_order_id only resolves while the order is open (spec).
+    const closedByClientId = await invokeReq(handler, api("GET", `${ORDERS}/k-1`));
+    assert.equal(closedByClientId.status, 404);
+
+    const all = await invokeReq(handler, api("DELETE", ORDERS));
+    assert.equal(all.status, 200);
+    assert.deepEqual(
+      all.json.data.map((o) => [o.client_order_id, o.status]),
+      [
+        ["k-2", "CANCELED"],
+        ["k-3", "CANCELED"],
+      ],
+    );
+    const listed = await invokeReq(handler, api("GET", `${ORDERS}?status=CANCELED`));
+    assert.equal(listed.json.data.length, 3);
+    const none = await invokeReq(handler, api("DELETE", ORDERS));
+    assert.equal(none.status, 404);
+    assert.equal(none.json.error.message, "No orders match the specified filters");
+  });
+
+  it("previews orders with deterministic amounts and per-order errors", async () => {
+    const { handler, getState } = createMockHandler(noOrderProxy);
+    const res = await invokeReq(
+      handler,
+      api("POST", `${ORDERS}/preview`, [
+        limitBuy("p-1", { quantity: "100", limit_price: "100.00" }),
+        {
+          id: "p-2",
+          symbol: "XLE",
+          side: "SELL",
+          quantity: "3",
+          order_type: "MARKET",
+          time_in_force: "DAY",
+        },
+        limitBuy("p-3", { symbol: "BADSYM" }),
+      ]),
+    );
+    assert.equal(res.status, 200);
+    const [p1, p2, p3] = res.json.data;
+    assert.equal(p1.id, "p-1");
+    assert.equal(p1.preview.amount.gross_amount, "10000.00");
+    assert.deepEqual(p1.preview.buying_power, {
+      after: "170000.00",
+      before: "180000.00",
+      change: "-10000.00",
+    });
+    assert.deepEqual(p1.preview.positions[0].quantity, {
+      after: "220",
+      before: "120",
+      change: "100",
+    });
+    assert.deepEqual(p1.preview.errors, []);
+    assert.equal(p2.preview.amount.gross_amount, "300.00"); // MARKET -> 100.00 reference
+    assert.deepEqual(p2.preview.positions[0].quantity, {
+      after: "-43",
+      before: "-40",
+      change: "-3",
+    });
+    assert.equal(p3.error.code, 400);
+    assert.match(p3.error.message, /BADSYM/);
+    assert.equal(getState().orders.length, 0, "preview must not store orders");
+
+    const noIds = await invokeReq(
+      handler,
+      api("POST", `${ORDERS}/preview`, [limitBuy(undefined), limitBuy(undefined)]),
+    );
+    assert.equal(noIds.status, 400);
+  });
+
+  it("/__mock/fill partially then fully fills, records executions, updates positions", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    await invokeReq(handler, api("POST", ORDERS, [limitBuy("f-1")]));
+
+    const part = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/fill", { client_order_id: "f-1", quantity: "4" }),
+    );
+    assert.equal(part.status, 200);
+    assert.equal(part.json.order.status, "PARTIALLY_FILLED");
+    assert.equal(part.json.order.filled_quantity, "4");
+    assert.equal(part.json.order.leaves_quantity, "6");
+    assert.equal(part.json.execution.price, "150.00");
+
+    const rest = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/fill", { client_order_id: "f-1" }),
+    );
+    assert.equal(rest.json.order.status, "FILLED");
+    assert.equal(rest.json.order.average_fill_price, "150.00");
+
+    const execs = await invokeReq(handler, api("GET", "/v1/accounts/19816/executions"));
+    assert.deepEqual(
+      execs.json.data.map((e) => e.quantity),
+      ["4", "6"],
+    );
+    assert.equal(execs.json.data[0].account_id, undefined);
+
+    const pos = await invokeReq(
+      handler,
+      api("GET", `/v1/accounts/19816/positions/${INSTRUMENT_IDS.AAPL}`),
+    );
+    assert.equal(pos.json.data.quantity, "130");
+    // (120 x 198.50 + 10 x 150.00) / 130 = 194.769... -> 194.77
+    assert.equal(pos.json.data.avg_price, "194.77");
+
+    const over = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/fill", { client_order_id: "f-1" }),
+    );
+    assert.equal(over.status, 400);
+
+    // Covering the whole XLE short removes the position.
+    await invokeReq(
+      handler,
+      api("POST", ORDERS, [
+        limitBuy("cover", { symbol: "XLE", quantity: "40", limit_price: "92.00" }),
+      ]),
+    );
+    await invokeReq(handler, withBody("POST", "/__mock/fill", { client_order_id: "cover" }));
+    const after = await invokeReq(handler, api("GET", "/v1/accounts/19816/positions"));
+    assert.ok(!after.json.data.some((p) => p.symbol === "XLE"));
+  });
+});
+
+describe("submit scenarios (P3-01)", () => {
+  it("drop: stores the orders, then destroys the socket", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    await setScenario(handler, { submit: "drop" });
+    const res = await invokeOrDestroy(handler, api("POST", ORDERS, [limitBuy("d-1")]));
+    assert.equal(res.destroyed, true);
+    const found = await invokeReq(handler, api("GET", `${ORDERS}?order_ids=d-1`));
+    assert.equal(found.json.data[0].status, "NEW");
+  });
+
+  it("risk_reject_first: 400 naming the first order; the others are stored", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    await setScenario(handler, { submit: "risk_reject_first" });
+    const res = await invokeReq(handler, api("POST", ORDERS, [limitBuy("a"), limitBuy("b")]));
+    assert.equal(res.status, 400);
+    assert.equal(res.json.error.code, 400);
+    assert.equal(res.json.error.details[0].subject, "order:a");
+    assert.equal(res.json.error.details[0].type, "BUYING_POWER");
+    const listed = await invokeReq(handler, api("GET", `${ORDERS}?order_ids=a,b`));
+    assert.deepEqual(
+      listed.json.data.map((o) => o.client_order_id),
+      ["b"],
+    );
+  });
+
+  it("status_422: rejects the whole batch and stores nothing; reset restores ok", async () => {
+    const { handler, getState } = createMockHandler(noOrderProxy);
+    await setScenario(handler, { submit: "status_422" });
+    const res = await invokeReq(handler, api("POST", ORDERS, [limitBuy("q")]));
+    assert.equal(res.status, 422);
+    assert.equal(getState().orders.length, 0);
+    await invokeReq(handler, withBody("POST", "/__mock/reset", ""));
+    const ok = await invokeReq(handler, api("POST", ORDERS, [limitBuy("q")]));
+    assert.equal(ok.status, 200);
+  });
+
+  it("timeout: stores the orders and never answers (real socket)", async () => {
+    const server = http.createServer(createMockHandler({ ...noOrderProxy, holdMs: 400 }).handler);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address();
+    const call = (method, path, body) =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: "127.0.0.1", port, method, path, headers: AUTH, timeout: 150 },
+          (res) => {
+            let raw = "";
+            res.on("data", (c) => (raw += c));
+            res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(raw) }));
+          },
+        );
+        req.on("timeout", () => {
+          req.destroy();
+          resolve({ timedOut: true });
+        });
+        req.on("error", reject);
+        req.end(body === undefined ? "" : JSON.stringify(body));
+      });
+    try {
+      await call("POST", "/__mock/scenario", { submit: "timeout" });
+      const res = await call("POST", ORDERS, [limitBuy("t-1")]);
+      assert.deepEqual(res, { timedOut: true });
+      const found = await call("GET", `${ORDERS}?order_ids=t-1`);
+      assert.equal(found.status, 200);
+      assert.equal(found.json.data.length, 1);
+      assert.equal(found.json.data[0].status, "NEW");
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("position instructions (P3-01)", () => {
+  const INSTR = "/v1/accounts/19816/positions/instructions";
+  const exercise = (id, quantity = "1") => ({
+    client_instruction_id: id,
+    instruction_type: "EXERCISE",
+    instrument_id: INSTRUMENT_IDS.TSLA_CALL,
+    quantity,
+  });
+
+  it("accepts (SENT), lists, rejects duplicates and oversize, cancels", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    const ok = await invokeReq(handler, api("POST", INSTR, [exercise("i-1")]));
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.data[0].status, "SENT");
+    assert.equal(ok.json.data[0].symbol, TSLA_CALL_OSI);
+
+    const listed = await invokeReq(handler, api("GET", INSTR));
+    assert.equal(listed.json.data.length, 1);
+
+    const partial = await invokeReq(
+      handler,
+      api("POST", INSTR, [exercise("i-1"), exercise("i-2")]),
+    );
+    assert.equal(partial.status, 207);
+    assert.equal(partial.json.data[0].rejection.reason, "DUPLICATE_INSTRUCTION");
+    assert.equal(partial.json.data[1].status, "SENT");
+
+    const tooMany = await invokeReq(handler, api("POST", INSTR, [exercise("i-3", "5")]));
+    assert.equal(tooMany.status, 400);
+    assert.equal(tooMany.json.data[0].rejection.reason, "INSUFFICIENT_POSITION");
+    // Rejected rows are never persisted.
+    const after = await invokeReq(handler, api("GET", INSTR));
+    assert.equal(after.json.data.length, 2);
+
+    const cancel = await invokeReq(handler, api("DELETE", `${INSTR}/${ok.json.data[0].id}`));
+    assert.equal(cancel.json.data.status, "CANCEL_REQUESTED");
+  });
+
+  it("reject_duplicate scenario: 409 with every row REJECTED", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    await setScenario(handler, { instruction: "reject_duplicate" });
+    const res = await invokeReq(handler, api("POST", INSTR, [exercise("x-1")]));
+    assert.equal(res.status, 409);
+    assert.equal(res.json.error.code, 409);
+    assert.equal(res.json.data[0].status, "REJECTED");
+    assert.ok(res.json.data[0].rejection_reason.startsWith("Duplicate exercise instruction"));
+  });
+
+  it("timeout scenario stores the instruction and holds the response", async () => {
+    const { handler, getState } = createMockHandler({ ...noOrderProxy, holdMs: 10 });
+    await setScenario(handler, { instruction: "timeout" });
+    const res = await invokeOrDestroy(handler, api("POST", INSTR, [exercise("t-1")]));
+    assert.equal(res.destroyed, true);
+    assert.equal(getState().instructions[0].client_instruction_id, "t-1");
   });
 });

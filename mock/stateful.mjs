@@ -2,14 +2,15 @@
 // Uses Node built-ins only (no external dependencies).
 //
 // Listens on http://127.0.0.1:4011 by default and proxies unhandled paths to Prism on
-// http://127.0.0.1:4010. Order endpoints, the submit/instruction scenarios and the fill
-// control arrive in task P3-01 (the `rateLimit` scenario exists since P1-05).
+// http://127.0.0.1:4010. Order, execution and position-instruction routes live in
+// ./orders.mjs (task P3-01); scenarios are switched with POST /__mock/scenario.
 
 import http from "node:http";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { createOrderRoutes } from "./orders.mjs";
 import { createSeedState } from "./seed.mjs";
 
 const DEFAULT_PORT = 4011;
@@ -133,15 +134,42 @@ function proxyToPrism(req, res, prismOrigin) {
   req.pipe(upstream);
 }
 
+/** How long the `timeout` scenarios hold a socket before destroying it (TESTING.md §4). */
+export const TIMEOUT_HOLD_MS = 60_000;
+
+/** Allowed values per `/__mock/scenario` key (docs/TESTING.md §4). */
+export const SCENARIO_VALUES = {
+  submit: ["ok", "timeout", "drop", "risk_reject_first", "status_422"],
+  instruction: ["ok", "reject_duplicate", "timeout"],
+  rateLimit: [false, true],
+};
+
+function defaultScenario() {
+  return { submit: "ok", instruction: "ok", rateLimit: false };
+}
+
 /**
- * Builds the request handler and mutable mock state. Exposed for unit testing and for
- * extension in task P3-01.
+ * Builds the request handler and mutable mock state. Exposed for unit testing.
+ * `holdMs` shortens the `timeout` scenarios in tests.
  */
-export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyToPrism } = {}) {
+export function createMockHandler({
+  prismUrl = DEFAULT_PRISM_URL,
+  proxy = proxyToPrism,
+  holdMs = TIMEOUT_HOLD_MS,
+} = {}) {
   let state = createSeedState();
-  // `/__mock/scenario` switches (docs/TESTING.md §4). Only `rateLimit` exists so far;
-  // the `submit` and `instruction` scenarios arrive with the order endpoints in P3-01.
-  let scenario = { rateLimit: false };
+  // `/__mock/scenario` switches; they persist until changed or `/__mock/reset`.
+  let scenario = defaultScenario();
+
+  const orderRoutes = createOrderRoutes({
+    getState: () => state,
+    getScenario: () => scenario,
+    holdMs,
+    envelope,
+    sendJson,
+    sendApiError,
+    readJsonBody,
+  });
 
   async function handleScenario(req, res) {
     let body;
@@ -155,22 +183,24 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
       sendApiError(res, 400, "Scenario body must be a JSON object.");
       return;
     }
-    const unsupported = Object.keys(body).filter((k) => k !== "rateLimit");
-    if (unsupported.length > 0) {
+    const unknown = Object.keys(body).filter((k) => !(k in SCENARIO_VALUES));
+    if (unknown.length > 0) {
       sendApiError(
         res,
         400,
-        `Scenario keys not supported yet (arrive in P3-01): ${unsupported.join(", ")}`,
+        `Unknown scenario keys: ${unknown.join(", ")} (expected submit, instruction, rateLimit).`,
       );
       return;
     }
-    if ("rateLimit" in body) {
-      if (typeof body.rateLimit !== "boolean") {
-        sendApiError(res, 400, "rateLimit must be true or false.");
+    for (const [key, allowed] of Object.entries(SCENARIO_VALUES)) {
+      if (key in body && !allowed.includes(body[key])) {
+        const expected = key === "rateLimit" ? "true or false" : `one of ${allowed.join(", ")}`;
+        sendApiError(res, 400, `${key} must be ${expected}.`);
         return;
       }
-      scenario = { ...scenario, rateLimit: body.rateLimit };
     }
+    // Apply only after every key validated, so a bad request changes nothing.
+    scenario = { ...scenario, ...body };
     sendJson(res, 200, { ok: true, scenario });
   }
 
@@ -326,7 +356,7 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
   function handleControl(method, pathname, res) {
     if (method === "POST" && pathname === "/__mock/reset") {
       state = createSeedState();
-      scenario = { rateLimit: false };
+      scenario = defaultScenario();
       sendJson(res, 200, { ok: true });
       return true;
     }
@@ -590,6 +620,10 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
         void handleScenario(req, res);
         return;
       }
+      if (method === "POST" && pathname === "/__mock/fill") {
+        void orderRoutes.fill(req, res);
+        return;
+      }
       if (!handleControl(method, pathname, res)) {
         sendApiError(res, 404, `Unknown mock control endpoint: ${method} ${pathname}`);
       }
@@ -613,6 +647,10 @@ export function createMockHandler({ prismUrl = DEFAULT_PRISM_URL, proxy = proxyT
     const segs = pathname.split("/").filter(Boolean);
     if (segs[0] === "v1" && segs[1] === "watchlists") {
       void handleWatchlists(method, segs, req, res);
+      return;
+    }
+
+    if (orderRoutes.handle(method, segs, url, req, res, { parseAccountId, getListParam })) {
       return;
     }
 

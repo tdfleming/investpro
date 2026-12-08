@@ -45,6 +45,48 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   `POST /v1/watchlists/{id}/items`, `DELETE /v1/watchlists/{id}/items/{item_id}`) are
   stateful: changes persist until `/__mock/reset`. Duplicate names and duplicate
   instruments return 409; `instrument_id` may be a UUID or an exact symbol.
+- **Orders, executions, position instructions**: none at start; see below.
+
+## Orders (stateful, `mock/orders.mjs`)
+
+All state is in memory, per account, and cleared by `/__mock/reset`. Shapes follow the spec
+(`Order`, `OrderPreviewEntry`, `Execution`, `PositionInstruction`).
+
+| Route                                                              | Behaviour                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/accounts/{id}/orders/preview`                            | One `{ id, preview }` per order, in order. Amount = quantity × (`limit_price` or `100.00`). Unknown symbol → that entry carries `error` (still 200). Batches of >1 need unique `id`s (else 400). Stores nothing.                                                                                           |
+| `POST /v1/accounts/{id}/orders`                                    | Body is an array. Stores each order as `NEW` with a generated `id`; request `id` → `client_order_id`. Returns `{ data: Order[], error: null, metadata }`. Unknown symbol → that order is `REJECTED`. Missing required field → 422; quantity ≤ 0, missing limit/stop price, reused `id` → 400.              |
+| `GET /v1/accounts/{id}/orders`                                     | Filters: `status`, `order_ids` (matches `id` or `client_order_id`), `symbol`, `instrument_ids`, `instrument_type`.                                                                                                                                                                                         |
+| `GET /v1/accounts/{id}/orders/{order_id}`                          | By `id`, or by `client_order_id` while the order is open (spec). 404 otherwise.                                                                                                                                                                                                                            |
+| `PATCH /v1/accounts/{id}/orders/{order_id}`                        | Updates `quantity`, `limit_price`, `stop_price`, trailing fields; status `NEW` (`PARTIALLY_FILLED` if it already has fills). Empty body → 400; unknown or closed order → 404.                                                                                                                              |
+| `DELETE /v1/accounts/{id}/orders/{order_id}`                       | Status `CANCELED`, `leaves_quantity` `0`. Already closed → 400; unknown → 404.                                                                                                                                                                                                                             |
+| `DELETE /v1/accounts/{id}/orders`                                  | Cancels every open order (filters `side`, `type`, `instrument_type`, `instrument_ids`) and returns them. None open → 404 `No orders match the specified filters` (spec).                                                                                                                                   |
+| `GET /v1/accounts/{id}/executions`                                 | Fills created by `/__mock/fill`. Filters `order_ids`, `instrument_ids`.                                                                                                                                                                                                                                    |
+| `POST /v1/accounts/{id}/positions/instructions`                    | Accepted rows are stored with status `SENT` (200). A reused `client_instruction_id` or a quantity above the held position is `REJECTED` with `rejection_reason` + `rejection`; mixed → 207, all duplicates → 409, otherwise 400. Rejected rows are not stored (spec). Unknown/non-option instrument → 404. |
+| `GET /v1/accounts/{id}/positions/instructions`                     | Stored instructions; filters `instrument_id`, `underlying_instrument_id`.                                                                                                                                                                                                                                  |
+| `DELETE /v1/accounts/{id}/positions/instructions/{instruction_id}` | `SENT` → `CANCEL_REQUESTED`.                                                                                                                                                                                                                                                                               |
+
+```bash
+H='Authorization: Bearer test'
+# Preview, then submit a limit buy (request "id" becomes client_order_id)
+curl -s -H "$H" -X POST http://localhost:4011/v1/accounts/19816/orders/preview \
+  -d '[{"id":"cli-1","symbol":"AAPL","side":"BUY","quantity":"10","order_type":"LIMIT","limit_price":"150.00","time_in_force":"DAY"}]' | jq
+curl -s -H "$H" -X POST http://localhost:4011/v1/accounts/19816/orders \
+  -d '[{"id":"cli-1","symbol":"AAPL","side":"BUY","quantity":"10","order_type":"LIMIT","limit_price":"150.00","time_in_force":"DAY"}]' | jq
+
+# List open orders, or find by client/broker id
+curl -s -H "$H" 'http://localhost:4011/v1/accounts/19816/orders?status=NEW,PARTIALLY_FILLED' | jq
+curl -s -H "$H" 'http://localhost:4011/v1/accounts/19816/orders?order_ids=cli-1' | jq
+
+# Replace, cancel one, cancel all
+curl -s -H "$H" -X PATCH http://localhost:4011/v1/accounts/19816/orders/cli-1 -d '{"limit_price":"151.00"}' | jq
+curl -s -H "$H" -X DELETE http://localhost:4011/v1/accounts/19816/orders/cli-1 | jq
+curl -s -H "$H" -X DELETE http://localhost:4011/v1/accounts/19816/orders | jq
+
+# Exercise 1 of the seeded TSLA call (symbol keeps its two spaces)
+curl -s -H "$H" -X POST http://localhost:4011/v1/accounts/19816/positions/instructions \
+  -d '[{"client_instruction_id":"ex-1","instruction_type":"EXERCISE","instrument_id":"e5e6e7e8-f5f6-a5a6-b5b6-b7b8b9babcbe","quantity":"1"}]' | jq
+```
 
 ## Examples
 
@@ -87,8 +129,51 @@ curl -s -X POST http://localhost:4011/__mock/expire-key
 curl -s -X POST http://localhost:4011/__mock/scenario -d '{"rateLimit":true}'
 curl -s -X POST http://localhost:4011/__mock/scenario -d '{"rateLimit":false}'
 
-# Reset all mock state back to the initial seed (clears expired-key and rateLimit state)
+# Reset all mock state back to the initial seed (orders, fills, instructions, positions,
+# expired-key and every scenario back to "ok"/false)
 curl -s -X POST http://localhost:4011/__mock/reset
 ```
 
-Order endpoints (`POST/GET/PATCH/DELETE /orders`, `/orders/preview`, `/positions/instructions`), the `submit`/`instruction` keys of `/__mock/scenario` (rejected with 400 until then), and `/__mock/fill` are added in task **P3-01**.
+### Scenarios
+
+`POST /__mock/scenario` takes any subset of
+`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true }`.
+Values persist until changed or reset. Unknown keys/values → 400 and nothing changes.
+
+| Scenario                        | `POST /orders` / `POST /positions/instructions` behaviour                                                                                                         |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `submit: timeout`               | Stores the orders, then never answers; the socket is destroyed after 60 s. The app must reconcile and find them.                                                  |
+| `submit: drop`                  | Stores the orders, then destroys the socket immediately (curl exit 52).                                                                                           |
+| `submit: risk_reject_first`     | 400 `Risk check failed` with `details[0] = { subject: "order:<first order's client_order_id>", type: "BUYING_POWER", description }`; the other orders are stored. |
+| `submit: status_422`            | 422 malformed-payload error; nothing stored.                                                                                                                      |
+| `instruction: reject_duplicate` | Every row `REJECTED` (`DUPLICATE_INSTRUCTION`), 409; nothing stored.                                                                                              |
+| `instruction: timeout`          | Stores the instructions, then never answers (60 s hold).                                                                                                          |
+
+```bash
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"submit":"timeout"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"submit":"drop"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"submit":"risk_reject_first"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"submit":"status_422"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"instruction":"reject_duplicate"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"submit":"ok","instruction":"ok"}'
+```
+
+### Fills
+
+`POST /__mock/fill` with `{ "client_order_id": "...", "quantity": "..." }` (or `order_id`;
+`quantity` defaults to all of `leaves_quantity`; optional `price`, else `limit_price`, else
+the seeded last trade, else `100.00`). Updates the order (`PARTIALLY_FILLED` / `FILLED`,
+`average_fill_price`), creates an execution, and updates the account's position (created,
+averaged, or removed at zero). Balances are not changed.
+
+```bash
+curl -s -X POST http://localhost:4011/__mock/fill -d '{"client_order_id":"cli-1","quantity":"4"}' | jq
+curl -s -X POST http://localhost:4011/__mock/fill -d '{"client_order_id":"cli-1"}' | jq
+curl -s -H 'Authorization: Bearer test' http://localhost:4011/v1/accounts/19816/executions | jq
+```
+
+## Tests
+
+```bash
+node --test mock/stateful.test.mjs
+```
