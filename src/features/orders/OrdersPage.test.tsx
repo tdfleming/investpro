@@ -319,6 +319,7 @@ describe("Rust validation (validate_order)", () => {
       closeQty: "0",
       allowed: false,
       blockReason: "shorts_disabled",
+      shortableAttribute: null,
       rule201: null,
     };
     validateOrder.mockImplementation((d) =>

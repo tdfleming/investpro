@@ -35,6 +35,9 @@ export type PositionUpdateEvent = {
 
 export type MarketDataEvent = { at: string; snapshots: MarketDataSnapshot[] };
 
+/** IPC.md `preview-invalidated`: disable Submit, show "Preview expired. Preview again." */
+export type PreviewInvalidatedEvent = { token: string; reason: "expired" | "edited" };
+
 /** Query key for one instrument's latest snapshot (IPC.md `market-data`). */
 export const snapshotKey = (instrumentId: string) => ["snapshot", instrumentId] as const;
 
@@ -60,9 +63,10 @@ export type TauriEventMap = {
   "market-status": MarketStatusEvent;
   "position-update": PositionUpdateEvent;
   "market-data": MarketDataEvent;
+  /** Open orders, today's fills and unknown-outcome rows for `accountId`. */
   "order-update": OrderUpdate;
   "alert-fired": { alertId: string; message: string; at: string };
-  "preview-invalidated": { token: string; reason: "expired" | "edited" };
+  "preview-invalidated": PreviewInvalidatedEvent;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(

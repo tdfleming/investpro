@@ -22,6 +22,7 @@ use crate::error::{AppError, ErrorKind};
 use crate::keystore::{KeyBackend, jwt};
 use crate::pollers::PollerHub;
 use crate::safety::live::LiveTrading;
+use crate::safety::preview::{InvalidationReason, PreviewStore};
 
 /// Warn this many days (or fewer) before the key's JWT `exp` (PLAN.md §4.6, UI_SPEC §6.2).
 pub const KEY_EXPIRY_WARNING_DAYS: i64 = 7;
@@ -87,6 +88,23 @@ pub fn handle_unauthorized(session: &Session, pollers: &PollerHub, live: &LiveTr
     live.force_off("ClearStreet answered 401");
     pollers.pause_all();
     session.on_unauthorized();
+}
+
+/// Service behind `connect_account`: pasting an API key (a new one, or the same one, even
+/// if it connects to the same account) is a key replacement. Live trading is forced off
+/// and every preview token dropped **before** the pasted key is validated, because the
+/// pasted key is what the HTTP client uses from that moment (user decision, Phase 3). A
+/// rejected paste leaves live trading off too.
+pub async fn connect_with_new_key(
+    session: &Session,
+    live: &LiveTrading,
+    previews: &PreviewStore,
+    api: &dyn ClearStreetApi,
+    key: SecretString,
+) -> Result<SessionState, AppError> {
+    live.force_off("API key replaced");
+    previews.invalidate_all(InvalidationReason::Expired);
+    session.connect(api, key).await
 }
 
 /// Payload of `get_session_state` and the `session-changed` event.
@@ -605,6 +623,47 @@ mod tests {
             h.events.lock().expect("lock").last(),
             Some(SessionState::Connected { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn key_replacement_forces_live_trading_off_even_for_the_same_account() {
+        use crate::safety::live::test_support::{live, turn_on};
+        use crate::safety::preview::test_support::store;
+        let store_ = Arc::new(MemStore::default());
+        let h = harness(KeyBackend::Store(Box::new(store_)));
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("first connect");
+        let (live, rec) = live();
+        turn_on(&live).await; // on for 19816, the account the session selects
+        let (previews, invalidated) = store();
+        previews.insert(19816, vec![]);
+
+        // The same key again, landing on the same account 19816.
+        let state =
+            connect_with_new_key(&h.session, &live, &previews, &api(&h), secret("good-key"))
+                .await
+                .expect("reconnect");
+        assert!(matches!(
+            state,
+            SessionState::Connected {
+                selected_account_id: 19816,
+                ..
+            }
+        ));
+        assert!(!live.is_on(), "a pasted key always turns live trading off");
+        assert_eq!(rec.emitted(), vec![true, false]);
+        assert!(previews.is_empty(), "preview tokens dropped");
+        assert_eq!(invalidated.lock().expect("lock").len(), 1);
+
+        // A rejected paste: still off (it was turned off before validation).
+        turn_on(&live).await;
+        let err = connect_with_new_key(&h.session, &live, &previews, &api(&h), secret("bad-key"))
+            .await
+            .expect_err("rejected");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert!(!live.is_on());
     }
 
     #[tokio::test]

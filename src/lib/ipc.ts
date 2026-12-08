@@ -21,6 +21,7 @@ import type {
   Settings,
   SettingsPatch,
   SubmitResult,
+  UnknownOrderCheck,
   ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
@@ -51,19 +52,39 @@ export const getLiveTrading = () => invoke<boolean>("get_live_trading");
  */
 export const setLiveTrading = (on: boolean) => invoke<boolean>("set_live_trading", { on });
 
-// commands/orders.rs (the gate: only `submit_batch` can send, and only after Rust's
-// native confirmation dialog; the UI never passes orders to submit, only a token)
-/** Never rejects for bad input: returns `ok: false` with field errors. Debounce 250 ms. */
+// commands/orders.rs (the gate: nothing here can send an order without a native dialog;
+// the UI never passes orders to submit, only a token)
+/** Read-only: one page of the selected account's orders. */
+export const listOrders = (filter: OrderListFilter) => invoke<OrderPage>("list_orders", { filter });
+/** Field rules + short analysis + planned legs for one draft. Never rejects for bad input. */
 export const validateOrder = (draft: OrderDraft) =>
   invoke<ValidationResult>("validate_order", { draft });
-/** 1–50 drafts. Sends nothing (POST …/orders/preview); returns a one-time 60 s token. */
+/**
+ * Fresh positions/orders, full validation, split, client IDs, ClearStreet preview. Sends
+ * nothing. Rejects with `validation` (details keyed "<draftId>.<field>", or the 50-order
+ * limit) or `blocked` (short not allowed). Any earlier token stops working.
+ */
 export const previewBatch = (drafts: OrderDraft[]) =>
   invoke<PreviewResult>("preview_batch", { drafts });
 /**
- * Rust checks live trading + the token, then raises the native "Send n live order(s)?"
- * dialog; the safe button rejects with `cancelled_by_user`. Never retried.
+ * Rust checks live trading and the token, raises the native "Send n live orders?" dialog,
+ * then sends exactly the previewed orders once. Rejects with `blocked` (live off, preview
+ * expired/used) or `cancelled_by_user` (safe button; the token stays valid until expiry).
+ * The UI cannot pass orders here, only the token.
  */
 export const submitBatch = (token: string) => invoke<SubmitResult>("submit_batch", { token });
+/** Looks the order up by client ID now (GET only); updates its local state. */
+export const checkUnknownOrder = (clientOrderId: string) =>
+  invoke<UnknownOrderCheck>("check_unknown_order", { clientOrderId });
+/** Only after a check returned `found:false`; otherwise rejects with `blocked`. */
+export const dismissUnknownOrder = (clientOrderId: string) =>
+  invoke<void>("dismiss_unknown_order", { clientOrderId });
+/**
+ * "Send again…": after one more lookup still finds nothing, returns a NEW preview (new
+ * client ID) from the stored order. Sends nothing; submit it with submitBatch as usual.
+ */
+export const resubmitUnknownOrder = (clientOrderId: string) =>
+  invoke<PreviewResult>("resubmit_unknown_order", { clientOrderId });
 
 // commands/session.rs
 export const getSessionState = () => invoke<SessionState>("get_session_state");
@@ -84,9 +105,6 @@ export const getPortfolioHistory = (range: HistoryRange) =>
   invoke<PortfolioHistorySegment[]>("get_portfolio_history", { range });
 export const getExecutions = (pageToken?: string) =>
   invoke<ExecutionPage>("get_executions", { pageToken });
-
-// commands/orders.rs (read-only list; order-changing commands go through safety/)
-export const listOrders = (filter: OrderListFilter) => invoke<OrderPage>("list_orders", { filter });
 
 // commands/market.rs
 export const getMarketStatus = () => invoke<MarketHoursDetail>("get_market_status");

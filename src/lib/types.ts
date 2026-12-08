@@ -1,6 +1,5 @@
 // Shared IPC types. Mirrors src-tauri/src (docs/IPC.md § Shared types).
 // Money and quantity values are always strings in TypeScript (CLAUDE.md rule 3).
-import type { OrderStatus } from "../components/StatusBadge";
 
 /** Every command rejects with this shape (docs/IPC.md § Errors). */
 export type AppErrorKind =
@@ -128,9 +127,10 @@ export type ShortBlockReason =
   /** SHORTS_ENABLED = false (until Phase 6). */
   | "shorts_disabled";
 
-/** IPC.md `ShortAnalysis`. Quantities are decimal strings. */
+/** IPC.md `ShortAnalysis` (SELL drafts only). Quantities are decimal strings. */
 export type ShortAnalysis = {
   heldLong: string;
+  /** Open SELL quantity, including earlier drafts in the same batch. */
   openSellQty: string;
   /** Quantity this draft would open short ("0" if none). */
   shortQty: string;
@@ -138,7 +138,8 @@ export type ShortAnalysis = {
   closeQty: string;
   allowed: boolean;
   blockReason?: ShortBlockReason;
-  shortableAttribute?: "EASY_TO_BORROW" | "HARD_TO_BORROW" | "NOT_SHORTABLE" | null;
+  /** Always present; null = unknown (SAFETY.md S-7 treats it as not shortable). */
+  shortableAttribute: ShortableAttribute | null;
   /** Snapshot short_sale_restricted (Rule 201). null = unknown. */
   rule201: boolean | null;
   /** Percent string from /locates/rates. */
@@ -148,25 +149,28 @@ export type ShortAnalysis = {
 /** One API order Rust will actually send, after splitting (IPC.md `PlannedOrder`). */
 export type PlannedOrder = {
   draftId: string;
-  /** "ip-<uuidv7>", sent as `id`. */
+  /** "ip-<uuidv7>", sent as `id`. From validate_order it is not reserved; preview assigns new ones. */
   clientOrderId: string;
   side: Side;
   quantity: string;
   positionIntent: PositionIntent;
-  /** "SELL 40 XLE LMT 89.40 DAY · CLOSE" */
+  /** "SELL 40 XLE LMT 89.40 DAY · CLOSE" (OSI symbols keep their spaces). */
   summary: string;
 };
 
-/** Result of `validate_order` (IPC.md `ValidationResult`). */
+/** Result of `validate_order` (IPC.md `ValidationResult`). Never an error for bad input. */
 export type ValidationResult = {
   ok: boolean;
   /** Keys are OrderDraft field names. */
   fieldErrors: Record<string, string>;
   /** 1 or 2 entries when ok. */
   planned: PlannedOrder[];
-  /** null for BUY / non-equity. */
+  /** null for BUY or when the symbol/quantity didn't resolve. */
   short: ShortAnalysis | null;
 };
+
+/** One non-blocking warning from the risk engine (`preview.errors[]`). */
+export type PreviewWarning = { type: string; description: string };
 
 /** One row of a preview (IPC.md `PreviewEntry`). */
 export type PreviewEntry =
@@ -180,8 +184,8 @@ export type PreviewEntry =
       buyingPowerAfter: string;
       buyingPowerChange: string;
       equityAfter: string;
-      /** preview.errors (warnings) */
-      errors: { type: string; description: string }[];
+      /** Non-blocking warnings from the risk engine. */
+      errors: PreviewWarning[];
     }
   | {
       clientOrderId: string;
@@ -192,9 +196,9 @@ export type PreviewEntry =
       errorMessage: string;
     };
 
-/** Result of `preview_batch` (IPC.md `PreviewResult`). */
+/** Result of `preview_batch` / `resubmit_unknown_order` (IPC.md `PreviewResult`). */
 export type PreviewResult = {
-  /** One-time; expires at expiresAt or on any edit. */
+  /** One-time; expires at expiresAt, on a newer preview, or on an account/session change. */
   token: string;
   /** ISO, now + 60 s. */
   expiresAt: string;
@@ -205,12 +209,36 @@ export type PreviewResult = {
 
 /** Result of `submit_batch` (IPC.md `SubmitResult`). */
 export type SubmitResult = {
+  /** `status` is the API value as returned (may be one the UI doesn't know). */
   accepted: { clientOrderId: string; orderId: string; status: string }[];
   rejected: { clientOrderId: string; errorType: string; message: string }[];
-  /** Timed out: reconciliation running. */
+  /** Outcome unknown (timeout, dropped connection): reconciliation running. */
   unknown: { clientOrderId: string }[];
   requestId?: string;
 };
+
+/** API order status. Unknown values arrive as "OTHER" (Rust `#[serde(other)]`). */
+export type OrderStatus =
+  | "PENDING_NEW"
+  | "QUEUED"
+  | "PENDING_TRIGGER"
+  | "NEW"
+  | "PARTIALLY_FILLED"
+  | "FILLED"
+  | "CANCELED"
+  | "REJECTED"
+  | "EXPIRED"
+  | "PENDING_CANCEL"
+  | "PENDING_REPLACE"
+  | "REPLACED"
+  | "DONE_FOR_DAY"
+  | "STOPPED"
+  | "SUSPENDED"
+  | "CALCULATED"
+  | "OTHER";
+
+/** Result of `check_unknown_order`. `order` is passed through exactly as ClearStreet sent it. */
+export type UnknownOrderCheck = { found: boolean; order?: Order };
 
 export type Settings = {
   density: "compact" | "comfortable";

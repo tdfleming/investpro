@@ -330,6 +330,57 @@ pub fn list_unknown_orders(
     Ok(out)
 }
 
+/// One unknown-order row, or `None`.
+pub fn get_unknown_order(db: &Db, client_order_id: &str) -> Result<Option<UnknownOrder>, AppError> {
+    Ok(list_unknown_orders(db, &[])?
+        .into_iter()
+        .find(|o| o.client_order_id == client_order_id))
+}
+
+/// Moves a row to `to` only if it is currently in one of `from` (so a late automatic
+/// check can't overwrite what a manual check or the user already decided). Sets
+/// `attempts`, the broker id (when given) and `last_error`. Returns whether it changed.
+pub fn transition_unknown_order(
+    db: &Db,
+    client_order_id: &str,
+    from: &[UnknownState],
+    to: UnknownState,
+    broker_order_id: Option<&str>,
+    attempts: u32,
+    last_error: Option<&str>,
+) -> Result<bool, AppError> {
+    let conn = db.conn()?;
+    let current: Option<String> = conn
+        .query_row(
+            "SELECT state FROM unknown_orders WHERE client_order_id = ?1",
+            [client_order_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
+        return Ok(false);
+    };
+    if !from.contains(&UnknownState::parse(&current)?) {
+        return Ok(false);
+    }
+    let changed = conn.execute(
+        "UPDATE unknown_orders
+            SET state = ?2, broker_order_id = COALESCE(?3, broker_order_id), attempts = ?4,
+                last_error = ?5, updated_at = ?6
+          WHERE client_order_id = ?1 AND state = ?7",
+        params![
+            client_order_id,
+            to.as_str(),
+            broker_order_id,
+            attempts,
+            last_error,
+            ts(Utc::now()),
+            current
+        ],
+    )?;
+    Ok(changed == 1)
+}
+
 // ---------------------------------------------------------------------------------------
 // Option instructions
 // ---------------------------------------------------------------------------------------
@@ -628,6 +679,19 @@ pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
     Ok(())
 }
 
+/// `(action, outcome)` of every audit row, oldest first (tests).
+#[cfg(test)]
+pub fn audit_rows(db: &Db) -> Vec<(String, Option<String>)> {
+    let conn = db.conn().expect("conn");
+    let mut stmt = conn
+        .prepare("SELECT action, outcome FROM audit_log ORDER BY id")
+        .expect("prepare");
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query")
+        .map(|r| r.expect("row"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,6 +810,53 @@ mod tests {
         assert_eq!(found.broker_order_id.as_deref(), Some("0195f6d0"));
         assert_eq!(found.attempts, 2);
         assert_eq!(found.created_at, t(1));
+    }
+
+    #[test]
+    fn transition_only_from_the_expected_states() {
+        let db = Db::open_in_memory().expect("open");
+        insert_unknown_order(&db, &unknown("ip-1", UnknownState::Checking, t(1))).expect("insert");
+        assert!(
+            transition_unknown_order(
+                &db,
+                "ip-1",
+                &[UnknownState::Checking],
+                UnknownState::Found,
+                Some("b-1"),
+                2,
+                None
+            )
+            .expect("ok")
+        );
+        // A late automatic "not found" can't overwrite Found.
+        assert!(
+            !transition_unknown_order(
+                &db,
+                "ip-1",
+                &[UnknownState::Checking],
+                UnknownState::NotFound,
+                None,
+                6,
+                Some("x")
+            )
+            .expect("ok")
+        );
+        let row = get_unknown_order(&db, "ip-1").expect("get").expect("row");
+        assert_eq!(row.state, UnknownState::Found);
+        assert_eq!(row.broker_order_id.as_deref(), Some("b-1"));
+        assert!(
+            !transition_unknown_order(
+                &db,
+                "nope",
+                &[UnknownState::Checking],
+                UnknownState::Found,
+                None,
+                1,
+                None
+            )
+            .expect("ok")
+        );
+        assert!(get_unknown_order(&db, "nope").expect("get").is_none());
     }
 
     #[test]

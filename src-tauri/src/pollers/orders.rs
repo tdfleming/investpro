@@ -22,7 +22,7 @@ use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{Execution, Order};
 use crate::clearstreet::pagination::fetch_all;
 use crate::commands::accounts::{MAX_PAGE_SIZE, new_york_date};
-use crate::db::{self, Db, UnknownState};
+use crate::db::Db;
 use crate::error::AppError;
 use crate::pollers::portfolio::SelectedAccount;
 use crate::pollers::{CadenceFn, Intervals, PollFn, PollerHub, PollerKind};
@@ -91,45 +91,23 @@ pub type UnknownFuture =
 /// production source runs the blocking query on a blocking thread.
 pub type UnknownSource = Arc<dyn Fn(i64) -> UnknownFuture + Send + Sync>;
 
-/// An [`UnknownSource`] that always returns nothing (tests, or before P3-07 exists).
+/// An [`UnknownSource`] that always returns nothing (tests).
 pub fn no_unknown_orders() -> UnknownSource {
     Arc::new(|_| Box::pin(async { Ok(vec![]) }))
 }
 
-/// The production [`UnknownSource`]: the account's `checking` / `found` / `not_found` rows
-/// from SQLite, read on a blocking thread so the async runtime never blocks.
+/// The production [`UnknownSource`]: `orders::reconcile::unknown_statuses` (the one query
+/// path for unknown rows: `checking`, `not_found`, recently `found`), run on a blocking
+/// thread so the async runtime never blocks.
 pub fn unknown_from_db(db: Arc<Db>) -> UnknownSource {
     Arc::new(move |account_id| {
         let db = db.clone();
         Box::pin(async move {
-            let rows = tokio::task::spawn_blocking(move || {
-                db::list_unknown_orders(
-                    &db,
-                    &[
-                        UnknownState::Checking,
-                        UnknownState::Found,
-                        UnknownState::NotFound,
-                    ],
-                )
+            tokio::task::spawn_blocking(move || {
+                crate::orders::reconcile::unknown_statuses(&db, account_id)
             })
             .await
-            .map_err(|e| AppError::internal(format!("Unknown-order lookup failed: {e}")))??;
-            Ok(rows
-                .into_iter()
-                .filter(|r| r.account_id == account_id)
-                .filter_map(|r| {
-                    let state = match r.state {
-                        UnknownState::Checking => UnknownCheckState::Checking,
-                        UnknownState::Found => UnknownCheckState::Found,
-                        UnknownState::NotFound => UnknownCheckState::NotFound,
-                        UnknownState::Dismissed | UnknownState::Resubmitted => return None,
-                    };
-                    Some(UnknownOrderStatus {
-                        client_order_id: r.client_order_id,
-                        state,
-                    })
-                })
-                .collect())
+            .map_err(|e| AppError::internal(format!("Unknown-order lookup failed: {e}")))?
         })
     })
 }
@@ -293,6 +271,29 @@ pub async fn fetch_orders_page(
     })
 }
 
+/// The `order-update` payload for `account_id`: open orders, today's fills and unknown
+/// rows, fetched together. Shared by the poller and reconciliation
+/// (`orders::reconcile::order_update_event`) so both emit the same shape.
+pub async fn build_order_update(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+    unknown: &UnknownSource,
+    now: DateTime<Utc>,
+) -> Result<OrderUpdateEvent, AppError> {
+    let (open, recent_executions, unknown_rows) = tokio::try_join!(
+        fetch_open_orders(api, account_id),
+        fetch_today_executions(api, account_id, now),
+        unknown(account_id),
+    )?;
+    Ok(OrderUpdateEvent {
+        at: now.to_rfc3339(),
+        account_id,
+        open,
+        recent_executions,
+        unknown: unknown_rows,
+    })
+}
+
 /// One poll: open orders, today's fills and unknown rows for the selected account, then
 /// `order-update`. Updates `cadence` from the open orders. Skips the emit when nothing is
 /// selected, or when the account changed while the requests were in flight.
@@ -307,23 +308,12 @@ pub async fn poll_once(
         cadence.set_has_open(false);
         return Ok(());
     };
-    let now = Utc::now();
-    let (open, recent_executions, unknown_rows) = tokio::try_join!(
-        fetch_open_orders(api, account_id),
-        fetch_today_executions(api, account_id, now),
-        unknown(account_id),
-    )?;
+    let event = build_order_update(api, account_id, unknown, Utc::now()).await?;
     if selected() != Some(account_id) {
         return Ok(());
     }
-    cadence.set_has_open(!open.is_empty());
-    emit(&OrderUpdateEvent {
-        at: now.to_rfc3339(),
-        account_id,
-        open,
-        recent_executions,
-        unknown: unknown_rows,
-    });
+    cadence.set_has_open(!event.open.is_empty());
+    emit(&event);
     Ok(())
 }
 
@@ -369,6 +359,7 @@ mod tests {
     use crate::clearstreet::envelope::{Envelope, ResponseMetadata};
     use crate::clearstreet::models::OrderStatus;
     use crate::commands::accounts::tests::fixture;
+    use crate::db::{self, UnknownState};
     use crate::pollers::{HealthEmitter, HealthState, PollerHealth};
     use crate::safety::TradingGuard;
 

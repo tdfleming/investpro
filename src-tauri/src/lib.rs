@@ -13,17 +13,21 @@ pub mod safety;
 pub mod session;
 pub mod settings;
 pub mod state;
+#[cfg(test)]
+pub(crate) mod testing;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tauri::{Emitter as _, Manager};
 use tauri_plugin_store::StoreExt as _;
 
 use crate::clearstreet::{HttpClient, RateLimiter};
 use crate::keystore::KeyBackend;
+use crate::orders::reconcile::Reconciler;
 use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
 use crate::safety::live::{LiveTrading, LiveTradingChanged};
+use crate::safety::preview::{ContextCache, PreviewStore};
 use crate::session::{Emitter, KeyHolder, Session};
 use crate::settings::SettingsService;
 use crate::state::AppState;
@@ -85,12 +89,38 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     ));
 
+    // Preview tokens (SAFETY.md S-6): expire after 60 s, on a newer preview, and on any
+    // session change away from the account.
+    let preview_handle = handle.clone();
+    let previews = Arc::new(PreviewStore::new(Arc::new(move |event| {
+        if let Err(e) = preview_handle.emit("preview-invalidated", event) {
+            tracing::warn!(error = %e, "couldn't emit preview-invalidated");
+        }
+    })));
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
     let emit_live = live.clone();
+    let emit_previews = previews.clone();
+    // Set once the reconciler exists (it needs the HTTP client, which needs the session).
+    let reconciler_cell: Arc<OnceLock<Arc<Reconciler>>> = Arc::new(OnceLock::new());
+    let emit_reconciler = reconciler_cell.clone();
     let emit: Emitter = Arc::new(move |state| {
         session::apply_state_effects(state, &emit_pollers, &emit_live);
+        emit_previews.observe_session(state);
+        // SAFETY.md §5 step 5: resume checking unknown orders once connected (app start
+        // and every reconnect; rows already being checked are skipped).
+        if matches!(state, session::SessionState::Connected { .. })
+            && let Some(reconciler) = emit_reconciler.get()
+        {
+            let reconciler = reconciler.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = reconciler.resume().await {
+                    tracing::error!(error = %e.message, "couldn't resume unknown-order checks");
+                }
+            });
+        }
         if let Err(e) = emit_handle.emit("session-changed", state) {
             tracing::warn!(error = %e, "couldn't emit session-changed");
         }
@@ -118,6 +148,34 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     api.set_on_unauthorized(Arc::new(move || {
         session::handle_unauthorized(&hook_session, &hook_pollers, &hook_live);
     }));
+
+    // Reconciliation: every state change emits a fresh `order-update` for the selected
+    // account.
+    let order_handle = handle.clone();
+    let order_api = api.clone();
+    let order_db = db.clone();
+    let order_session = session.clone();
+    let reconciler = Arc::new(Reconciler::new(
+        api.clone(),
+        db.clone(),
+        Arc::new(move |account_id| {
+            if order_session.selected_account_id() != Some(account_id) {
+                return;
+            }
+            let (handle, api, db) = (order_handle.clone(), order_api.clone(), order_db.clone());
+            tauri::async_runtime::spawn(async move {
+                match orders::reconcile::order_update_event(api.as_ref(), &db, account_id).await {
+                    Ok(event) => {
+                        if let Err(e) = handle.emit("order-update", event) {
+                            tracing::warn!(error = %e, "couldn't emit order-update");
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e.message, "couldn't build order-update"),
+                }
+            });
+        }),
+    ));
+    let _ = reconciler_cell.set(reconciler.clone());
 
     let rl_handle = handle.clone();
     api.set_on_rate_limited(Arc::new(move |pause| {
@@ -185,6 +243,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         dialog: Arc::new(TauriConfirmDialog(handle)),
         live,
         db,
+        previews,
+        order_context: Arc::new(ContextCache::new()),
+        reconciler,
         settings,
         pollers,
         quotes,
@@ -232,7 +293,7 @@ pub fn run() {
             commands::accounts::get_positions,
             commands::accounts::get_portfolio_history,
             commands::accounts::get_executions,
-            commands::order_lists::list_orders,
+            commands::orders::list_orders,
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,
@@ -247,6 +308,12 @@ pub fn run() {
             commands::market::get_borrow_rate,
             commands::market::get_option_expiries,
             commands::market::get_option_chain,
+            commands::orders::validate_order,
+            commands::orders::preview_batch,
+            commands::orders::submit_batch,
+            commands::orders::check_unknown_order,
+            commands::orders::dismiss_unknown_order,
+            commands::orders::resubmit_unknown_order,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,

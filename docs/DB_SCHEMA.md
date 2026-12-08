@@ -126,6 +126,11 @@ pub fn insert_unknown_order(db: &Db, row: &UnknownOrder) -> Result<(), AppError>
 pub fn update_unknown_order_state(db: &Db, client_order_id: &str, state: UnknownState,
                                   broker_order_id: Option<&str>, attempts: u32) -> Result<(), AppError>;
 pub fn list_unknown_orders(db: &Db, states: &[UnknownState]) -> Result<Vec<UnknownOrder>, AppError>;
+pub fn get_unknown_order(db: &Db, client_order_id: &str) -> Result<Option<UnknownOrder>, AppError>;
+// Moves a row only if its current state is in `from`; returns whether it changed (P3-07).
+pub fn transition_unknown_order(db: &Db, client_order_id: &str, from: &[UnknownState],
+                                to: UnknownState, broker_order_id: Option<&str>, attempts: u32,
+                                last_error: Option<&str>) -> Result<bool, AppError>;
 
 pub fn insert_instruction(db: &Db, row: &OptionInstructionRow) -> Result<(), AppError>;
 pub fn update_instruction(db: &Db, client_instruction_id: &str, status: &str,

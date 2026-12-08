@@ -15,6 +15,7 @@ their name, e.g. `fn s7_short_blocked_when_hard_to_borrow()`.
 | S-2 | Nothing is submitted unless **live trading is on**, except cancels (single and all), which are always allowed. |
 | S-3 | Live trading is `false` at every app start. It is held in memory only (`AtomicBool` in app state), never persisted. Turning it on requires the native "Turn on live trading?" dialog returning the confirm button. |
 | S-4 | Every submit, replace, cancel, cancel-all and option instruction requires a native dialog (`tauri-plugin-dialog`, raised from Rust) where the user pressed the non-default (confirm) button. The default/Enter/Esc button is always the safe one. |
+| | **Known limitation (accepted by the user):** `tauri-plugin-dialog` 2.8 (rfd 0.17) can't choose the keyboard default or the Escape button, so the safe button is placed per OS (`button_slots` in `safety/dialog.rs`). **macOS:** Enter = first slot = the safe button; Escape works only on a button titled exactly "Cancel" (so it works for the submit dialog, whose safe label is "Cancel"; for other dialogs Escape does nothing and there is no close button). **Windows:** Enter = first slot = the safe button; Escape/close returns a result that is neither label, i.e. safe. **Linux (GTK 3):** no default button is set, so Enter presses whichever button has focus (possibly the confirm button: the remaining gap); Escape/close maps to the second slot, which holds the safe label. On every OS only a press of the exact confirm label confirms; anything else (Escape, close, unexpected result) is the safe outcome. Closing the gap needs an upstream plugin/rfd change or direct platform calls (a new dependency). |
 | S-5 | `submit_batch(token)` sends **exactly** the orders stored with that token at preview time: same count, same client IDs, same fields. The UI cannot pass orders to submit. |
 | S-6 | A preview token is single-use and expires 60 s after preview, or when `invalidate_preview` is triggered by any ticket edit, account switch, or 401. Expired/used tokens → `blocked`. |
 | S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. |
@@ -200,6 +201,9 @@ dialog's order line (`… · from Omni`).
 - `set_live_trading(false)`: store `false`, emit, audit `live_off`, invalidate nothing
   (previews just can't be submitted).
 - On 401, account switch, or `forget_key`: set to `false`.
+- On any API key paste (`connect_account`), even of the same key for the same account:
+  set to `false` (and drop preview tokens) before the pasted key is validated (user
+  decision, Phase 3).
 
 ---
 
