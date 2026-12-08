@@ -84,6 +84,13 @@ impl HttpClient {
         let http = reqwest::Client::builder()
             .user_agent(concat!("InvestPro/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
+            // S-12: no automatic resend of any kind. reqwest's default policy retries
+            // protocol NACKs (e.g. HTTP/2 REFUSED_STREAM); our own GET retry is the only
+            // retry, and it never touches POST/PATCH/DELETE.
+            .retry(reqwest::retry::never())
+            // A redirect would resend the request (a 307/308 even re-POSTs the body) to
+            // another URL. ClearStreet doesn't redirect API calls, so never follow one.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AppError::internal(format!("Couldn't create the HTTP client: {e}")))?;
         Ok(Self {
@@ -342,13 +349,17 @@ impl ClearStreetApi for HttpClient {
         guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError> {
-        if guard.is_none() && is_order_mutation(&method, path) {
+        // S-1 on what would actually be requested: the joined, normalised URL path (so
+        // `..`, `%2e%2e` or doubled slashes can't disguise an order endpoint), and on the
+        // raw string as well.
+        let url = self.url(path)?;
+        let mutation = is_order_mutation(&method, path) || is_order_mutation(&method, url.path());
+        if guard.is_none() && mutation {
             tracing::error!(%method, path, "order-changing request without TradingGuard blocked");
             return Err(AppError::blocked(
                 "Order changes can only be sent through the confirmation flow.",
             ));
         }
-        let url = self.url(path)?;
         let response = self
             .send_once(method.clone(), url, &[], body.as_ref(), timeout, guard)
             .await?;
@@ -510,6 +521,56 @@ mod tests {
             assert_eq!(err.kind, ErrorKind::Blocked, "{path}");
         }
         assert!(server.requests().is_empty(), "nothing may reach the server");
+    }
+
+    #[tokio::test]
+    async fn s1_dot_segments_cannot_disguise_an_order_mutation() {
+        let server = TestServer::start(vec![]).await;
+        let c = client(&server);
+        let cases = [
+            (Method::POST, "/v1/accounts/1/watchlists/../orders"),
+            (Method::POST, "/v1/accounts/1/x/%2e%2e/orders"),
+            (Method::POST, "/v1/accounts/1/x/.%2E/orders"),
+            (Method::DELETE, "/v1/accounts/1/orders/preview/../abc"),
+            (Method::PATCH, "/v1/accounts/1/orders/./abc"),
+            (Method::POST, "/v1/accounts/1/positions/x/../instructions"),
+        ];
+        for (method, path) in cases {
+            let err = c
+                .send_json(method, path, None, None, GET_TIMEOUT)
+                .await
+                .expect_err("blocked");
+            assert_eq!(err.kind, ErrorKind::Blocked, "{path}");
+        }
+        assert!(server.requests().is_empty(), "nothing may reach the server");
+    }
+
+    #[tokio::test]
+    async fn s12_redirects_are_not_followed() {
+        // A 307 would make reqwest re-POST the body to the new location.
+        let server = TestServer::start(vec![
+            Reply::status(307).with_header("Location", "/v1/elsewhere"),
+            Reply::status(308).with_header("Location", "/v1/elsewhere"),
+            ok(json!([])),
+        ])
+        .await;
+        let c = client(&server);
+        let res = c
+            .send_json(
+                Method::POST,
+                "/v1/watchlists",
+                Some(json!({ "name": "x" })),
+                None,
+                GET_TIMEOUT,
+            )
+            .await;
+        assert_eq!(server.requests().len(), 1, "redirect not followed");
+        assert_eq!(res.expect("passed through").http_status, 307);
+        let guard = crate::safety::test_support::guard();
+        let env = guarded_post(&c, &guard).await.expect("passed through");
+        assert_eq!(env.http_status, 308);
+        assert_eq!(server.requests().len(), 2);
+        assert_eq!(server.requests()[1].target, "/v1/accounts/1/orders");
     }
 
     fn guarded_post<'a>(
