@@ -228,6 +228,34 @@ describe("BatchPreview (UI_SPEC §5.4)", () => {
     expect(submitBatch).toHaveBeenCalledTimes(1); // never retried
   });
 
+  it("a Send again… preview never clears the batch's own drafts", async () => {
+    submitBatch.mockResolvedValue({ accepted: [], rejected: [], unknown: [] });
+    const s = useTicketStore.getState();
+    s.addToBatch({ draft: draft("a"), planned: [] });
+    s.setPreview(preview(), "resubmit");
+    await renderCard(true);
+    await userEvent.click(submitButton());
+    expect(submitBatch).toHaveBeenCalledWith("tok-1");
+    await waitFor(() => expect(useTicketStore.getState().previewStatus).toBe("used"));
+    expect(useTicketStore.getState().batch).toHaveLength(1);
+  });
+
+  it("an uncertain failure of a Send again… preview uses up the token but keeps the batch", async () => {
+    const err: AppError = { kind: "network", message: "Couldn't reach ClearStreet." };
+    submitBatch.mockRejectedValue(err);
+    const s = useTicketStore.getState();
+    s.addToBatch({ draft: draft("a"), planned: [] });
+    s.setPreview(preview(), "resubmit");
+    await renderCard(true);
+    await userEvent.click(submitButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't reach ClearStreet.");
+    expect(alert).not.toHaveTextContent(BATCH_CLEARED);
+    expect(useTicketStore.getState().previewStatus).toBe("used");
+    expect(useTicketStore.getState().batch).toHaveLength(1);
+    expect(submitBatch).toHaveBeenCalledTimes(1);
+  });
+
   it("a blocked submit keeps the batch and asks for a new preview", async () => {
     const err: AppError = { kind: "blocked", message: "Turn on live trading to submit." };
     submitBatch.mockRejectedValue(err);

@@ -28,6 +28,7 @@ use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
 use crate::safety::live::{LiveTrading, LiveTradingChanged};
 use crate::safety::preview::{ContextCache, PreviewStore};
+use crate::safety::replace::ReplaceStore;
 use crate::session::{Emitter, KeyHolder, Session};
 use crate::settings::SettingsService;
 use crate::state::AppState;
@@ -98,17 +99,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     })));
 
+    let replaces = Arc::new(ReplaceStore::new());
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
     let emit_live = live.clone();
     let emit_previews = previews.clone();
+    let emit_replaces = replaces.clone();
     // Set once the reconciler exists (it needs the HTTP client, which needs the session).
     let reconciler_cell: Arc<OnceLock<Arc<Reconciler>>> = Arc::new(OnceLock::new());
     let emit_reconciler = reconciler_cell.clone();
     let emit: Emitter = Arc::new(move |state| {
         session::apply_state_effects(state, &emit_pollers, &emit_live);
         emit_previews.observe_session(state);
+        emit_replaces.observe_session(state);
         // SAFETY.md §5 step 5: resume checking unknown orders once connected (app start
         // and every reconnect; rows already being checked are skipped).
         if matches!(state, session::SessionState::Connected { .. })
@@ -244,6 +249,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         live,
         db,
         previews,
+        replaces,
         order_context: Arc::new(ContextCache::new()),
         reconciler,
         settings,
@@ -311,6 +317,10 @@ pub fn run() {
             commands::orders::validate_order,
             commands::orders::preview_batch,
             commands::orders::submit_batch,
+            commands::orders::preview_replace,
+            commands::orders::submit_replace,
+            commands::orders::cancel_order,
+            commands::orders::cancel_all_orders,
             commands::orders::check_unknown_order,
             commands::orders::dismiss_unknown_order,
             commands::orders::resubmit_unknown_order,

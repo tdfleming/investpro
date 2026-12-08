@@ -6,7 +6,14 @@
 // `src/lib/ipc.ts`. The preview token is only ever handed back to `submit_batch`.
 
 import { create } from "zustand";
-import type { Instrument, OrderDraft, PlannedOrder, PreviewResult, Side } from "../../lib/types";
+import type {
+  Instrument,
+  Order,
+  OrderDraft,
+  PlannedOrder,
+  PreviewResult,
+  Side,
+} from "../../lib/types";
 
 /** SAFETY.md S-14: 1–50 orders per batch, counted after splitting. */
 export const MAX_BATCH = 50;
@@ -38,10 +45,25 @@ export type PreviewStatus =
   /** Token already handed to `submit_batch` (single use). */
   | "used";
 
+/**
+ * Where the current preview came from. `resubmit`: "Send again…" on an UNKNOWN row
+ * (`resubmit_unknown_order`); its orders are not the batch's drafts, so sending it must
+ * not clear the batch.
+ */
+export type PreviewOrigin = "batch" | "resubmit";
+
+/** Per-field `preview_batch` errors for one draft (`details` keyed "<draftId>.<field>"). */
+export type DraftFieldErrors = Record<string, Record<string, string>>;
+
 type TicketStore = {
   batch: BatchItem[];
   preview: PreviewResult | null;
   previewStatus: PreviewStatus;
+  previewOrigin: PreviewOrigin;
+  /** From the last failed `preview_batch`, by draftId then field; cleared on any batch change. */
+  draftErrors: DraftFieldErrors;
+  /** The open order the ticket is replacing (UI_SPEC §5.4 "Replace order" mode), if any. */
+  replaceTarget: Order | null;
   /** "Remove rejected" hides rejected rows; only READY orders are ever sent anyway. */
   hideRejected: boolean;
   /** Pending request from another screen; `nonce` changes on every request. */
@@ -50,7 +72,11 @@ type TicketStore = {
   /** Appends to the batch. Returns false (and changes nothing) if it would exceed 50. */
   addToBatch: (item: BatchItem) => boolean;
   removeFromBatch: (draftId: string) => void;
-  setPreview: (preview: PreviewResult) => void;
+  setPreview: (preview: PreviewResult, origin?: PreviewOrigin) => void;
+  /** Splits a `preview_batch` validation error's `details` onto the batch rows. */
+  setDraftErrors: (details: Record<string, string> | undefined) => void;
+  openReplace: (order: Order) => void;
+  closeReplace: () => void;
   /** Marks the preview expired. With a token, only if it is the current preview's token. */
   expirePreview: (token?: string) => void;
   markPreviewUsed: () => void;
@@ -70,10 +96,29 @@ export function batchOrderCount(batch: readonly BatchItem[]): number {
 
 let nonce = 0;
 
+/**
+ * `details` keyed "<draftId>.<field>" → `{ draftId: { field: message } }`. Keys without a
+ * draft id prefix are ignored (the error message is shown as a whole anyway).
+ */
+export function splitDraftErrors(details: Record<string, string> | undefined): DraftFieldErrors {
+  const out: DraftFieldErrors = {};
+  for (const [key, message] of Object.entries(details ?? {})) {
+    const dot = key.indexOf(".");
+    if (dot <= 0 || dot === key.length - 1) continue;
+    const draftId = key.slice(0, dot);
+    const field = key.slice(dot + 1);
+    out[draftId] = { ...out[draftId], [field]: message };
+  }
+  return out;
+}
+
 const INITIAL = {
   batch: [] as BatchItem[],
   preview: null,
   previewStatus: "expired" as PreviewStatus,
+  previewOrigin: "batch" as PreviewOrigin,
+  draftErrors: {} as DraftFieldErrors,
+  replaceTarget: null as Order | null,
   hideRejected: false,
   prefill: null,
 };
@@ -85,7 +130,13 @@ export const useTicketStore = create<TicketStore>((set, get) => ({
     const { batch } = get();
     if (batchOrderCount(batch) + Math.max(1, item.planned.length) > MAX_BATCH) return false;
     // Any change to the batch makes an existing preview meaningless.
-    set({ batch: [...batch, item], preview: null, previewStatus: "expired", hideRejected: false });
+    set({
+      batch: [...batch, item],
+      preview: null,
+      previewStatus: "expired",
+      hideRejected: false,
+      draftErrors: {},
+    });
     return true;
   },
 
@@ -95,9 +146,23 @@ export const useTicketStore = create<TicketStore>((set, get) => ({
       preview: null,
       previewStatus: "expired",
       hideRejected: false,
+      draftErrors: {},
     })),
 
-  setPreview: (preview) => set({ preview, previewStatus: "fresh", hideRejected: false }),
+  setPreview: (preview, origin = "batch") =>
+    set({
+      preview,
+      previewStatus: "fresh",
+      previewOrigin: origin,
+      hideRejected: false,
+      draftErrors: {},
+    }),
+
+  setDraftErrors: (details) => set({ draftErrors: splitDraftErrors(details) }),
+
+  openReplace: (order) => set({ replaceTarget: order }),
+
+  closeReplace: () => set({ replaceTarget: null }),
 
   expirePreview: (token) =>
     set((s) => {
@@ -124,7 +189,7 @@ export const useTicketStore = create<TicketStore>((set, get) => ({
       };
     }),
 
-  clearBatch: () => set({ batch: [], hideRejected: false }),
+  clearBatch: () => set({ batch: [], hideRejected: false, draftErrors: {} }),
 
   openTicket: (prefill) => {
     nonce += 1;

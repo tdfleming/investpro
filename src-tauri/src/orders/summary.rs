@@ -8,7 +8,7 @@
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::clearstreet::models::{
-    NewOrderRequest, OrderStrategy, OrderType, PositionIntent, Side, TimeInForce,
+    NewOrderRequest, Order, OrderStrategy, OrderType, PositionIntent, Side, TimeInForce,
     TrailingOffsetType,
 };
 use crate::orders::DraftSource;
@@ -137,9 +137,8 @@ fn intent_text(req: &NewOrderRequest) -> &'static str {
     }
 }
 
-/// `{SIDE} {QTY} {SYMBOL} {TYPE} {PRICE} {TIF} [{STRATEGY}] [EXT] {CLOSE|OPEN (short)}`.
-/// The symbol is exact (OSI spaces kept). Omni drafts end in ` · from Omni`.
-pub fn order_line(req: &NewOrderRequest, source: DraftSource, style: LineStyle) -> String {
+/// `{SIDE} {QTY} {SYMBOL} {TYPE} {PRICE} {TIF} [{STRATEGY}] [EXT]`.
+fn base_line(req: &NewOrderRequest) -> String {
     let mut parts = vec![
         side_text(req.side).to_string(),
         fmt_qty(req.quantity),
@@ -156,7 +155,13 @@ pub fn order_line(req: &NewOrderRequest, source: DraftSource, style: LineStyle) 
     if req.extended_hours == Some(true) {
         parts.push("EXT".to_string());
     }
-    let mut line = parts.join(" ");
+    parts.join(" ")
+}
+
+/// `{SIDE} {QTY} {SYMBOL} {TYPE} {PRICE} {TIF} [{STRATEGY}] [EXT] {CLOSE|OPEN (short)}`.
+/// The symbol is exact (OSI spaces kept). Omni drafts end in ` · from Omni`.
+pub fn order_line(req: &NewOrderRequest, source: DraftSource, style: LineStyle) -> String {
+    let mut line = base_line(req);
     match style {
         LineStyle::Summary => line.push_str(" \u{b7} "),
         LineStyle::Dialog => line.push(' '),
@@ -164,6 +169,42 @@ pub fn order_line(req: &NewOrderRequest, source: DraftSource, style: LineStyle) 
     line.push_str(intent_text(req));
     if source == DraftSource::Omni {
         line.push_str(" \u{b7} from Omni");
+    }
+    line
+}
+
+/// The fields of an existing order that the one-line description uses, as a request
+/// (no intent: orders don't report it).
+pub fn order_as_request(order: &Order) -> NewOrderRequest {
+    NewOrderRequest {
+        id: Some(order.client_order_id.clone()),
+        symbol: order.symbol.clone(),
+        instrument_id: order.instrument_id.clone(),
+        side: order.side,
+        quantity: order.quantity,
+        order_type: order.order_type,
+        time_in_force: order.time_in_force,
+        limit_price: order.limit_price,
+        stop_price: order.stop_price,
+        trailing_offset: order.trailing_offset,
+        trailing_offset_type: order.trailing_offset_type,
+        limit_offset: order.limit_offset,
+        expires_at: order.expires_at,
+        extended_hours: order.extended_hours,
+        strategy: order.strategy.clone(),
+        position_intent: None,
+    }
+}
+
+/// One line for an order ClearStreet already holds (cancel / replace dialogs, UI_SPEC
+/// §6.3): `BUY 10 TSLA LMT 48.00 DAY`, plus ` · 5 filled` when partly filled.
+pub fn existing_order_line(order: &Order) -> String {
+    let mut line = base_line(&order_as_request(order));
+    if order.filled_quantity > Decimal::ZERO {
+        line.push_str(&format!(
+            " \u{b7} {} filled",
+            fmt_qty(order.filled_quantity)
+        ));
     }
     line
 }

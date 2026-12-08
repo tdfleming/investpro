@@ -67,6 +67,31 @@ export function msUntilExpiry(expiresAt: string, now: number = Date.now()): numb
   return Math.max(0, Math.min(PREVIEW_TTL_MS, at - now));
 }
 
+/** Ticket labels (UI_SPEC §5.4) for `preview_batch` field-error keys. */
+const FIELD_LABELS: Record<string, string> = {
+  symbol: "Symbol",
+  side: "Side",
+  quantity: "Quantity",
+  orderType: "Order type",
+  limitPrice: "Limit price",
+  stopPrice: "Stop price",
+  trailingOffset: "Trailing offset",
+  trailingOffsetType: "Trailing offset type",
+  limitOffset: "Limit offset",
+  timeInForce: "Time in force",
+  expiresAt: "Expiry",
+  strategy: "Strategy",
+  dmaDestination: "Destination",
+  strategyStartAt: "Start time",
+  strategyEndAt: "End time",
+  extendedHours: "Extended hours",
+};
+
+/** Label for a field-error key; unknown keys are shown as they are. */
+export function fieldLabel(field: string): string {
+  return FIELD_LABELS[field] ?? field;
+}
+
 /** Drops a leading minus: the label ("Cost"/"Proceeds") already says which way. */
 function unsigned(value: string): string {
   return value.replace(/^\s*[-−]/, "");
@@ -169,6 +194,7 @@ export function BatchPreview() {
   const removeRejected = useTicketStore((s) => s.removeRejected);
   const removeFromBatch = useTicketStore((s) => s.removeFromBatch);
   const clearBatch = useTicketStore((s) => s.clearBatch);
+  const draftErrors = useTicketStore((s) => s.draftErrors);
   const liveOn = useLiveTrading();
 
   const [submitting, setSubmitting] = useState(false);
@@ -207,7 +233,7 @@ export function BatchPreview() {
         : undefined;
 
   async function onSubmit() {
-    const { preview: p, previewStatus } = useTicketStore.getState();
+    const { preview: p, previewStatus, previewOrigin: origin } = useTicketStore.getState();
     if (!p || previewStatus !== "fresh" || !liveOn || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
@@ -216,7 +242,8 @@ export function BatchPreview() {
     try {
       const result = await submitBatch(p.token);
       markPreviewUsed();
-      clearBatch();
+      // A "Send again…" preview holds none of the batch's drafts: keep the batch.
+      if (origin === "batch") clearBatch();
       setOutcome({ token: p.token, result });
     } catch (e) {
       const err = toAppError(e);
@@ -231,8 +258,15 @@ export function BatchPreview() {
       } else {
         // We can't be sure nothing went out: never leave the same batch one click away.
         markPreviewUsed();
-        clearBatch();
-        setError({ token: p.token, error: { ...err, message: `${err.message} ${BATCH_CLEARED}` } });
+        if (origin === "batch") {
+          clearBatch();
+          setError({
+            token: p.token,
+            error: { ...err, message: `${err.message} ${BATCH_CLEARED}` },
+          });
+        } else {
+          setError({ token: p.token, error: err });
+        }
       }
     } finally {
       submittingRef.current = false;
@@ -316,6 +350,15 @@ export function BatchPreview() {
                   <div className="flex min-w-0 flex-col gap-0.5">
                     {lines.map((line, i) => (
                       <Summary key={i}>{line}</Summary>
+                    ))}
+                    {Object.entries(draftErrors[item.draft.draftId] ?? {}).map(([field, msg]) => (
+                      <span
+                        key={field}
+                        className="text-[12px] text-loss-text"
+                        data-testid="batch-row-error"
+                      >
+                        {fieldLabel(field)}: {msg}
+                      </span>
                     ))}
                   </div>
                   <Button

@@ -1,23 +1,49 @@
 //! `commands/orders.rs` group (docs/IPC.md). Thin wrappers: everything that decides what
 //! is sent lives in `crate::safety` (preview, submit) and `crate::orders` (reconcile).
-//! `list_orders` only reads; its service lives in `pollers::orders`, shared with the
-//! orders poller.
-//!
-//! TODO(P3-07 follow-up): `list_orders` should include local UNKNOWN rows from SQLite with
-//! `status: 'UNKNOWN'` (IPC.md). Until then they reach the UI via `order-update.unknown`.
+//! `list_orders` only reads: one ClearStreet page (`pollers::orders`, shared with the
+//! orders poller) plus, on the first `open`/`all` page, the local UNKNOWN rows
+//! (`orders::reconcile::list_orders_page`).
 
 use chrono::Utc;
 use serde::Deserialize;
 use tauri::State;
 
+use crate::clearstreet::models::Order;
 use crate::commands::live::selected_account as selected_account_info;
 use crate::error::AppError;
 use crate::orders::OrderDraft;
-use crate::orders::reconcile::CheckResult;
-use crate::pollers::orders::{OrderListStatus, OrderPage, fetch_orders_page};
+use crate::orders::reconcile::{CheckResult, list_orders_page};
+use crate::pollers::orders::{OrderListStatus, OrderPage};
+use crate::safety::cancel::{self, CancelAllResult, CancelDeps};
 use crate::safety::preview::{self, PreviewDeps, PreviewResult, ValidationResult};
+use crate::safety::replace::{self, ReplaceChanges, ReplaceDeps, ReplacePreview};
 use crate::safety::submit::{self, SubmitDeps, SubmitResult};
 use crate::state::AppState;
+
+/// Shown while a newly pasted key is still being validated (guarded actions wait).
+pub const MSG_KEY_VALIDATING: &str = "Checking your new API key…";
+
+/// Guarded order changes are refused while a pasted key is being validated.
+fn refuse_while_validating(state: &AppState) -> Result<(), AppError> {
+    if state.session.is_validating() {
+        Err(AppError::blocked(MSG_KEY_VALIDATING))
+    } else {
+        Ok(())
+    }
+}
+
+/// The selected account "now", for the re-check after a dialog closes. `None` while a
+/// pasted key is being validated, so nothing is sent then either.
+fn current_account_fn(state: &AppState) -> impl Fn() -> Option<i64> + Send + Sync + use<> {
+    let session = state.session.clone();
+    move || {
+        if session.is_validating() {
+            None
+        } else {
+            session.selected_account_id()
+        }
+    }
+}
 
 fn selected_account(state: &AppState) -> Result<i64, AppError> {
     state
@@ -36,7 +62,8 @@ pub struct OrderListFilter {
     pub page_token: Option<String>,
 }
 
-/// One page of the selected account's orders (read-only).
+/// One page of the selected account's orders (read-only). The first `open`/`all` page
+/// starts with local UNKNOWN rows (status `UNKNOWN`).
 #[tauri::command]
 pub async fn list_orders(
     filter: Option<OrderListFilter>,
@@ -45,8 +72,9 @@ pub async fn list_orders(
     let filter = filter.unwrap_or_default();
     let status = OrderListStatus::parse(filter.status.as_deref())?;
     let account_id = selected_account(&state)?;
-    fetch_orders_page(
+    list_orders_page(
         state.api.as_ref(),
+        &state.db,
         account_id,
         status,
         filter.page_token,
@@ -121,6 +149,82 @@ pub async fn submit_batch(
         },
         &token,
     )
+    .await
+}
+
+/// Reads the order, validates `changes` against its type and stores the exact PATCH body
+/// under a one-time token. Sends nothing.
+#[tauri::command]
+pub async fn preview_replace(
+    order_id: String,
+    changes: ReplaceChanges,
+    state: State<'_, AppState>,
+) -> Result<ReplacePreview, AppError> {
+    refuse_while_validating(&state)?;
+    let account_id = selected_account(&state)?;
+    replace::preview_replace(
+        state.api.as_ref(),
+        &state.replaces,
+        account_id,
+        &order_id,
+        &changes,
+    )
+    .await
+}
+
+/// Gate: live trading on → token valid → native dialog → one `PATCH …/orders/{id}`.
+#[tauri::command]
+pub async fn submit_replace(token: String, state: State<'_, AppState>) -> Result<Order, AppError> {
+    refuse_while_validating(&state)?;
+    let account_id = selected_account(&state)?;
+    let current_account = current_account_fn(&state);
+    replace::submit_replace(
+        &ReplaceDeps {
+            api: state.api.as_ref(),
+            store: &state.replaces,
+            live: &state.live,
+            dialog: state.dialog.clone(),
+            db: state.db.clone(),
+            account_id,
+            current_account: &current_account,
+        },
+        &token,
+    )
+    .await
+}
+
+/// Native dialog → one `DELETE …/orders/{id}`. Allowed with live trading off (S-2).
+#[tauri::command]
+pub async fn cancel_order(order_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    refuse_while_validating(&state)?;
+    let account_id = selected_account(&state)?;
+    let current_account = current_account_fn(&state);
+    cancel::cancel_order(
+        &CancelDeps {
+            api: state.api.as_ref(),
+            dialog: state.dialog.clone(),
+            db: state.db.clone(),
+            account_id,
+            current_account: &current_account,
+        },
+        &order_id,
+    )
+    .await
+}
+
+/// Native dialog → one `DELETE …/orders`. Allowed with live trading off (S-2).
+#[tauri::command]
+pub async fn cancel_all_orders(state: State<'_, AppState>) -> Result<CancelAllResult, AppError> {
+    refuse_while_validating(&state)?;
+    let account_id = selected_account(&state)?;
+    let current_account = current_account_fn(&state);
+    cancel::cancel_all_orders(&CancelDeps {
+        api: state.api.as_ref(),
+        dialog: state.dialog.clone(),
+        db: state.db.clone(),
+        account_id,
+        current_account: &current_account,
+    })
     .await
 }
 

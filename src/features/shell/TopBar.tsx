@@ -31,7 +31,7 @@ export function TopBar() {
         {/* Live trading toggle (UI_SPEC §6.1) */}
         <LiveToggle />
 
-        {/* Cancel all kill switch with the open-order count (UI_SPEC §4; click wired in P3-10) */}
+        {/* Cancel all kill switch with the open-order count (UI_SPEC §4; Rust raises the native dialog) */}
         <CancelAllButton />
 
         {/* Omni AI dock button placeholder (enabled in Phase 4) */}

@@ -26,12 +26,16 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
+use rust_decimal::Decimal;
+
 use crate::clearstreet::ClearStreetApi;
+use crate::clearstreet::models::{NewOrderRequest, Order, OrderStatus};
 use crate::db::{self, AuditAction, Db, UnknownOrder, UnknownState};
 use crate::error::{AppError, ErrorKind};
 use crate::orders::OrderDraft;
 use crate::pollers::orders::{
-    OrderUpdateEvent, UnknownCheckState, UnknownOrderStatus, build_order_update, unknown_from_db,
+    OrderListStatus, OrderPage, OrderUpdateEvent, UnknownCheckState, UnknownOrderStatus,
+    build_order_update, fetch_orders_page, unknown_from_db,
 };
 use crate::safety::audit;
 use crate::safety::preview::{PreviewDeps, PreviewResult, preview_batch};
@@ -148,6 +152,103 @@ pub async fn order_update_event(
     account_id: i64,
 ) -> Result<OrderUpdateEvent, AppError> {
     build_order_update(api, account_id, &unknown_from_db(db.clone()), Utc::now()).await
+}
+
+/// An `Order`-shaped row for an unknown outcome (IPC.md `list_orders`): the stored request
+/// with status `UNKNOWN`, nothing filled. `id` is the client ID (there is no broker id).
+/// `None` if the stored request can't be read.
+fn unknown_as_order(row: &UnknownOrder) -> Option<Order> {
+    let req: NewOrderRequest = match serde_json::from_str(&row.request_json) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, client_order_id = %row.client_order_id, "stored request unreadable; not listed");
+            return None;
+        }
+    };
+    Some(Order {
+        id: row.client_order_id.clone(),
+        client_order_id: row.client_order_id.clone(),
+        account_id: row.account_id,
+        symbol: req.symbol,
+        instrument_id: req.instrument_id,
+        instrument_type: None,
+        side: req.side,
+        status: OrderStatus::Unknown,
+        order_type: req.order_type,
+        time_in_force: req.time_in_force,
+        quantity: req.quantity,
+        filled_quantity: Decimal::ZERO,
+        leaves_quantity: req.quantity,
+        average_fill_price: None,
+        limit_price: req.limit_price,
+        stop_price: req.stop_price,
+        limit_offset: req.limit_offset,
+        trailing_offset: req.trailing_offset,
+        trailing_offset_type: req.trailing_offset_type,
+        trailing_limit_px: None,
+        trailing_stop_px: None,
+        trailing_watermark_px: None,
+        trailing_watermark_ts: None,
+        strategy: req.strategy,
+        extended_hours: req.extended_hours,
+        expires_at: req.expires_at,
+        releases_at: None,
+        details: vec![],
+        venue: String::new(),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        underlying_instrument_id: None,
+        underlying_instrument_type: None,
+    })
+}
+
+/// The account's `checking` and `not_found` rows as `UNKNOWN` orders, newest first
+/// (never `found`: those are real orders now; never `dismissed` / `resubmitted`).
+/// Blocking SQLite read.
+pub fn unknown_order_rows(db: &Db, account_id: i64) -> Result<Vec<Order>, AppError> {
+    let mut rows: Vec<UnknownOrder> =
+        db::list_unknown_orders(db, &[UnknownState::Checking, UnknownState::NotFound])?
+            .into_iter()
+            .filter(|o| o.account_id == account_id)
+            .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+    Ok(rows.iter().filter_map(unknown_as_order).collect())
+}
+
+/// Service behind `list_orders` (IPC.md): one page from ClearStreet; for `open` and `all`,
+/// the **first** page also starts with the local `UNKNOWN` rows. Page tokens are
+/// ClearStreet's and unaffected. If SQLite can't be read the API page is returned alone.
+pub async fn list_orders_page(
+    api: &dyn ClearStreetApi,
+    db: &Arc<Db>,
+    account_id: i64,
+    status: OrderListStatus,
+    page_token: Option<String>,
+    now: chrono::DateTime<Utc>,
+) -> Result<OrderPage, AppError> {
+    let first_page = page_token.as_deref().is_none_or(str::is_empty);
+    let mut page = fetch_orders_page(api, account_id, status, page_token, now).await?;
+    if !first_page || status == OrderListStatus::Today {
+        return Ok(page);
+    }
+    let db = db.clone();
+    match blocking(move || unknown_order_rows(&db, account_id)).await {
+        Ok(mut rows) => {
+            // Already listed by ClearStreet (found meanwhile): show the real order only.
+            rows.retain(|r| {
+                !page
+                    .items
+                    .iter()
+                    .any(|o| o.client_order_id == r.client_order_id)
+            });
+            rows.append(&mut page.items);
+            page.items = rows;
+        }
+        Err(e) => {
+            tracing::warn!(error = %e.message, "couldn't read unknown orders for list_orders")
+        }
+    }
+    Ok(page)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -686,6 +787,145 @@ mod tests {
         while !h.rec.in_flight().is_empty() {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+    }
+
+    fn insert_request(h: &H, id: &str, state: UnknownState, request: serde_json::Value) {
+        let now = Utc::now();
+        db::insert_unknown_order(
+            &h.db,
+            &UnknownOrder {
+                client_order_id: id.into(),
+                account_id: ACCOUNT,
+                draft_json: serde_json::to_string(&limit_buy()).expect("json"),
+                request_json: request.to_string(),
+                summary: "BUY 3 AAPL LMT 100.50 DAY · OPEN".into(),
+                state,
+                attempts: 0,
+                broker_order_id: None,
+                last_error: None,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .expect("insert");
+    }
+
+    fn limit_request(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "symbol": "AAPL", "side": "BUY", "quantity": "3", "order_type": "LIMIT",
+            "limit_price": "100.50", "time_in_force": "DAY", "position_intent": "OPEN"
+        })
+    }
+
+    #[tokio::test]
+    async fn list_orders_prepends_unknown_rows_on_the_first_page_only() {
+        let h = harness(
+            FakeApi::new().with_open_orders(vec![order("ip-open", "XLE", "SELL", "1", "NEW")]),
+        );
+        insert_request(
+            &h,
+            "ip-chk",
+            UnknownState::Checking,
+            limit_request("ip-chk"),
+        );
+        insert_request(&h, "ip-nf", UnknownState::NotFound, limit_request("ip-nf"));
+        insert_request(
+            &h,
+            "ip-found",
+            UnknownState::Found,
+            limit_request("ip-found"),
+        );
+        insert_request(
+            &h,
+            "ip-dis",
+            UnknownState::Dismissed,
+            limit_request("ip-dis"),
+        );
+        insert_request(
+            &h,
+            "ip-bad",
+            UnknownState::Checking,
+            serde_json::json!({"id": "ip-bad"}),
+        );
+
+        for status in [OrderListStatus::Open, OrderListStatus::All] {
+            let page = list_orders_page(h.api.as_ref(), &h.db, ACCOUNT, status, None, Utc::now())
+                .await
+                .expect("page");
+            let ids: Vec<&str> = page
+                .items
+                .iter()
+                .map(|o| o.client_order_id.as_str())
+                .collect();
+            assert_eq!(ids.len(), 3, "{ids:?}");
+            assert!(ids[..2].contains(&"ip-chk") && ids[..2].contains(&"ip-nf"));
+            assert_eq!(ids[2], "ip-open");
+            let unknown = &page.items[0];
+            assert_eq!(unknown.status, OrderStatus::Unknown);
+            assert_eq!(unknown.id, unknown.client_order_id);
+            assert_eq!(unknown.symbol.as_deref(), Some("AAPL"));
+            assert_eq!(unknown.quantity, Decimal::new(3, 0));
+            assert_eq!(unknown.filled_quantity, Decimal::ZERO);
+            assert_eq!(unknown.limit_price, Some(Decimal::new(10050, 2)));
+            let json = serde_json::to_value(unknown).expect("json");
+            assert_eq!(json["status"], "UNKNOWN");
+        }
+        // Later pages and the "today" filter are ClearStreet's only.
+        let next = list_orders_page(
+            h.api.as_ref(),
+            &h.db,
+            ACCOUNT,
+            OrderListStatus::All,
+            Some("p2".into()),
+            Utc::now(),
+        )
+        .await
+        .expect("page 2");
+        assert!(next.items.iter().all(|o| o.status != OrderStatus::Unknown));
+        let today = list_orders_page(
+            h.api.as_ref(),
+            &h.db,
+            ACCOUNT,
+            OrderListStatus::Today,
+            None,
+            Utc::now(),
+        )
+        .await
+        .expect("today");
+        assert!(today.items.iter().all(|o| o.status != OrderStatus::Unknown));
+        assert!(h.api.calls().iter().all(|c| c.method == Method::GET));
+    }
+
+    #[tokio::test]
+    async fn list_orders_does_not_repeat_an_unknown_row_clearstreet_lists() {
+        let h = harness(
+            FakeApi::new().with_open_orders(vec![order("ip-chk", "AAPL", "BUY", "3", "NEW")]),
+        );
+        insert_request(
+            &h,
+            "ip-chk",
+            UnknownState::Checking,
+            limit_request("ip-chk"),
+        );
+        let page = list_orders_page(
+            h.api.as_ref(),
+            &h.db,
+            ACCOUNT,
+            OrderListStatus::Open,
+            None,
+            Utc::now(),
+        )
+        .await
+        .expect("page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].status, OrderStatus::New);
+    }
+
+    #[test]
+    fn api_unknown_status_is_never_the_local_one() {
+        let s: OrderStatus = serde_json::from_value(serde_json::json!("UNKNOWN")).expect("parses");
+        assert_eq!(s, OrderStatus::Other);
+        assert!(!OrderStatus::Unknown.is_open());
     }
 
     #[tokio::test(start_paused = true)]
