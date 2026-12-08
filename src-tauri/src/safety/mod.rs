@@ -3,6 +3,7 @@
 //! proof-of-gate token the HTTP client demands for those requests (SAFETY.md S-1).
 
 pub mod dialog;
+pub mod live;
 
 /// Passed to `ClearStreetApi::send_json` for order-changing requests. Its field is
 /// private and its constructor is visible only inside `safety`, so no other module can

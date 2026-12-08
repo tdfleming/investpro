@@ -36,6 +36,15 @@ export const updateSettings = (patch: SettingsPatch) =>
 export const openChartWindow = (symbol: string, exchange: string, interval?: string) =>
   invoke<void>("open_chart_window", { symbol, exchange, interval });
 
+// commands/live.rs
+export const getLiveTrading = () => invoke<boolean>("get_live_trading");
+/**
+ * `true` makes Rust raise the native "Turn on live trading?" dialog; rejects with
+ * `cancelled_by_user` if the safe button is pressed. `false` turns it off, no dialog.
+ * The UI shows the value from the `live-trading-changed` event, not from this result.
+ */
+export const setLiveTrading = (on: boolean) => invoke<boolean>("set_live_trading", { on });
+
 // commands/session.rs
 export const getSessionState = () => invoke<SessionState>("get_session_state");
 export const connectAccount = (key: string) => invoke<SessionState>("connect_account", { key });
