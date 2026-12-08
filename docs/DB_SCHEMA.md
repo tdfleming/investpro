@@ -126,7 +126,8 @@ start every remaining `pending_send` row (the app stopped during the request) be
 ## Retention
 - `audit_log`: keep forever (it's small). Settings has no "clear" for it in v1.
 - `unknown_orders`: rows in `found`/`dismissed`/`resubmitted` older than 30 days are
-  deleted at startup.
+  deleted at startup (`db::prune`, on a blocking thread; a failure is only logged). Rows in
+  `pending_send`/`checking`/`not_found` are never pruned.
 - `option_instructions`: keep 1 year.
 
 ## Rust API (`db.rs`)

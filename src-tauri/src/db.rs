@@ -721,8 +721,10 @@ pub fn kv_set(db: &Db, key: &str, value: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Retention (DB_SCHEMA.md): finished unknown orders after 30 days, instructions after a
-/// year. The audit log is kept forever.
+/// Retention (DB_SCHEMA.md): finished unknown orders (`found`, `dismissed`,
+/// `resubmitted`) after 30 days, instructions after a year. Rows still in play
+/// (`pending_send`, `checking`, `not_found`) and the audit log are kept forever. Called
+/// once at startup (`lib.rs`, on a blocking thread).
 pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
     let conn = db.conn()?;
     let unknown_cutoff = ts(now - chrono::Duration::days(UNKNOWN_ORDER_RETENTION_DAYS));
@@ -1106,6 +1108,23 @@ mod tests {
         insert_unknown_order(&db, &unknown("old-found", UnknownState::Found, old)).expect("i");
         insert_unknown_order(&db, &unknown("old-checking", UnknownState::Checking, old))
             .expect("i");
+        // Rows still in play are never pruned, however old.
+        for (id, state) in [
+            ("old-pending", UnknownState::PendingSend),
+            ("old-not-found", UnknownState::NotFound),
+        ] {
+            insert_unknown_order(&db, &unknown(id, state, old - chrono::Duration::days(400)))
+                .expect("i");
+        }
+        insert_unknown_order(&db, &unknown("old-dismissed", UnknownState::Dismissed, old))
+            .expect("i");
+        insert_unknown_order(
+            &db,
+            &unknown("old-resubmitted", UnknownState::Resubmitted, old),
+        )
+        .expect("i");
+        insert_unknown_order(&db, &unknown("recent-found", UnknownState::Found, recent))
+            .expect("i");
         insert_unknown_order(
             &db,
             &unknown("recent-dismissed", UnknownState::Dismissed, recent),
@@ -1120,15 +1139,37 @@ mod tests {
 
         prune(&db, now).expect("prune");
 
-        let left: Vec<String> = list_unknown_orders(&db, &[])
+        let mut left: Vec<String> = list_unknown_orders(&db, &[])
             .expect("list")
             .into_iter()
             .map(|o| o.client_order_id)
             .collect();
+        left.sort();
         assert_eq!(
             left,
-            vec!["old-checking".to_string(), "recent-dismissed".to_string()]
+            vec![
+                "old-checking".to_string(),
+                "old-not-found".to_string(),
+                "old-pending".to_string(),
+                "recent-dismissed".to_string(),
+                "recent-found".to_string(),
+            ]
         );
+        // The audit log is never pruned.
+        audit(
+            &db,
+            &AuditEntry {
+                at: now - chrono::Duration::days(4000),
+                account_id: Some(19816),
+                action: AuditAction::Cancel,
+                token: None,
+                client_ids: vec![],
+                summary: None,
+            },
+        )
+        .expect("audit");
+        prune(&db, now).expect("prune again");
+        assert_eq!(audit_rows(&db).len(), 1);
         let ins: Vec<String> = list_instructions(&db, 19816)
             .expect("list")
             .into_iter()

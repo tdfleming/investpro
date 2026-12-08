@@ -70,6 +70,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY.md §5: orders whose POST was interrupted by the app stopping are unknown;
     // they are reconciled once the session connects (`Reconciler::resume`).
     db::recover_pending_sends(&db, chrono::Utc::now())?;
+    // DB_SCHEMA.md § Retention: drop old finished rows, off the async runtime. Never
+    // touches `pending_send` / `checking` / `not_found` rows or the audit log; a failure is
+    // only logged (the app works the same with a few extra old rows).
+    let prune_db = db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = db::prune(&prune_db, chrono::Utc::now()) {
+            tracing::warn!(error = %e.message, "couldn't prune the local database");
+        }
+    });
 
     // Live trading: off at every start, memory only (SAFETY.md S-3, §7).
     let live_handle = handle.clone();
