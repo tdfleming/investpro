@@ -11,13 +11,17 @@ import type {
   InstrumentCore,
   MarketHoursDetail,
   OptionChain,
+  OrderDraft,
   OrderListFilter,
   OrderPage,
   PortfolioHistorySegment,
   Position,
+  PreviewResult,
   SessionState,
   Settings,
   SettingsPatch,
+  SubmitResult,
+  ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
 } from "./types";
@@ -46,6 +50,20 @@ export const getLiveTrading = () => invoke<boolean>("get_live_trading");
  * The UI shows the value from the `live-trading-changed` event, not from this result.
  */
 export const setLiveTrading = (on: boolean) => invoke<boolean>("set_live_trading", { on });
+
+// commands/orders.rs (the gate: only `submit_batch` can send, and only after Rust's
+// native confirmation dialog; the UI never passes orders to submit, only a token)
+/** Never rejects for bad input: returns `ok: false` with field errors. Debounce 250 ms. */
+export const validateOrder = (draft: OrderDraft) =>
+  invoke<ValidationResult>("validate_order", { draft });
+/** 1–50 drafts. Sends nothing (POST …/orders/preview); returns a one-time 60 s token. */
+export const previewBatch = (drafts: OrderDraft[]) =>
+  invoke<PreviewResult>("preview_batch", { drafts });
+/**
+ * Rust checks live trading + the token, then raises the native "Send n live order(s)?"
+ * dialog; the safe button rejects with `cancelled_by_user`. Never retried.
+ */
+export const submitBatch = (token: string) => invoke<SubmitResult>("submit_batch", { token });
 
 // commands/session.rs
 export const getSessionState = () => invoke<SessionState>("get_session_state");

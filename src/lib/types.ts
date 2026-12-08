@@ -118,6 +118,100 @@ export type OrderDraft = {
   source: "ticket" | "omni";
 };
 
+/** Why a short is refused (IPC.md `ShortAnalysis.blockReason`). */
+export type ShortBlockReason =
+  | "hard_to_borrow"
+  | "not_shortable"
+  | "short_prohibited"
+  | "cash_account"
+  | "unknown_shortability"
+  /** SHORTS_ENABLED = false (until Phase 6). */
+  | "shorts_disabled";
+
+/** IPC.md `ShortAnalysis`. Quantities are decimal strings. */
+export type ShortAnalysis = {
+  heldLong: string;
+  openSellQty: string;
+  /** Quantity this draft would open short ("0" if none). */
+  shortQty: string;
+  /** Quantity that closes the long. */
+  closeQty: string;
+  allowed: boolean;
+  blockReason?: ShortBlockReason;
+  shortableAttribute?: "EASY_TO_BORROW" | "HARD_TO_BORROW" | "NOT_SHORTABLE" | null;
+  /** Snapshot short_sale_restricted (Rule 201). null = unknown. */
+  rule201: boolean | null;
+  /** Percent string from /locates/rates. */
+  borrowRate?: string;
+};
+
+/** One API order Rust will actually send, after splitting (IPC.md `PlannedOrder`). */
+export type PlannedOrder = {
+  draftId: string;
+  /** "ip-<uuidv7>", sent as `id`. */
+  clientOrderId: string;
+  side: Side;
+  quantity: string;
+  positionIntent: PositionIntent;
+  /** "SELL 40 XLE LMT 89.40 DAY · CLOSE" */
+  summary: string;
+};
+
+/** Result of `validate_order` (IPC.md `ValidationResult`). */
+export type ValidationResult = {
+  ok: boolean;
+  /** Keys are OrderDraft field names. */
+  fieldErrors: Record<string, string>;
+  /** 1 or 2 entries when ok. */
+  planned: PlannedOrder[];
+  /** null for BUY / non-equity. */
+  short: ShortAnalysis | null;
+};
+
+/** One row of a preview (IPC.md `PreviewEntry`). */
+export type PreviewEntry =
+  | {
+      clientOrderId: string;
+      draftId: string;
+      ok: true;
+      summary: string;
+      netAmount: string;
+      grossAmount: string;
+      buyingPowerAfter: string;
+      buyingPowerChange: string;
+      equityAfter: string;
+      /** preview.errors (warnings) */
+      errors: { type: string; description: string }[];
+    }
+  | {
+      clientOrderId: string;
+      draftId: string;
+      ok: false;
+      summary: string;
+      errorType: string;
+      errorMessage: string;
+    };
+
+/** Result of `preview_batch` (IPC.md `PreviewResult`). */
+export type PreviewResult = {
+  /** One-time; expires at expiresAt or on any edit. */
+  token: string;
+  /** ISO, now + 60 s. */
+  expiresAt: string;
+  entries: PreviewEntry[];
+  readyCount: number;
+  rejectedCount: number;
+};
+
+/** Result of `submit_batch` (IPC.md `SubmitResult`). */
+export type SubmitResult = {
+  accepted: { clientOrderId: string; orderId: string; status: string }[];
+  rejected: { clientOrderId: string; errorType: string; message: string }[];
+  /** Timed out: reconciliation running. */
+  unknown: { clientOrderId: string }[];
+  requestId?: string;
+};
+
 export type Settings = {
   density: "compact" | "comfortable";
   defaultOrderType: OrderType;
