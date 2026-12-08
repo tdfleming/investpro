@@ -51,6 +51,12 @@ type TicketStore = {
   addToBatch: (item: BatchItem) => boolean;
   removeFromBatch: (draftId: string) => void;
   setPreview: (preview: PreviewResult) => void;
+  /**
+   * Stores a preview only if the batch is still exactly `previewed` (the array that was
+   * sent to `preview_batch`). If the batch changed while the preview was in flight, the
+   * result is discarded and the preview stays expired. Returns whether it was stored.
+   */
+  setPreviewFor: (previewed: readonly BatchItem[], preview: PreviewResult) => boolean;
   /** Marks the preview expired. With a token, only if it is the current preview's token. */
   expirePreview: (token?: string) => void;
   markPreviewUsed: () => void;
@@ -98,6 +104,16 @@ export const useTicketStore = create<TicketStore>((set, get) => ({
     })),
 
   setPreview: (preview) => set({ preview, previewStatus: "fresh", hideRejected: false }),
+
+  setPreviewFor: (previewed, preview) => {
+    // Every batch change replaces the array, so identity means "unchanged".
+    if (get().batch !== previewed) {
+      set({ preview: null, previewStatus: "expired", hideRejected: false });
+      return false;
+    }
+    set({ preview, previewStatus: "fresh", hideRejected: false });
+    return true;
+  },
 
   expirePreview: (token) =>
     set((s) => {

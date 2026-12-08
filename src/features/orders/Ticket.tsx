@@ -263,7 +263,7 @@ export function Ticket() {
 
   const batch = useTicketStore((s) => s.batch);
   const addToBatch = useTicketStore((s) => s.addToBatch);
-  const setPreview = useTicketStore((s) => s.setPreview);
+  const setPreviewFor = useTicketStore((s) => s.setPreviewFor);
   const expirePreview = useTicketStore((s) => s.expirePreview);
   const prefill = useTicketStore((s) => s.prefill);
   const consumePrefill = useTicketStore((s) => s.consumePrefill);
@@ -454,7 +454,9 @@ export function Ticket() {
       }
       if (items.length === 0) return;
       const result = await previewBatch(items.map((i) => i.draft));
-      setPreview(result);
+      // The batch may have changed while Rust was previewing: then this preview no
+      // longer matches what's on screen and is discarded (stays expired).
+      setPreviewFor(items, result);
     } catch (e) {
       setActionError(toAppError(e));
     } finally {
