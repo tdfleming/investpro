@@ -657,6 +657,94 @@ mod tests {
         assert_eq!(server.requests().len(), 1);
     }
 
+    /// SAFETY.md S-15 / §8: real requests (success and error paths) through the app's own
+    /// log layer, at TRACE for every crate (reqwest, hyper…): the key never shows up.
+    #[tokio::test]
+    async fn s15_key_not_in_logs() {
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        const KEY: &str = "fake-s15-key.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl";
+
+        let buf = crate::logging::test_support::Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            crate::logging::fmt_layer(move || writer.clone())
+                .with_ansi(false)
+                .with_filter(tracing_subscriber::EnvFilter::new("trace")),
+        );
+        // current_thread runtime: the server and hyper tasks log on this thread too.
+        let dispatch = tracing::Dispatch::new(subscriber);
+        // tracing-core caches per-callsite interest globally. With a single registered
+        // dispatcher it asks only the *calling thread's* default, so parallel tests (no
+        // subscriber) would cache "never" for the client's callsites. A second live
+        // dispatcher makes it consult every registered one, including ours.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+        let _log = tracing::dispatcher::set_default(&dispatch);
+
+        let server = TestServer::start(vec![
+            ok(json!([])),
+            Reply::json(
+                401,
+                json!({ "error": { "code": 401, "message": "bad token" }, "metadata": { "request_id": "rid-401" } }),
+            ),
+            Reply::status(500),
+            Reply::status(500),
+            Reply::json(
+                400,
+                json!({ "error": { "code": 400, "message": "Risk check failed" }, "metadata": { "request_id": "rid-400" } }),
+            ),
+        ])
+        .await;
+        let c = HttpClient::new(
+            &server.base_url(),
+            Arc::new(|| Some(SecretString::from(KEY.to_string()))),
+            Arc::new(RateLimiter::default()),
+        )
+        .expect("client")
+        .with_retry_policy(RetryPolicy {
+            max_retries: 1,
+            base: Duration::from_millis(1),
+        });
+        c.get_json("/v1/accounts", &[]).await.expect("200");
+        let e = c.get_json("/v1/accounts", &[]).await.expect_err("401");
+        tracing::warn!(error = ?e, "logged like the app logs errors");
+        let e = c.get_json("/v1/accounts", &[]).await.expect_err("500");
+        tracing::warn!(error = ?e, "logged like the app logs errors");
+        let guard = crate::safety::test_support::guard();
+        let env = guarded_post(&c, &guard).await.expect("400 passed through");
+        assert_eq!(env.http_status, 400);
+        // A transport failure too.
+        let down = HttpClient::new(
+            "http://127.0.0.1:9",
+            Arc::new(|| Some(SecretString::from(KEY.to_string()))),
+            Arc::new(RateLimiter::default()),
+        )
+        .expect("client")
+        .with_retry_policy(RetryPolicy {
+            max_retries: 0,
+            base: Duration::from_millis(1),
+        });
+        let e = down.get_json("/v1/accounts", &[]).await.expect_err("down");
+        tracing::warn!(error = ?e, "logged like the app logs errors");
+
+        // The key really was sent...
+        assert_eq!(
+            server.requests()[0].header("authorization"),
+            Some(format!("Bearer {KEY}"))
+        );
+        // ...and the log captured these requests, but never the key.
+        let out = buf.text();
+        assert!(out.contains("401 from ClearStreet"), "{out}");
+        assert!(out.contains("5xx from ClearStreet"), "{out}");
+        assert!(out.contains("4xx from ClearStreet"), "{out}");
+        assert!(!out.contains(KEY), "key in logs:\n{out}");
+        assert!(
+            !out.contains("c2lnbmF0dXJl"),
+            "part of the key in logs:\n{out}"
+        );
+        assert!(!out.contains(&format!("Bearer {KEY}")), "{out}");
+    }
+
     #[tokio::test]
     async fn unauthorized_calls_the_hook_and_is_not_retried() {
         let server = TestServer::start(vec![Reply::status(401); 2]).await;

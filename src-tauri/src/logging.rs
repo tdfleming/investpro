@@ -13,8 +13,10 @@ use tracing::field::{Field, Visit};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::field::{MakeVisitor, VisitFmt, VisitOutput};
-use tracing_subscriber::fmt::format::{DefaultFields, Writer};
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::format::{DefaultFields, Format, Full, Writer};
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
@@ -133,6 +135,20 @@ impl<V: VisitFmt> VisitFmt for RedactingVisitor<V> {
     }
 }
 
+/// The app's log layer: tracing-subscriber's fmt layer with [`RedactingFields`], writing
+/// to `writer`. Used for the log file and stdout, and by the S-15 tests.
+pub fn fmt_layer<S, W>(
+    writer: W,
+) -> tracing_subscriber::fmt::Layer<S, RedactingFields, Format<Full>, W>
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .fmt_fields(RedactingFields)
+}
+
 fn env_filter() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,investpro_lib=debug"))
 }
@@ -155,17 +171,12 @@ pub fn init(log_dir: &Path) -> Result<WorkerGuard, crate::error::AppError> {
         })?;
     let (file_writer, guard) = tracing_appender::non_blocking(appender);
 
-    let file_layer = tracing_subscriber::fmt::layer()
-        .with_writer(file_writer)
+    let file_layer = fmt_layer(file_writer)
         .with_ansi(false)
-        .fmt_fields(RedactingFields)
         .with_filter(env_filter());
 
-    let stdout_layer = cfg!(debug_assertions).then(|| {
-        tracing_subscriber::fmt::layer()
-            .fmt_fields(RedactingFields)
-            .with_filter(env_filter())
-    });
+    let stdout_layer =
+        cfg!(debug_assertions).then(|| fmt_layer(std::io::stdout).with_filter(env_filter()));
 
     tracing_subscriber::registry()
         .with(file_layer)
@@ -179,13 +190,19 @@ pub fn init(log_dir: &Path) -> Result<WorkerGuard, crate::error::AppError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod test_support {
     use std::io;
     use std::sync::{Arc, Mutex};
 
+    /// An in-memory log sink (clone it into the layer's writer, read it afterwards).
     #[derive(Clone, Default)]
-    struct Buf(Arc<Mutex<Vec<u8>>>);
+    pub struct Buf(pub Arc<Mutex<Vec<u8>>>);
+
+    impl Buf {
+        pub fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().expect("lock")).into_owned()
+        }
+    }
 
     impl io::Write for Buf {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -196,6 +213,12 @@ mod tests {
             Ok(())
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::Buf;
+    use super::*;
 
     fn capture(f: impl FnOnce()) -> String {
         let buf = Buf::default();
