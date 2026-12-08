@@ -85,6 +85,38 @@ export type Tif =
   | "AT_OPEN"
   | "AT_CLOSE";
 
+export type Side = "BUY" | "SELL";
+export type Strategy = "SOR" | "VWAP" | "TWAP" | "DMA";
+export type PositionIntent = "OPEN" | "CLOSE";
+export type TrailingOffsetType = "PRICE" | "BPS";
+
+/** What the ticket builds (IPC.md `OrderDraft`; Rust `orders::OrderDraft`). */
+export type OrderDraft = {
+  /** UI-generated uuid, for matching results to rows. */
+  draftId: string;
+  /** Ticker or OSI symbol, exact (never trimmed). */
+  symbol: string;
+  instrumentId?: string;
+  side: Side;
+  quantity: string;
+  orderType: OrderType;
+  limitPrice?: string;
+  stopPrice?: string;
+  trailingOffset?: string;
+  trailingOffsetType?: TrailingOffsetType;
+  limitOffset?: string;
+  timeInForce: Tif;
+  /** ISO UTC, only for GOOD_TILL_DATE. */
+  expiresAt?: string;
+  strategy: Strategy;
+  /** Required when strategy is DMA. */
+  dmaDestination?: string;
+  strategyStartAt?: string;
+  strategyEndAt?: string;
+  extendedHours: boolean;
+  source: "ticket" | "omni";
+};
+
 export type Settings = {
   density: "compact" | "comfortable";
   defaultOrderType: OrderType;

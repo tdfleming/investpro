@@ -7,6 +7,7 @@ pub mod error;
 pub mod keystore;
 pub mod logging;
 pub mod option_chain;
+pub mod orders;
 pub mod pollers;
 pub mod safety;
 pub mod session;
