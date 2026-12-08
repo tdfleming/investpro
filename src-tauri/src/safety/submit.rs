@@ -108,7 +108,9 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 /// The orders a 400 risk rejection names: `details[].subject = "order:<id>"` (with `type`
 /// and `description`) or `details[].metadata.order_id` (with `reason`). Whether `<id>` is
-/// our client ID or the broker's order ID is undocumented; callers match against both.
+/// our client ID or the broker's order ID is undocumented. Callers match only our client
+/// ID (deliberately conservative): any other id leaves the whole batch unknown so it is
+/// reconciled by lookup.
 fn named_orders(details: &[Value]) -> HashMap<String, (String, String)> {
     let mut named: HashMap<String, (String, String)> = HashMap::new();
     for d in details {
