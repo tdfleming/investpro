@@ -89,7 +89,8 @@ type ShortAnalysis = {
   shortQty: string;         // qty this draft would open short ("0" if none)
   closeQty: string;         // qty that closes the long
   allowed: boolean;
-  blockReason?: 'hard_to_borrow' | 'not_shortable' | 'short_prohibited' | 'cash_account' | 'unknown_shortability';
+  blockReason?: 'hard_to_borrow' | 'not_shortable' | 'short_prohibited' | 'cash_account' | 'unknown_shortability'
+             | 'shorts_disabled';   // SHORTS_ENABLED = false (until Phase 6): "short selling arrives in Phase 6"
   shortableAttribute?: 'EASY_TO_BORROW' | 'HARD_TO_BORROW' | 'NOT_SHORTABLE' | null;
   rule201: boolean | null;  // snapshot short_sale_restricted
   borrowRate?: string;      // from /locates/rates, percent string
