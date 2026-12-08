@@ -25,11 +25,12 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 
-// Only read commands exist in this mock: anything else (a cancel/submit) would be
-// undefined and throw if a component tried to call it.
+// Read commands plus the kill switch's `cancelAllOrders` (Rust raises the native dialog).
+// Anything else (a submit) would be undefined and throw if a component tried to call it.
 vi.mock("../../lib/ipc", () => ({
   listOrders: vi.fn(),
   getExecutions: vi.fn(),
+  cancelAllOrders: vi.fn(),
 }));
 
 const ACCOUNT = 19816;
@@ -120,6 +121,7 @@ beforeEach(() => {
   listeners.clear();
   vi.mocked(ipc.listOrders).mockReset();
   vi.mocked(ipc.getExecutions).mockReset();
+  vi.mocked(ipc.cancelAllOrders).mockReset();
   vi.mocked(ipc.listOrders).mockResolvedValue({ items: [] });
   vi.mocked(ipc.getExecutions).mockResolvedValue({ items: [] });
   useAnnounceStore.setState({ message: "", seq: 0 });
@@ -300,7 +302,7 @@ describe("status announcements", () => {
 });
 
 describe("CancelAllButton", () => {
-  it("shows the open count, stays disabled and calls nothing (P3-10 wires it)", async () => {
+  it("shows the open count and is disabled with nothing open", async () => {
     const user = userEvent.setup();
     renderLists();
     const button = screen.getByRole("button", { name: /Cancel all/ });
@@ -308,11 +310,60 @@ describe("CancelAllButton", () => {
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAttribute("title", "No open orders");
-
-    await emit(update({ open: [order(), order({ id: "o-2" })] }));
-    expect(button).toHaveTextContent("Cancel all (2)");
-    expect(button).toBeDisabled();
     await user.click(button);
-    expect(Object.keys(ipc).sort()).toEqual(["getExecutions", "listOrders"]);
+    expect(ipc.cancelAllOrders).not.toHaveBeenCalled();
+  });
+
+  it("is enabled with open orders and only calls cancel_all_orders (Rust raises the dialog)", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.cancelAllOrders).mockResolvedValue({ requested: 2 });
+    renderLists();
+    await emit(update({ open: [order(), order({ id: "o-2" })] }));
+    const button = screen.getByRole("button", { name: /Cancel all/ });
+    expect(button).toHaveTextContent("Cancel all (2)");
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute("aria-disabled");
+    await user.click(button);
+    expect(ipc.cancelAllOrders).toHaveBeenCalledTimes(1);
+    expect(ipc.cancelAllOrders).toHaveBeenCalledWith();
+    await waitFor(() =>
+      expect(useAnnounceStore.getState().message).toBe(
+        "Cancel requested for 2 order(s). Watch the order list for the final status.",
+      ),
+    );
+  });
+
+  it("says nothing when the native dialog's safe button is pressed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.cancelAllOrders).mockRejectedValue({
+      kind: "cancelled_by_user",
+      message: "Cancelled. Nothing was sent.",
+    });
+    renderLists();
+    await emit(update({ open: [order()] }));
+    await user.click(screen.getByRole("button", { name: /Cancel all/ }));
+    await waitFor(() => expect(ipc.cancelAllOrders).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows an unknown outcome and never retries", async () => {
+    const user = userEvent.setup();
+    const message =
+      "ClearStreet didn't confirm the cancel. 1 order(s) still show as open. Nothing was retried.";
+    vi.mocked(ipc.cancelAllOrders).mockRejectedValue({
+      kind: "outcome_unknown",
+      message,
+      requestId: "rid-7",
+    });
+    renderLists();
+    await emit(update({ open: [order()] }));
+    await user.click(screen.getByRole("button", { name: /Cancel all/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(message);
+    expect(alert).toHaveTextContent("rid-7");
+    expect(ipc.cancelAllOrders).toHaveBeenCalledTimes(1);
+    await user.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(ipc.cancelAllOrders).toHaveBeenCalledTimes(1);
   });
 });

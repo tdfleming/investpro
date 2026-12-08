@@ -207,7 +207,7 @@ export function BatchPreview() {
         : undefined;
 
   async function onSubmit() {
-    const { preview: p, previewStatus } = useTicketStore.getState();
+    const { preview: p, previewStatus, previewOrigin: origin } = useTicketStore.getState();
     if (!p || previewStatus !== "fresh" || !liveOn || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
@@ -216,7 +216,8 @@ export function BatchPreview() {
     try {
       const result = await submitBatch(p.token);
       markPreviewUsed();
-      clearBatch();
+      // A "Send again…" preview holds none of the batch's drafts: keep the batch.
+      if (origin === "batch") clearBatch();
       setOutcome({ token: p.token, result });
     } catch (e) {
       const err = toAppError(e);
@@ -231,8 +232,15 @@ export function BatchPreview() {
       } else {
         // We can't be sure nothing went out: never leave the same batch one click away.
         markPreviewUsed();
-        clearBatch();
-        setError({ token: p.token, error: { ...err, message: `${err.message} ${BATCH_CLEARED}` } });
+        if (origin === "batch") {
+          clearBatch();
+          setError({
+            token: p.token,
+            error: { ...err, message: `${err.message} ${BATCH_CLEARED}` },
+          });
+        } else {
+          setError({ token: p.token, error: err });
+        }
       }
     } finally {
       submittingRef.current = false;

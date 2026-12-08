@@ -237,6 +237,27 @@ export type OrderStatus =
   | "CALCULATED"
   | "OTHER";
 
+/** `changes` argument of `preview_replace` (IPC.md). Decimal strings; omitted = unchanged. */
+export type ReplaceChanges = {
+  quantity?: string;
+  limitPrice?: string;
+  stopPrice?: string;
+  trailingOffset?: string;
+  trailingOffsetType?: TrailingOffsetType;
+  limitOffset?: string;
+};
+
+/** Result of `preview_replace` (IPC.md): one-time token plus the dialog's before/after lines. */
+export type ReplacePreview = {
+  token: string;
+  expiresAt: string;
+  before: string;
+  after: string;
+};
+
+/** Result of `cancel_all_orders` (IPC.md). */
+export type CancelAllResult = { requested: number };
+
 /** Result of `check_unknown_order`. `order` is passed through exactly as ClearStreet sent it. */
 export type UnknownOrderCheck = { found: boolean; order?: Order };
 

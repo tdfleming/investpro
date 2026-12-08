@@ -193,6 +193,25 @@ describe("order wrappers", () => {
     expect(invoke).toHaveBeenCalledWith("submit_batch", { token: "pv-1" });
   });
 
+  it("replace wrappers pass orderId/changes and only the token", async () => {
+    invoke.mockResolvedValue({});
+    await ipc.previewReplace("0195f6c7", { limitPrice: "49.00" });
+    await ipc.submitReplace("rp-1");
+    expect(invoke).toHaveBeenNthCalledWith(1, "preview_replace", {
+      orderId: "0195f6c7",
+      changes: { limitPrice: "49.00" },
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "submit_replace", { token: "rp-1" });
+  });
+
+  it("cancel wrappers use the IPC.md names", async () => {
+    invoke.mockResolvedValue({ requested: 0 });
+    await ipc.cancelOrder("0195f6c7");
+    await ipc.cancelAllOrders();
+    expect(invoke).toHaveBeenNthCalledWith(1, "cancel_order", { orderId: "0195f6c7" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "cancel_all_orders");
+  });
+
   it("unknown-order wrappers pass clientOrderId in camelCase", async () => {
     invoke.mockResolvedValue({ found: false });
     const id = "ip-0193a7f2-0000-7000-8000-000000000000";

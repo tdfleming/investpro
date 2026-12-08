@@ -62,6 +62,21 @@ pub enum SubmitBehaviour {
     Err(AppError),
 }
 
+/// How `PATCH …/orders/{id}`, `DELETE …/orders/{id}` and `DELETE …/orders` answer.
+#[derive(Debug, Clone)]
+pub enum MutationBehaviour {
+    /// HTTP 200; the answer carries the order(s) with this status (real API: `PENDING_CANCEL`,
+    /// `PENDING_REPLACE`; the Prism mock: `CANCELED`, `NEW`). Afterwards the fake holds
+    /// cancelled orders as `CANCELED` (no longer open) and replaced ones with the new fields.
+    Ok(&'static str),
+    /// A full HTTP answer the client passes through (`Ok(envelope)`), e.g. 400 / 404.
+    Reply(u16, Value),
+    /// Transport timeout. `applied`: ClearStreet acted on it anyway.
+    Timeout { applied: bool },
+    /// The client returns this error (401, 403, 429, 5xx…).
+    Err(AppError),
+}
+
 struct State {
     positions: Vec<Value>,
     open_orders: Vec<Value>,
@@ -69,6 +84,7 @@ struct State {
     balances: Value,
     preview: PreviewBehaviour,
     submits: VecDeque<SubmitBehaviour>,
+    mutations: VecDeque<MutationBehaviour>,
     broker_orders: Vec<Value>,
     hide_lookups: usize,
     lookup_errors: VecDeque<AppError>,
@@ -175,6 +191,7 @@ impl FakeApi {
                 balances: fixture("balances", "MarginAccountBalances"),
                 preview: PreviewBehaviour::Echo,
                 submits: VecDeque::new(),
+                mutations: VecDeque::new(),
                 broker_orders: vec![],
                 hide_lookups: 0,
                 lookup_errors: VecDeque::new(),
@@ -204,6 +221,20 @@ impl FakeApi {
     pub fn on_submit(self, b: SubmitBehaviour) -> Self {
         self.st().submits.push_back(b);
         self
+    }
+    pub fn on_mutation(self, b: MutationBehaviour) -> Self {
+        self.st().mutations.push_back(b);
+        self
+    }
+    /// The `PATCH`/`DELETE` calls on orders.
+    pub fn mutations(&self) -> Vec<RecordedCall> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.method == Method::PATCH || c.method == Method::DELETE)
+            .collect()
+    }
+    pub fn open_orders(&self) -> Vec<Value> {
+        self.st().open_orders.clone()
     }
     /// The first `n` `order_ids` lookups find nothing.
     pub fn hide_lookups(self, n: usize) -> Self {
@@ -332,6 +363,137 @@ impl FakeApi {
         }
     }
 
+    fn apply_mutation(st: &mut State, method: &Method, target: Option<&str>, body: &Value) {
+        let matches = |o: &Value| match target {
+            Some(id) => o["id"].as_str() == Some(id) || o["client_order_id"].as_str() == Some(id),
+            None => true,
+        };
+        if *method == Method::DELETE {
+            for o in st.broker_orders.iter_mut().filter(|o| matches(o)) {
+                o["status"] = json!("CANCELED");
+            }
+            let cancelled: Vec<Value> = st
+                .open_orders
+                .iter()
+                .filter(|o| matches(o))
+                .cloned()
+                .map(|mut o| {
+                    o["status"] = json!("CANCELED");
+                    o
+                })
+                .collect();
+            st.open_orders.retain(|o| !matches(o));
+            st.broker_orders.extend(cancelled);
+        } else {
+            for o in st
+                .open_orders
+                .iter_mut()
+                .chain(st.broker_orders.iter_mut())
+                .filter(|o| matches(o))
+            {
+                if let Some(fields) = body.as_object() {
+                    for (k, v) in fields {
+                        o[k.as_str()] = v.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    fn mutate(
+        &self,
+        method: &Method,
+        path: &str,
+        body: &Value,
+    ) -> Result<Envelope<Value>, AppError> {
+        let mut st = self.st();
+        let behaviour = st
+            .mutations
+            .pop_front()
+            .unwrap_or(MutationBehaviour::Ok("PENDING_CANCEL"));
+        let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+        let target = match segs.as_slice() {
+            ["v1", "accounts", _, "orders", id] => Some(decode(id)),
+            ["v1", "accounts", _, "orders"] => None,
+            _ => panic!("FakeApi: unexpected {method} {path}"),
+        };
+        match behaviour {
+            MutationBehaviour::Ok(status) => {
+                let matches = |o: &Value| match &target {
+                    Some(id) => {
+                        o["id"].as_str() == Some(id.as_str())
+                            || o["client_order_id"].as_str() == Some(id.as_str())
+                    }
+                    None => true,
+                };
+                let mut hits: Vec<Value> = st
+                    .open_orders
+                    .iter()
+                    .filter(|o| matches(o))
+                    .cloned()
+                    .collect();
+                if hits.is_empty() && target.is_some() {
+                    hits = st
+                        .broker_orders
+                        .iter()
+                        .filter(|o| matches(o))
+                        .cloned()
+                        .collect();
+                }
+                if hits.is_empty() {
+                    let message = if target.is_some() {
+                        "Order not found for account"
+                    } else {
+                        "No orders match the specified filters"
+                    };
+                    return Ok(Envelope {
+                        data: None,
+                        error: Some(crate::clearstreet::envelope::ApiError {
+                            code: 404,
+                            message: message.into(),
+                            details: None,
+                        }),
+                        metadata: ResponseMetadata {
+                            request_id: "rid-fake".into(),
+                            ..Default::default()
+                        },
+                        http_status: 404,
+                    });
+                }
+                Self::apply_mutation(&mut st, method, target.as_deref(), body);
+                let answered: Vec<Value> = hits
+                    .into_iter()
+                    .map(|mut o| {
+                        if let (true, Some(fields)) = (*method == Method::PATCH, body.as_object()) {
+                            for (k, v) in fields {
+                                o[k.as_str()] = v.clone();
+                            }
+                        }
+                        o["status"] = json!(status);
+                        o
+                    })
+                    .collect();
+                let data = match target {
+                    Some(_) => answered.into_iter().next().unwrap_or(Value::Null),
+                    None => Value::Array(answered),
+                };
+                Ok(env(data, 200))
+            }
+            MutationBehaviour::Reply(status, reply) => {
+                let mut e: Envelope<Value> = serde_json::from_value(reply).expect("envelope");
+                e.http_status = status;
+                Ok(e)
+            }
+            MutationBehaviour::Timeout { applied } => {
+                if applied {
+                    Self::apply_mutation(&mut st, method, target.as_deref(), body);
+                }
+                Err(AppError::network("ClearStreet didn't respond in time."))
+            }
+            MutationBehaviour::Err(e) => Err(e),
+        }
+    }
+
     fn lookup(&self, ids: &str) -> Result<Envelope<Value>, AppError> {
         let mut st = self.st();
         st.lookups += 1;
@@ -393,6 +555,25 @@ impl ClearStreetApi for FakeApi {
                     None => Ok(env(Value::Array(self.st().open_orders.clone()), 200)),
                 }
             }
+            ["v1", "accounts", _, "orders", id] => {
+                let id = decode(id);
+                let st = self.st();
+                let found = st
+                    .open_orders
+                    .iter()
+                    .chain(st.broker_orders.iter())
+                    .find(|o| {
+                        o["id"].as_str() == Some(id.as_str())
+                            || o["client_order_id"].as_str() == Some(id.as_str())
+                    })
+                    .cloned();
+                match found {
+                    Some(o) => Ok(env(o, 200)),
+                    None => {
+                        Err(AppError::api(format!("Order {id} not found")).with_http_status(404))
+                    }
+                }
+            }
             ["v1", "instruments", seg] => {
                 let key = decode(seg);
                 let found = self
@@ -439,6 +620,9 @@ impl ClearStreetApi for FakeApi {
         }
         if method == Method::POST && path.ends_with("/orders") {
             return self.submit(&body);
+        }
+        if method == Method::PATCH || method == Method::DELETE {
+            return self.mutate(&method, path, &body);
         }
         panic!("FakeApi: unexpected {method} {path}");
     }

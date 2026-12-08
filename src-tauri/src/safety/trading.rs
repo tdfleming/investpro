@@ -37,3 +37,60 @@ pub(super) async fn submit_orders(
     )
     .await
 }
+
+/// `PATCH …/orders/{id}` / `DELETE …/orders[/{id}]` timeout (SAFETY.md S-12). Never
+/// retried: a timeout is an unknown outcome and the caller re-reads the order (§5).
+pub const CANCEL_REPLACE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `PATCH /v1/accounts/{account_id}/orders/{order_id}` with exactly `body` (stored at
+/// `preview_replace` time). One attempt only.
+pub(super) async fn replace_order(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+    order_id: &str,
+    body: Value,
+) -> Result<Envelope<Value>, AppError> {
+    let guard = TradingGuard::new();
+    api.send_json(
+        Method::PATCH,
+        &format!("/v1/accounts/{account_id}/orders/{order_id}"),
+        Some(body),
+        Some(&guard),
+        CANCEL_REPLACE_TIMEOUT,
+    )
+    .await
+}
+
+/// `DELETE /v1/accounts/{account_id}/orders/{order_id}`. One attempt only.
+pub(super) async fn cancel_order(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+    order_id: &str,
+) -> Result<Envelope<Value>, AppError> {
+    let guard = TradingGuard::new();
+    api.send_json(
+        Method::DELETE,
+        &format!("/v1/accounts/{account_id}/orders/{order_id}"),
+        None,
+        Some(&guard),
+        CANCEL_REPLACE_TIMEOUT,
+    )
+    .await
+}
+
+/// `DELETE /v1/accounts/{account_id}/orders` with no filters: every open order of the
+/// account. One attempt only.
+pub(super) async fn cancel_all_orders(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+) -> Result<Envelope<Value>, AppError> {
+    let guard = TradingGuard::new();
+    api.send_json(
+        Method::DELETE,
+        &format!("/v1/accounts/{account_id}/orders"),
+        None,
+        Some(&guard),
+        CANCEL_REPLACE_TIMEOUT,
+    )
+    .await
+}

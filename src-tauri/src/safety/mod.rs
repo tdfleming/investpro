@@ -6,13 +6,17 @@
 //! - [`preview`]: `validate_order`, `preview_batch` and the one-time token store (S-5,
 //!   S-6, S-8, S-11, S-14).
 //! - [`submit`]: `submit_batch` (§4) and its response mapping.
+//! - [`replace`]: `preview_replace` / `submit_replace` (one-time replace tokens).
+//! - [`cancel`]: `cancel_order` / `cancel_all_orders` (allowed with live trading off).
 //! - `trading` (private): the only caller of [`TradingGuard::new`]; sends the requests.
 //! - [`audit`]: `audit_log` rows (S-16).
 
 pub mod audit;
+pub mod cancel;
 pub mod dialog;
 pub mod live;
 pub mod preview;
+pub mod replace;
 pub mod submit;
 mod trading;
 

@@ -10,12 +10,15 @@ use chrono::Utc;
 use serde::Deserialize;
 use tauri::State;
 
+use crate::clearstreet::models::Order;
 use crate::commands::live::selected_account as selected_account_info;
 use crate::error::AppError;
 use crate::orders::OrderDraft;
 use crate::orders::reconcile::CheckResult;
 use crate::pollers::orders::{OrderListStatus, OrderPage, fetch_orders_page};
+use crate::safety::cancel::{self, CancelAllResult, CancelDeps};
 use crate::safety::preview::{self, PreviewDeps, PreviewResult, ValidationResult};
+use crate::safety::replace::{self, ReplaceChanges, ReplaceDeps, ReplacePreview};
 use crate::safety::submit::{self, SubmitDeps, SubmitResult};
 use crate::state::AppState;
 
@@ -121,6 +124,81 @@ pub async fn submit_batch(
         },
         &token,
     )
+    .await
+}
+
+/// Reads the order, validates `changes` against its type and stores the exact PATCH body
+/// under a one-time token. Sends nothing.
+#[tauri::command]
+pub async fn preview_replace(
+    order_id: String,
+    changes: ReplaceChanges,
+    state: State<'_, AppState>,
+) -> Result<ReplacePreview, AppError> {
+    let account_id = selected_account(&state)?;
+    replace::preview_replace(
+        state.api.as_ref(),
+        &state.replaces,
+        account_id,
+        &order_id,
+        &changes,
+    )
+    .await
+}
+
+/// Gate: live trading on → token valid → native dialog → one `PATCH …/orders/{id}`.
+#[tauri::command]
+pub async fn submit_replace(token: String, state: State<'_, AppState>) -> Result<Order, AppError> {
+    let account_id = selected_account(&state)?;
+    let session = state.session.clone();
+    let current_account = move || session.selected_account_id();
+    replace::submit_replace(
+        &ReplaceDeps {
+            api: state.api.as_ref(),
+            store: &state.replaces,
+            live: &state.live,
+            dialog: state.dialog.clone(),
+            db: state.db.clone(),
+            account_id,
+            current_account: &current_account,
+        },
+        &token,
+    )
+    .await
+}
+
+/// Native dialog → one `DELETE …/orders/{id}`. Allowed with live trading off (S-2).
+#[tauri::command]
+pub async fn cancel_order(order_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    let account_id = selected_account(&state)?;
+    let session = state.session.clone();
+    let current_account = move || session.selected_account_id();
+    cancel::cancel_order(
+        &CancelDeps {
+            api: state.api.as_ref(),
+            dialog: state.dialog.clone(),
+            db: state.db.clone(),
+            account_id,
+            current_account: &current_account,
+        },
+        &order_id,
+    )
+    .await
+}
+
+/// Native dialog → one `DELETE …/orders`. Allowed with live trading off (S-2).
+#[tauri::command]
+pub async fn cancel_all_orders(state: State<'_, AppState>) -> Result<CancelAllResult, AppError> {
+    let account_id = selected_account(&state)?;
+    let session = state.session.clone();
+    let current_account = move || session.selected_account_id();
+    cancel::cancel_all_orders(&CancelDeps {
+        api: state.api.as_ref(),
+        dialog: state.dialog.clone(),
+        db: state.db.clone(),
+        account_id,
+        current_account: &current_account,
+    })
     .await
 }
 

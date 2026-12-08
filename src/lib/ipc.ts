@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountBalances,
+  CancelAllResult,
   ExecutionPage,
   HistoryRange,
   MarketDataSnapshot,
@@ -11,12 +12,15 @@ import type {
   InstrumentCore,
   MarketHoursDetail,
   OptionChain,
+  Order,
   OrderDraft,
   OrderListFilter,
   OrderPage,
   PortfolioHistorySegment,
   Position,
   PreviewResult,
+  ReplaceChanges,
+  ReplacePreview,
   SessionState,
   Settings,
   SettingsPatch,
@@ -73,6 +77,29 @@ export const previewBatch = (drafts: OrderDraft[]) =>
  * The UI cannot pass orders here, only the token.
  */
 export const submitBatch = (token: string) => invoke<SubmitResult>("submit_batch", { token });
+/**
+ * Reads the order, validates the changes against its type and stores the exact replace
+ * under a one-time token. Sends nothing. Rejects with `validation` (details keyed by the
+ * `changes` field names) or `blocked` (order closed or already pending).
+ */
+export const previewReplace = (orderId: string, changes: ReplaceChanges) =>
+  invoke<ReplacePreview>("preview_replace", { orderId, changes });
+/**
+ * Rust checks live trading and the token, raises the native "Replace this order?" dialog,
+ * then sends the stored replace once. Rejects with `blocked`, `cancelled_by_user`, `api`
+ * (ClearStreet's message) or `outcome_unknown` (never retried).
+ */
+export const submitReplace = (token: string) => invoke<Order>("submit_replace", { token });
+/**
+ * Rust raises the native "Cancel this order?" dialog, then sends one cancel. Allowed with
+ * live trading off. Never retried.
+ */
+export const cancelOrder = (orderId: string) => invoke<void>("cancel_order", { orderId });
+/**
+ * Kill switch: Rust raises the native "Cancel all n open orders?" dialog, then sends one
+ * cancel-all. Allowed with live trading off. `requested: 0` when nothing was open.
+ */
+export const cancelAllOrders = () => invoke<CancelAllResult>("cancel_all_orders");
 /** Looks the order up by client ID now (GET only); updates its local state. */
 export const checkUnknownOrder = (clientOrderId: string) =>
   invoke<UnknownOrderCheck>("check_unknown_order", { clientOrderId });
