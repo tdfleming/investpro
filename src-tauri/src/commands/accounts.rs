@@ -297,7 +297,7 @@ pub(crate) mod tests {
             _: Method,
             _: &str,
             _: Option<Value>,
-            _: Option<&TradingGuard>,
+            _: Option<&TradingGuard<'_>>,
             _: StdDuration,
         ) -> Result<Envelope<Value>, AppError> {
             unreachable!("accounts commands never send")

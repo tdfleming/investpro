@@ -60,6 +60,9 @@ pub enum SubmitBehaviour {
     Reply(u16, Value),
     /// The client returns this error (401, 403, 429, 5xx…).
     Err(AppError),
+    /// ClearStreet stores the orders but the answer never comes (the app is killed while
+    /// waiting: tests drop the future).
+    Hang,
 }
 
 /// How `PATCH …/orders/{id}`, `DELETE …/orders/{id}` and `DELETE …/orders` answer.
@@ -93,8 +96,13 @@ struct State {
     calls: Vec<RecordedCall>,
 }
 
+/// Runs right before a guarded request would leave the "client" (before its precheck).
+pub type BeforeGuardedSend = Box<dyn Fn() + Send + Sync>;
+
 pub struct FakeApi {
     state: Mutex<State>,
+    before_guarded_send: Option<BeforeGuardedSend>,
+    during_preview: Option<BeforeGuardedSend>,
 }
 
 fn env(data: Value, status: u16) -> Envelope<Value> {
@@ -199,7 +207,22 @@ impl FakeApi {
                 fail_from: None,
                 calls: vec![],
             }),
+            before_guarded_send: None,
+            during_preview: None,
         }
+    }
+
+    /// Runs `f` when a guarded request reaches the fake, before the guard's precheck (like
+    /// something changing while the real client waits for the rate limiter).
+    pub fn before_guarded_send(mut self, f: BeforeGuardedSend) -> Self {
+        self.before_guarded_send = Some(f);
+        self
+    }
+
+    /// Runs `f` while `POST …/orders/preview` is in flight (e.g. a session change).
+    pub fn during_preview(mut self, f: BeforeGuardedSend) -> Self {
+        self.during_preview = Some(f);
+        self
     }
 
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
@@ -327,7 +350,8 @@ impl FakeApi {
         Ok(env(Value::Array(data), 200))
     }
 
-    fn submit(&self, body: &Value) -> Result<Envelope<Value>, AppError> {
+    /// `None`: never answer ([`SubmitBehaviour::Hang`]).
+    fn submit(&self, body: &Value) -> Option<Result<Envelope<Value>, AppError>> {
         let mut st = self.st();
         let behaviour = st.submits.pop_front().unwrap_or(SubmitBehaviour::Ok);
         let reqs = body.as_array().cloned().unwrap_or_default();
@@ -340,7 +364,7 @@ impl FakeApi {
             st.broker_orders.extend(orders.iter().cloned());
             orders
         };
-        match behaviour {
+        Some(match behaviour {
             SubmitBehaviour::Ok => Ok(env(Value::Array(store(&mut st, &[])), 200)),
             SubmitBehaviour::Statuses(s) => Ok(env(Value::Array(store(&mut st, &s)), 200)),
             SubmitBehaviour::Omit(i) => {
@@ -360,7 +384,11 @@ impl FakeApi {
                 Ok(e)
             }
             SubmitBehaviour::Err(e) => Err(e),
-        }
+            SubmitBehaviour::Hang => {
+                store(&mut st, &[]);
+                return None;
+            }
+        })
     }
 
     fn apply_mutation(st: &mut State, method: &Method, target: Option<&str>, body: &Value) {
@@ -599,9 +627,17 @@ impl ClearStreetApi for FakeApi {
         method: Method,
         path: &str,
         body: Option<Value>,
-        guard: Option<&TradingGuard>,
+        guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError> {
+        // Like the real client: a guarded request whose precheck fails is never sent
+        // (and so never recorded).
+        if let Some(guard) = guard {
+            if let Some(f) = &self.before_guarded_send {
+                f();
+            }
+            guard.precheck()?;
+        }
         self.st().calls.push(RecordedCall {
             method: method.clone(),
             path: path.to_string(),
@@ -616,10 +652,16 @@ impl ClearStreetApi for FakeApi {
         }
         let body = body.unwrap_or(Value::Null);
         if method == Method::POST && path.ends_with("/orders/preview") {
+            if let Some(f) = &self.during_preview {
+                f();
+            }
             return self.preview(&body);
         }
         if method == Method::POST && path.ends_with("/orders") {
-            return self.submit(&body);
+            return match self.submit(&body) {
+                Some(r) => r,
+                None => std::future::pending().await,
+            };
         }
         if method == Method::PATCH || method == Method::DELETE {
             return self.mutate(&method, path, &body);

@@ -4,7 +4,10 @@
 //! `preview_replace(orderId, changes)` reads the order fresh (GET), validates the changes
 //! against its type, builds the exact `PATCH` body and stores it under a one-time token
 //! (60 s, single use, one live token at a time, dropped on any account switch). It sends
-//! nothing.
+//! nothing. Like batch previews it is refused while a pasted key is being validated, and a
+//! token is tied to the [`PreviewStore`] generation: a session change while the preview is
+//! in flight stores nothing ("Session changed. Preview again."), and any later session
+//! change (account switch, key paste, 401) makes the token unusable.
 //!
 //! `submit_replace(token)`:
 //! 1. Live trading must be on for the account (S-2: only cancels are exempt).
@@ -13,7 +16,11 @@
 //!    sends nothing and leaves the token valid until it expires.
 //! 4. Live trading and the account are checked again; the token is consumed; `audit_log`
 //!    `replace` is written **before** the call.
-//! 5. One `PATCH` with exactly the stored body (S-12). 4xx → ClearStreet's message.
+//! 5. One `PATCH` with exactly the stored body (S-12). Right before it leaves the app the
+//!    client checks again: live trading on for the account, same account selected, token
+//!    generation current, plus its app-wide checks (session connected, no key under
+//!    validation, no 429 pause). If any fails nothing was sent (`blocked` message, never
+//!    `outcome_unknown`). 4xx → ClearStreet's message.
 //!    Timeout / 5xx / dropped connection → the order is read again (GET) and its real
 //!    status reported as `outcome_unknown`; the PATCH is never repeated.
 //!
@@ -31,7 +38,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::cancel::{Answer, ask, classify, fetch_order, status_text, unknown_outcome};
+use super::cancel::{Answer, ask, classify, fetch_order, not_sent, status_text, unknown_outcome};
 use super::trading;
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{
@@ -43,6 +50,7 @@ use crate::orders::summary::existing_order_line;
 use crate::safety::audit;
 use crate::safety::dialog::ConfirmDialog;
 use crate::safety::live::LiveTrading;
+use crate::safety::preview::PreviewStore;
 use crate::session::SessionState;
 
 /// A replace token lives this long (same as batch previews, S-6).
@@ -112,6 +120,8 @@ pub struct StoredReplace {
     pub after: String,
     pub expires_at: DateTime<Utc>,
     pub deadline: Instant,
+    /// [`PreviewStore`] generation when the preview started.
+    pub generation: u64,
 }
 
 struct Slot {
@@ -154,14 +164,22 @@ impl ReplaceStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn insert(
+    /// Stores the token unless the session changed (or a key paste started) since the
+    /// preview began (`generation` from [`PreviewStore::begin_preview`]).
+    #[allow(clippy::too_many_arguments)]
+    fn insert_if_current(
         &self,
+        previews: &PreviewStore,
+        generation: u64,
         account_id: i64,
         order: &Order,
         body: Value,
         before: String,
         after: String,
-    ) -> Arc<StoredReplace> {
+    ) -> Result<Arc<StoredReplace>, AppError> {
+        previews.require_current(generation).inspect_err(|_| {
+            tracing::info!("session changed during replace preview; result discarded");
+        })?;
         let ttl = chrono::Duration::from_std(self.ttl).unwrap_or(chrono::Duration::seconds(60));
         let stored = Arc::new(StoredReplace {
             token: format!("rp-{}", Uuid::now_v7()),
@@ -173,20 +191,33 @@ impl ReplaceStore {
             after,
             expires_at: Utc::now() + ttl,
             deadline: Instant::now() + self.ttl,
+            generation,
         });
         self.lock().slot = Some(Slot {
             stored: stored.clone(),
             confirming: false,
         });
-        stored
+        Ok(stored)
     }
 
-    /// Before the dialog: valid, unexpired, same account, not already confirming.
-    fn begin(&self, token: &str, account_id: i64) -> Result<Arc<StoredReplace>, AppError> {
+    /// Before the dialog: valid, unexpired, same account, same session generation, not
+    /// already confirming.
+    fn begin(
+        &self,
+        previews: &PreviewStore,
+        token: &str,
+        account_id: i64,
+    ) -> Result<Arc<StoredReplace>, AppError> {
         let mut inner = self.lock();
         let Some(slot) = inner.slot.as_mut().filter(|s| s.stored.token == token) else {
             return Err(expired());
         };
+        if let Err(e) = previews.require_current(slot.stored.generation) {
+            // The session changed since the preview (a key paste counts: it drops every
+            // token): this token can never be used.
+            inner.slot = None;
+            return Err(e);
+        }
         if Instant::now() >= slot.stored.deadline {
             inner.slot = None;
             return Err(expired());
@@ -459,16 +490,22 @@ fn apply(order: &Order, req: &ReplaceOrderRequest) -> Order {
 pub async fn preview_replace(
     api: &dyn ClearStreetApi,
     store: &ReplaceStore,
+    previews: &PreviewStore,
     account_id: i64,
     order_id: &str,
     changes: &ReplaceChanges,
 ) -> Result<ReplacePreview, AppError> {
+    // Refused while a pasted key is validated; the generation detects a session change
+    // while this preview is in flight.
+    let generation = previews.begin_preview()?;
     let order = fetch_order(api, account_id, order_id).await?;
     let req = build_replace(&order, changes)?;
     let body = serde_json::to_value(&req)?;
     let before = existing_order_line(&order);
     let after = existing_order_line(&apply(&order, &req));
-    let stored = store.insert(account_id, &order, body, before, after);
+    let stored = store.insert_if_current(
+        previews, generation, account_id, &order, body, before, after,
+    )?;
     Ok(ReplacePreview {
         token: stored.token.clone(),
         expires_at: stored.expires_at.to_rfc3339(),
@@ -480,6 +517,8 @@ pub async fn preview_replace(
 pub struct ReplaceDeps<'a> {
     pub api: &'a dyn ClearStreetApi,
     pub store: &'a ReplaceStore,
+    /// Shared session tracking (key check, generation) with batch previews.
+    pub previews: &'a PreviewStore,
     pub live: &'a LiveTrading,
     pub dialog: Arc<dyn ConfirmDialog>,
     pub db: Arc<Db>,
@@ -498,7 +537,7 @@ pub async fn submit_replace(deps: &ReplaceDeps<'_>, token: &str) -> Result<Order
     // 1. S-2.
     deps.live.require_on_for(account_id)?;
     // 2.
-    let stored = deps.store.begin(token, account_id)?;
+    let stored = deps.store.begin(deps.previews, token, account_id)?;
     let message = replace_message(&stored.before, &stored.after);
     let ids = vec![stored.client_order_id.clone()];
     // 3. S-4.
@@ -543,6 +582,10 @@ pub async fn submit_replace(deps: &ReplaceDeps<'_>, token: &str) -> Result<Order
         deps.store.cancel(token);
         return Err(AppError::blocked(MSG_ACCOUNT_CHANGED));
     }
+    if let Err(e) = deps.previews.require_current(stored.generation) {
+        deps.store.cancel(token);
+        return Err(e);
+    }
     let stored = deps.store.consume(token, account_id)?;
     let row = audit::start(
         &deps.db,
@@ -558,8 +601,24 @@ pub async fn submit_replace(deps: &ReplaceDeps<'_>, token: &str) -> Result<Order
 
     // 5. Exactly the stored body, once.
     tracing::info!(account_id, order_id = %stored.order_id, "replacing order");
-    let response =
-        trading::replace_order(deps.api, account_id, &stored.order_id, stored.body.clone()).await;
+    // Checked again by the client right before the PATCH leaves the app (after any
+    // rate-limit wait): live trading still on for this account, account still selected,
+    // no session change since the preview.
+    let still_allowed = || -> Result<(), AppError> {
+        deps.live.require_on_for(account_id)?;
+        if (deps.current_account)() != Some(account_id) {
+            return Err(AppError::blocked(MSG_ACCOUNT_CHANGED));
+        }
+        deps.previews.require_current(stored.generation)
+    };
+    let response = trading::replace_order(
+        deps.api,
+        account_id,
+        &stored.order_id,
+        stored.body.clone(),
+        &still_allowed,
+    )
+    .await;
     let http_status = match &response {
         Ok(env) => Some(env.http_status),
         Err(e) => e.http_status,
@@ -593,6 +652,7 @@ pub async fn submit_replace(deps: &ReplaceDeps<'_>, token: &str) -> Result<Order
             .await;
             Err(err)
         }
+        Answer::NotSent(err) => Err(not_sent(&deps.db, row, err).await),
         Answer::Unknown(cause) => {
             let detail = json!({ "httpStatus": http_status, "kind": cause.kind }).to_string();
             audit::finish(
@@ -634,6 +694,7 @@ mod tests {
     struct H {
         api: FakeApi,
         store: ReplaceStore,
+        previews: Arc<PreviewStore>,
         live: Arc<LiveTrading>,
         db: Arc<Db>,
     }
@@ -649,13 +710,22 @@ mod tests {
             Self {
                 api,
                 store: ReplaceStore::new(),
+                previews: crate::safety::preview::test_support::store().0,
                 live,
                 db: Arc::new(Db::open_in_memory().expect("db")),
             }
         }
 
         async fn preview(&self, changes: ReplaceChanges) -> Result<ReplacePreview, AppError> {
-            preview_replace(&self.api, &self.store, ACCOUNT, "broker-ip-1", &changes).await
+            preview_replace(
+                &self.api,
+                &self.store,
+                &self.previews,
+                ACCOUNT,
+                "broker-ip-1",
+                &changes,
+            )
+            .await
         }
 
         async fn submit(&self, dialog: Arc<FakeDialog>, token: &str) -> Result<Order, AppError> {
@@ -664,6 +734,7 @@ mod tests {
                 &ReplaceDeps {
                     api: &self.api,
                     store: &self.store,
+                    previews: &self.previews,
                     live: &self.live,
                     dialog,
                     db: self.db.clone(),
@@ -770,6 +841,193 @@ mod tests {
         // The token stays valid until expiry.
         h.submit(yes(), &p.token).await.expect("second try");
         assert_eq!(h.api.mutations().len(), 1);
+    }
+
+    /// Live trading goes off (or the account changes) after the dialog, right before the
+    /// PATCH would leave: the guard's precheck refuses, nothing is sent, not sent (never
+    /// `outcome_unknown`).
+    #[tokio::test]
+    async fn replace_change_just_before_send_is_not_sent() {
+        let (live, _) = live();
+        turn_on(&live).await;
+        let off = live.clone();
+        let mut h = H::new(
+            FakeApi::new()
+                .with_open_orders(vec![limit_order("NEW")])
+                .before_guarded_send(Box::new(move || {
+                    off.turn_off();
+                })),
+            true,
+        )
+        .await;
+        h.live = live;
+        let p = h.preview(change_price("49")).await.expect("preview");
+        let err = h.submit(yes(), &p.token).await.expect_err("not sent");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, "Turn on live trading to submit.");
+        assert!(h.api.mutations().is_empty());
+        assert_eq!(
+            h.audit(),
+            vec![("replace".to_string(), Some("rejected".to_string()))]
+        );
+    }
+
+    /// A 429 paused the client while the dialog was open: the PATCH is refused at once,
+    /// nothing reaches the server, reported as not sent (no read-back, no unknown).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s12_replace_refused_while_rate_limited_not_sent() {
+        use crate::clearstreet::client::MSG_SLOW_DOWN;
+        use crate::clearstreet::test_server::TestServer;
+        use crate::safety::cancel::test_support::{PausesLimiterThenConfirms, client, ok};
+        let server = TestServer::start(vec![ok(limit_order("NEW"))]).await;
+        let limiter = Arc::new(crate::clearstreet::RateLimiter::default());
+        let api = client(&server, limiter.clone());
+        let h = H::new(FakeApi::new(), true).await;
+        let p = preview_replace(
+            &api,
+            &h.store,
+            &h.previews,
+            ACCOUNT,
+            "broker-ip-1",
+            &change_price("49"),
+        )
+        .await
+        .expect("preview");
+        let current = || Some(ACCOUNT);
+        let deps = ReplaceDeps {
+            api: &api,
+            store: &h.store,
+            previews: &h.previews,
+            live: &h.live,
+            dialog: Arc::new(PausesLimiterThenConfirms(limiter)),
+            db: h.db.clone(),
+            account_id: ACCOUNT,
+            current_account: &current,
+        };
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            submit_replace(&deps, &p.token),
+        )
+        .await
+        .expect("refused at once, not after the pause")
+        .expect_err("refused");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, MSG_SLOW_DOWN);
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 1, "only the preview's GET reached the server");
+        assert_eq!(reqs[0].method, "GET");
+        assert_eq!(
+            h.audit(),
+            vec![("replace".to_string(), Some("rejected".to_string()))]
+        );
+    }
+
+    /// Runs `during` while the order is being read, then answers like `inner`.
+    struct DuringGet<'a> {
+        inner: FakeApi,
+        during: &'a (dyn Fn() + Send + Sync),
+    }
+
+    #[async_trait::async_trait]
+    impl ClearStreetApi for DuringGet<'_> {
+        async fn get_json(
+            &self,
+            path: &str,
+            q: &[(&str, String)],
+        ) -> Result<crate::clearstreet::Envelope<Value>, AppError> {
+            (self.during)();
+            self.inner.get_json(path, q).await
+        }
+
+        async fn send_json(
+            &self,
+            m: Method,
+            path: &str,
+            body: Option<Value>,
+            guard: Option<&crate::safety::TradingGuard<'_>>,
+            timeout: Duration,
+        ) -> Result<crate::clearstreet::Envelope<Value>, AppError> {
+            self.inner.send_json(m, path, body, guard, timeout).await
+        }
+    }
+
+    #[tokio::test]
+    async fn session_change_during_replace_preview_stores_no_token() {
+        use crate::safety::preview::{InvalidationReason, MSG_SESSION_CHANGED};
+        let h = H::new(FakeApi::new(), true).await;
+        let previews = h.previews.clone();
+        // An account switch / 401 / key paste lands while the order is being read.
+        let during = move || previews.invalidate_all(InvalidationReason::Expired);
+        let api = DuringGet {
+            inner: FakeApi::new().with_open_orders(vec![limit_order("NEW")]),
+            during: &during,
+        };
+        let err = preview_replace(
+            &api,
+            &h.store,
+            &h.previews,
+            ACCOUNT,
+            "broker-ip-1",
+            &change_price("49"),
+        )
+        .await
+        .expect_err("discarded");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, MSG_SESSION_CHANGED);
+        assert!(h.store.is_empty(), "no token stored");
+    }
+
+    #[tokio::test]
+    async fn session_change_after_replace_preview_kills_the_token() {
+        use crate::safety::preview::{InvalidationReason, MSG_SESSION_CHANGED};
+        let h = H::new(
+            FakeApi::new().with_open_orders(vec![limit_order("NEW")]),
+            true,
+        )
+        .await;
+        let p = h.preview(change_price("49")).await.expect("preview");
+        h.previews.invalidate_all(InvalidationReason::Expired);
+        let dialog = yes();
+        let err = h
+            .submit(dialog.clone(), &p.token)
+            .await
+            .expect_err("dead token");
+        assert_eq!(err.message, MSG_SESSION_CHANGED);
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.store.is_empty());
+        assert!(h.api.mutations().is_empty());
+    }
+
+    /// SAFETY.md §7: while a pasted key is validated nothing can be previewed or replaced
+    /// ("Checking your new API key…"), and a token from before the paste is never usable.
+    #[tokio::test]
+    async fn replace_refused_while_a_pasted_key_is_checked() {
+        use crate::safety::live::KEY_CHECK_MESSAGE;
+        let h = H::new(
+            FakeApi::new().with_open_orders(vec![limit_order("NEW")]),
+            true,
+        )
+        .await;
+        let p = h.preview(change_price("49")).await.expect("preview");
+        let check = h.previews.begin_key_check();
+        let calls = h.api.calls().len();
+        let err = h.preview(change_price("50")).await.expect_err("key check");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, KEY_CHECK_MESSAGE);
+        assert_eq!(h.api.calls().len(), calls, "not even the GET");
+        let dialog = yes();
+        let err = h
+            .submit(dialog.clone(), &p.token)
+            .await
+            .expect_err("key check");
+        assert_eq!(err.message, KEY_CHECK_MESSAGE);
+        drop(check);
+        let err = h.submit(dialog.clone(), &p.token).await.expect_err("dead");
+        assert_eq!(err.message, MSG_REPLACE_EXPIRED);
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.mutations().is_empty());
+        // A new preview after the key was accepted works.
+        h.preview(change_price("50")).await.expect("preview again");
     }
 
     #[tokio::test]

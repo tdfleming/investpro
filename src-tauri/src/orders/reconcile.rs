@@ -113,7 +113,7 @@ fn check_state(state: UnknownState) -> Option<UnknownCheckState> {
         UnknownState::Checking => Some(UnknownCheckState::Checking),
         UnknownState::Found => Some(UnknownCheckState::Found),
         UnknownState::NotFound => Some(UnknownCheckState::NotFound),
-        UnknownState::Dismissed | UnknownState::Resubmitted => None,
+        UnknownState::PendingSend | UnknownState::Dismissed | UnknownState::Resubmitted => None,
     }
 }
 
@@ -291,6 +291,8 @@ impl Reconciler {
         let id = client_order_id.to_string();
         blocking(move || db::get_unknown_order(&db, &id))
             .await?
+            // A `pending_send` row's request is still in flight: not an unknown order.
+            .filter(|r| r.state != UnknownState::PendingSend)
             .ok_or_else(|| AppError::blocked(MSG_NO_SUCH_ORDER))
     }
 
@@ -819,6 +821,8 @@ mod tests {
 
     #[tokio::test]
     async fn list_orders_prepends_unknown_rows_on_the_first_page_only() {
+        // `checking` and `not_found` only: never `pending_send`, `found`, `dismissed`,
+        // `resubmitted`.
         let h = harness(
             FakeApi::new().with_open_orders(vec![order("ip-open", "XLE", "SELL", "1", "NEW")]),
         );
@@ -840,6 +844,19 @@ mod tests {
             "ip-dis",
             UnknownState::Dismissed,
             limit_request("ip-dis"),
+        );
+        // Still being sent (SAFETY.md §5 step 1): not an unknown order, never listed.
+        insert_request(
+            &h,
+            "ip-pend",
+            UnknownState::PendingSend,
+            limit_request("ip-pend"),
+        );
+        insert_request(
+            &h,
+            "ip-resub",
+            UnknownState::Resubmitted,
+            limit_request("ip-resub"),
         );
         insert_request(
             &h,

@@ -14,7 +14,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::error::AppError;
 
 /// Embedded migrations, applied in order. Never edit an applied one; add a new file.
-const MIGRATIONS: &[(i32, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_pending_send.sql")),
+];
 
 /// Unknown-order rows in these final states are pruned after this many days.
 const UNKNOWN_ORDER_RETENTION_DAYS: i64 = 30;
@@ -131,8 +134,12 @@ macro_rules! text_enum {
 }
 
 text_enum!(
-    /// State of an order whose submit outcome was unknown (SAFETY.md §5).
+    /// State of an order whose submit outcome was unknown (SAFETY.md §5). `PendingSend`
+    /// rows are written just before `POST /orders` and are never shown or reconciled:
+    /// they become `Checking` if the outcome is unknown (or the app restarts), and are
+    /// deleted once the outcome is known.
     UnknownState {
+        PendingSend => "pending_send",
         Checking => "checking",
         Found => "found",
         NotFound => "not_found",
@@ -255,6 +262,66 @@ pub fn insert_unknown_order(db: &Db, row: &UnknownOrder) -> Result<(), AppError>
         ],
     )?;
     Ok(())
+}
+
+/// Inserts all `rows` in one transaction: either every row is written or none is.
+pub fn insert_unknown_orders(db: &Db, rows: &[UnknownOrder]) -> Result<(), AppError> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    for row in rows {
+        tx.execute(
+            "INSERT INTO unknown_orders (client_order_id, account_id, draft_json, request_json,
+                summary, state, attempts, broker_order_id, last_error, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                row.client_order_id,
+                row.account_id,
+                row.draft_json,
+                row.request_json,
+                row.summary,
+                row.state.as_str(),
+                row.attempts,
+                row.broker_order_id,
+                row.last_error,
+                ts(row.created_at),
+                ts(row.updated_at),
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Deletes the `pending_send` rows among `client_order_ids` (their submit outcome is
+/// known). Rows in any other state are left alone. Returns how many were deleted.
+pub fn delete_pending_sends(db: &Db, client_order_ids: &[String]) -> Result<usize, AppError> {
+    let conn = db.conn()?;
+    let mut deleted = 0;
+    for id in client_order_ids {
+        deleted += conn.execute(
+            "DELETE FROM unknown_orders WHERE client_order_id = ?1 AND state = 'pending_send'",
+            [id],
+        )?;
+    }
+    Ok(deleted)
+}
+
+/// App start: a `pending_send` row means the app stopped during (or right before) its
+/// `POST /orders`, so the outcome is unknown: every such row becomes `checking` and is
+/// reconciled once the session connects (SAFETY.md §5 step 5). Returns how many moved.
+pub fn recover_pending_sends(db: &Db, now: DateTime<Utc>) -> Result<usize, AppError> {
+    let moved = db.conn()?.execute(
+        "UPDATE unknown_orders SET state = 'checking', updated_at = ?1
+          WHERE state = 'pending_send'",
+        [ts(now)],
+    )?;
+    if moved > 0 {
+        tracing::warn!(
+            moved,
+            "orders whose send was interrupted are now being checked"
+        );
+    }
+    Ok(moved)
 }
 
 pub fn update_unknown_order_state(
@@ -763,10 +830,74 @@ mod tests {
     #[test]
     fn migrations_set_user_version_and_rerun_is_a_no_op() {
         let db = Db::open_in_memory().expect("open");
-        assert_eq!(user_version(&db), 1);
+        assert_eq!(user_version(&db), 2);
         migrate(&mut db.conn().expect("conn")).expect("second migrate");
-        assert_eq!(user_version(&db), 1);
+        assert_eq!(user_version(&db), 2);
         kv_set(&db, "k", "v").expect("tables still usable");
+    }
+
+    #[test]
+    fn migration_2_keeps_unknown_rows_and_allows_pending_send() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        conn.execute_batch(MIGRATIONS[0].1).expect("v1");
+        conn.pragma_update(None, "user_version", 1).expect("v1");
+        let db = Db(Mutex::new(conn));
+        insert_unknown_order(&db, &unknown("ip-old", UnknownState::NotFound, t(1)))
+            .expect("v1 row");
+        assert!(
+            insert_unknown_order(&db, &unknown("ip-p", UnknownState::PendingSend, t(1))).is_err(),
+            "v1 doesn't know pending_send"
+        );
+        migrate(&mut db.conn().expect("conn")).expect("to v2");
+        assert_eq!(user_version(&db), 2);
+        let old = get_unknown_order(&db, "ip-old")
+            .expect("get")
+            .expect("kept");
+        assert_eq!(old.state, UnknownState::NotFound);
+        insert_unknown_order(&db, &unknown("ip-p", UnknownState::PendingSend, t(1)))
+            .expect("v2 knows pending_send");
+    }
+
+    #[test]
+    fn pending_send_rows_insert_atomically_delete_and_recover() {
+        let db = Db::open_in_memory().expect("open");
+        insert_unknown_order(&db, &unknown("ip-dup", UnknownState::Checking, t(1))).expect("i");
+        // One bad row (duplicate id): nothing of the batch is written.
+        let err = insert_unknown_orders(
+            &db,
+            &[
+                unknown("ip-a", UnknownState::PendingSend, t(2)),
+                unknown("ip-dup", UnknownState::PendingSend, t(2)),
+            ],
+        );
+        assert!(err.is_err());
+        assert!(get_unknown_order(&db, "ip-a").expect("get").is_none());
+
+        insert_unknown_orders(
+            &db,
+            &[
+                unknown("ip-a", UnknownState::PendingSend, t(2)),
+                unknown("ip-b", UnknownState::PendingSend, t(2)),
+                unknown("ip-c", UnknownState::PendingSend, t(2)),
+            ],
+        )
+        .expect("batch");
+        // Only pending_send rows are deleted.
+        let n = delete_pending_sends(&db, &["ip-a".into(), "ip-dup".into()]).expect("delete");
+        assert_eq!(n, 1);
+        assert!(get_unknown_order(&db, "ip-a").expect("get").is_none());
+        assert!(get_unknown_order(&db, "ip-dup").expect("get").is_some());
+        // App start: the rest become checking.
+        assert_eq!(recover_pending_sends(&db, t(3)).expect("recover"), 2);
+        let checking = list_unknown_orders(&db, &[UnknownState::Checking]).expect("list");
+        let mut ids: Vec<&str> = checking
+            .iter()
+            .map(|r| r.client_order_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["ip-b", "ip-c", "ip-dup"]);
+        assert_eq!(recover_pending_sends(&db, t(3)).expect("again"), 0);
     }
 
     #[test]

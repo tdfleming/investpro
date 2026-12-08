@@ -11,19 +11,19 @@ their name, e.g. `fn s7_short_blocked_when_hard_to_borrow()`.
 
 | ID | Invariant |
 |---|---|
-| S-1 | Only the `safety` module calls `POST /orders`, `PATCH /orders/{id}`, `DELETE /orders/{id}`, `DELETE /orders`, `POST /positions/instructions` (`POST /orders/preview` is allowed elsewhere; it sends nothing). Enforce it in code: `send_json` takes a `guard: Option<&TradingGuard>`. `TradingGuard` is defined in `safety/mod.rs` with a private field, so only `safety` (its private child `safety/trading.rs`) can create one. `send_json` checks the method + path against those five patterns and returns `AppError::Blocked` if they match and `guard` is `None`. Test: `s1_order_mutation_without_guard_is_blocked` for each pattern. |
+| S-1 | Only the `safety` module calls `POST /orders`, `PATCH /orders/{id}`, `DELETE /orders/{id}`, `DELETE /orders`, `POST /positions/instructions` (`POST /orders/preview` is allowed elsewhere; it sends nothing). Enforce it in code: `send_json` takes a `guard: Option<&TradingGuard>`. `TradingGuard` is defined in `safety/mod.rs` with a private field, so only `safety` (its private child `safety/trading.rs`) can create one. `send_json` checks the method + path against those five patterns (both the raw path and the joined URL path with `.`/`..`/`%2e%2e` segments resolved; empty segments ignored, segments percent-decoded and compared case-insensitively) and returns `AppError::Blocked` if they match and `guard` is `None`. Test: `s1_order_mutation_without_guard_is_blocked` for each pattern. |
 | S-2 | Nothing is submitted unless **live trading is on**, except cancels (single and all), which are always allowed. |
 | S-3 | Live trading is `false` at every app start. It is held in memory only (`AtomicBool` in app state), never persisted. Turning it on requires the native "Turn on live trading?" dialog returning the confirm button. |
 | S-4 | Every submit, replace, cancel, cancel-all and option instruction requires a native dialog (`tauri-plugin-dialog`, raised from Rust) where the user pressed the non-default (confirm) button. The default/Enter/Esc button is always the safe one. |
 | | **Known limitation (accepted by the user):** `tauri-plugin-dialog` 2.8 (rfd 0.17) can't choose the keyboard default or the Escape button, so the safe button is placed per OS (`button_slots` in `safety/dialog.rs`). **macOS:** Enter = first slot = the safe button; Escape works only on a button titled exactly "Cancel" (so it works for the submit dialog, whose safe label is "Cancel"; for other dialogs Escape does nothing and there is no close button). **Windows:** Enter = first slot = the safe button; Escape/close returns a result that is neither label, i.e. safe. **Linux (GTK 3):** no default button is set, so Enter presses whichever button has focus (possibly the confirm button: the remaining gap); Escape/close maps to the second slot, which holds the safe label. On every OS only a press of the exact confirm label confirms; anything else (Escape, close, unexpected result) is the safe outcome. Closing the gap needs an upstream plugin/rfd change or direct platform calls (a new dependency). |
 | S-5 | `submit_batch(token)` sends **exactly** the orders stored with that token at preview time: same count, same client IDs, same fields. The UI cannot pass orders to submit. |
-| S-6 | A preview token is single-use and expires 60 s after preview, or when `invalidate_preview` is triggered by any ticket edit, account switch, or 401. Expired/used tokens → `blocked`. |
+| S-6 | A preview token is single-use and expires 60 s after preview. Rust also drops it (`preview-invalidated`) when a newer preview replaces it (`edited`), on an account switch, when the session leaves `Connected` (401, key removed, key file locked) and on any API key paste (`expired`); a preview still in flight when that happens is not stored ("Session changed. Preview again."). A ticket/batch edit is handled in the UI only: the ticket drops the token and marks the preview expired, so Submit can't be pressed (there is no `invalidate_preview` command); the Rust token simply lives until it expires (≤ 60 s) or is replaced. That is safe because a token can only send its stored orders, and the native dialog lists exactly those orders before anything is sent. Expired/used tokens → `blocked`. |
 | S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. |
 | S-8 | Short quantity is computed from **fresh** positions and open orders fetched inside `preview_batch` (not from the poller cache). |
 | S-9 | A SELL that partly closes a long and partly opens a short is split into two orders: `CLOSE` for the long part, `OPEN` for the short part. Both appear in the preview and the dialog. |
 | S-10 | `position_intent` is always set explicitly: BUY with no short held → `OPEN`; BUY covering a short → `CLOSE` (split if it also opens a long, same as S-9); SELL ≤ available long → `CLOSE`; short part → `OPEN`. |
 | S-11 | Every order has a client ID `ip-<uuidv7>` (39 chars) generated in Rust, sent as the request field **`id`**. Every instruction has `client_instruction_id = ipi-<uuidv7>`. |
-| S-12 | Order-changing requests are never retried automatically. A timeout or dropped connection → outcome **unknown** (§5). |
+| S-12 | Order-changing requests are never retried automatically. A timeout or dropped connection → outcome **unknown** (§5). The HTTP client disables reqwest's own retries (`retry::never()`, which otherwise resends on HTTP/2 protocol NACKs) and never follows redirects (`redirect::Policy::none()`; a 307/308 would re-POST the body). One lower-level retry remains and is accepted: hyper-util's `retry_canceled_requests` (reqwest 0.13 doesn't expose it) re-dispatches a request only when a pooled, reused connection turned out to be dead **before any byte of the request was written**, i.e. when the request provably never left the app. A guarded request never waits out a 429 pause, and waits at most 1 s for a rate-limit token; otherwise it fails as `blocked` ("ClearStreet asked us to slow down. Nothing was sent. Try again in a moment.", outcome NOT_SENT). Right before sending, the client re-runs the guard's precheck (submit: live trading still on for the account, same account selected) and the app-wide one (session connected, no pasted key being validated). |
 | S-13 | Omni structured actions never send anything. They only produce drafts or open screens; the normal gate applies after (§6). |
 | S-14 | Batch size 1–50 orders after splitting. 51+ → `validation` error "Batches are limited to 50 orders." |
 | S-15 | The key is never in a command result, event, log line, panic message or SQLite row. |
@@ -156,8 +156,11 @@ submit_batch(token)
 
 ## 5. Unknown outcomes and reconciliation (`orders/reconcile.rs`)
 
-1. Write each unknown order to SQLite `unknown_orders` (state `checking`) with the full
-   request JSON.
+1. Before `POST /orders`, every order of the batch is written to SQLite `unknown_orders`
+   (state `pending_send`, full request JSON; if that fails nothing is sent). Once the
+   response is mapped, accepted/rejected rows are deleted and each unknown order's row
+   becomes `checking`. A `pending_send` row left by an app that stopped mid-request
+   becomes `checking` at the next start. `pending_send` rows are never shown.
 2. Immediately, then at 2 s, 5 s, 15 s, 30 s, 60 s: `GET …/orders?order_ids=<id1,id2,…>`
    (client IDs; the spec accepts `id` or `client_order_id`).
 3. Found → state `found`, store broker order id, emit `order-update`. Not found after the
@@ -203,7 +206,10 @@ dialog's order line (`… · from Omni`).
 - On 401, account switch, or `forget_key`: set to `false`.
 - On any API key paste (`connect_account`), even of the same key for the same account:
   set to `false` (and drop preview tokens) before the pasted key is validated (user
-  decision, Phase 3).
+  decision, Phase 3). Until the pasted key is accepted or rejected, turning live trading
+  on, `preview_batch`, `submit_batch` and every other guarded request (cancel, replace,
+  instruction) are refused with `blocked` "Checking your new API key…"; a turn-on dialog
+  that was open across the paste can't turn it on either.
 
 ---
 

@@ -9,7 +9,11 @@
 //! 3. The selected account is checked again after the dialog closes.
 //! 4. `audit_log` `cancel` / `cancel_all` row **before** the call (if it can't be written,
 //!    nothing is sent), outcome filled in after.
-//! 5. One `DELETE`. A 4xx answer is shown as ClearStreet's message (e.g. an order that
+//! 5. One `DELETE`. Right before it leaves the app the client checks again that the same
+//!    account is still selected (the guard's precheck; never live trading, S-2), plus its
+//!    app-wide checks (session connected, no pasted key under validation, no 429 pause).
+//!    If any fails, nothing was sent: the `blocked` message is shown, never
+//!    `outcome_unknown`. A 4xx answer is shown as ClearStreet's message (e.g. an order that
 //!    closed meanwhile). A timeout / 5xx / dropped connection is an unknown outcome: the
 //!    order is read again and its real status reported in the `outcome_unknown` error.
 //!
@@ -127,9 +131,11 @@ pub(super) async fn ask(
 pub(super) enum Answer {
     /// 2xx: ClearStreet accepted it; `data` as returned.
     Accepted(Option<Value>, Option<String>),
-    /// ClearStreet answered and refused (4xx with an envelope error, 403, or blocked
-    /// before sending). Nothing changed.
+    /// ClearStreet answered and refused (4xx with an envelope error, 403). Nothing changed.
     Refused(AppError),
+    /// The client refused before sending (`blocked`: a precheck failed or the rate limiter
+    /// is paused; `not_connected`). Nothing was sent.
+    NotSent(AppError),
     /// Timeout, dropped connection, 401, 429, 5xx: we can't know what happened.
     Unknown(AppError),
 }
@@ -152,9 +158,8 @@ pub(super) fn classify(response: Result<Envelope<Value>, AppError>) -> Answer {
             Answer::Refused(err)
         }
         Err(e) => match e.kind {
-            ErrorKind::Forbidden | ErrorKind::Blocked | ErrorKind::NotConnected => {
-                Answer::Refused(e)
-            }
+            ErrorKind::Blocked | ErrorKind::NotConnected => Answer::NotSent(e),
+            ErrorKind::Forbidden => Answer::Refused(e),
             _ => Answer::Unknown(e),
         },
     }
@@ -182,6 +187,36 @@ pub(super) async fn unknown_outcome(
     let mut err = AppError::new(ErrorKind::OutcomeUnknown, message);
     err.request_id = cause.request_id.clone();
     err
+}
+
+/// Finishes the audit row of a request the client refused to send (outcome `rejected`,
+/// detail `notSent`) and returns the error to show.
+pub(super) async fn not_sent(db: &Arc<Db>, row: i64, err: AppError) -> AppError {
+    tracing::warn!(reason = %err.message, "order change not sent");
+    audit::finish(
+        db,
+        row,
+        "rejected",
+        None,
+        Some(json!({ "notSent": err.message }).to_string()),
+    )
+    .await;
+    err
+}
+
+/// The guard's precheck for cancels: the account the user confirmed is still selected.
+/// No live-trading check (S-2: cancels are always allowed).
+fn same_account<'a>(
+    deps: &'a CancelDeps<'_>,
+) -> impl Fn() -> Result<(), AppError> + Send + Sync + 'a {
+    let account_id = deps.account_id;
+    let current = deps.current_account;
+    move || {
+        if current() != Some(account_id) {
+            return Err(AppError::blocked(MSG_ACCOUNT_CHANGED));
+        }
+        Ok(())
+    }
 }
 
 /// Audit row for a declined dialog.
@@ -244,7 +279,8 @@ pub async fn cancel_order(deps: &CancelDeps<'_>, order_id: &str) -> Result<(), A
 
     // 5. One DELETE (S-12), by the broker id.
     tracing::info!(account_id, order_id = %order.id, "cancelling order");
-    let response = trading::cancel_order(deps.api, account_id, &order.id).await;
+    let precheck = same_account(deps);
+    let response = trading::cancel_order(deps.api, account_id, &order.id, &precheck).await;
     let http_status = match &response {
         Ok(env) => Some(env.http_status),
         Err(e) => e.http_status,
@@ -274,6 +310,7 @@ pub async fn cancel_order(deps: &CancelDeps<'_>, order_id: &str) -> Result<(), A
             .await;
             Err(err)
         }
+        Answer::NotSent(err) => Err(not_sent(&deps.db, row, err).await),
         Answer::Unknown(cause) => {
             let detail = json!({ "httpStatus": http_status, "kind": cause.kind }).to_string();
             audit::finish(
@@ -352,7 +389,8 @@ pub async fn cancel_all_orders(deps: &CancelDeps<'_>) -> Result<CancelAllResult,
         listed = open.len(),
         "cancelling all open orders"
     );
-    let response = trading::cancel_all_orders(deps.api, account_id).await;
+    let precheck = same_account(deps);
+    let response = trading::cancel_all_orders(deps.api, account_id, &precheck).await;
     let http_status = match &response {
         Ok(env) => Some(env.http_status),
         Err(e) => e.http_status,
@@ -382,6 +420,7 @@ pub async fn cancel_all_orders(deps: &CancelDeps<'_>) -> Result<CancelAllResult,
             .await;
             Err(err)
         }
+        Answer::NotSent(err) => Err(not_sent(&deps.db, row, err).await),
         Answer::Unknown(cause) => {
             let detail = json!({ "httpStatus": http_status, "kind": cause.kind }).to_string();
             audit::finish(
@@ -404,6 +443,48 @@ pub async fn cancel_all_orders(deps: &CancelDeps<'_>) -> Result<CancelAllResult,
             let mut err = AppError::new(ErrorKind::OutcomeUnknown, message);
             err.request_id = cause.request_id;
             Err(err)
+        }
+    }
+}
+
+/// Shared by the cancel and replace tests: the real HTTP client against a local script
+/// server, so the client's own refusals (429 pause, app-wide precheck) are exercised.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use secrecy::SecretString;
+    use serde_json::{Value, json};
+
+    use crate::clearstreet::test_server::{Reply, TestServer};
+    use crate::clearstreet::{HttpClient, RateLimiter};
+    use crate::safety::dialog::ConfirmDialog;
+
+    pub fn ok(data: Value) -> Reply {
+        Reply::json(
+            200,
+            json!({ "data": data, "error": null, "metadata": { "request_id": "rid-1" } }),
+        )
+    }
+
+    pub fn client(server: &TestServer, limiter: Arc<RateLimiter>) -> HttpClient {
+        HttpClient::new(
+            &server.base_url(),
+            Arc::new(|| Some(SecretString::from("test-key-123".to_string()))),
+            limiter,
+        )
+        .expect("client")
+    }
+
+    /// Confirms, but while the dialog is open a 429 pauses every request for 5 minutes
+    /// (as if the orders poller had just been told to slow down).
+    pub struct PausesLimiterThenConfirms(pub Arc<RateLimiter>);
+
+    impl ConfirmDialog for PausesLimiterThenConfirms {
+        fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+            tokio::runtime::Handle::current().block_on(self.0.pause_for(Duration::from_secs(300)));
+            true
         }
     }
 }
@@ -642,6 +723,144 @@ mod tests {
         .expect_err("switched");
         assert_eq!(err.kind, ErrorKind::Blocked);
         assert!(h.api.mutations().is_empty());
+    }
+
+    /// Account switch right before the DELETE leaves the app (after the post-dialog
+    /// check): the guard's precheck refuses, nothing is sent, reported as not sent.
+    #[tokio::test]
+    async fn cancel_account_switch_just_before_send_is_not_sent() {
+        for all in [false, true] {
+            let now = Arc::new(std::sync::Mutex::new(Some(ACCOUNT)));
+            let n = now.clone();
+            let api = FakeApi::new()
+                .with_open_orders(vec![open_order("ip-1")])
+                .before_guarded_send(Box::new(move || {
+                    *n.lock().expect("lock") = Some(22070);
+                }));
+            let db = Arc::new(Db::open_in_memory().expect("db"));
+            let current = || *now.lock().expect("lock");
+            let deps = CancelDeps {
+                api: &api,
+                dialog: yes(),
+                db: db.clone(),
+                account_id: ACCOUNT,
+                current_account: &current,
+            };
+            let err = if all {
+                cancel_all_orders(&deps)
+                    .await
+                    .map(|_| ())
+                    .expect_err("not sent")
+            } else {
+                cancel_order(&deps, "broker-ip-1")
+                    .await
+                    .expect_err("not sent")
+            };
+            assert_eq!(err.kind, ErrorKind::Blocked, "all={all}");
+            assert_eq!(err.message, MSG_ACCOUNT_CHANGED);
+            assert!(api.mutations().is_empty(), "nothing sent");
+            let action = if all { "cancel_all" } else { "cancel" };
+            assert_eq!(
+                db::audit_rows(&db),
+                vec![(action.to_string(), Some("rejected".to_string()))]
+            );
+        }
+    }
+
+    /// A 429 paused the client while the dialog was open: the DELETE is refused at once
+    /// (never queued behind the pause), nothing reaches the server, and it is reported
+    /// as not sent: no `outcome_unknown`, no read-back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s12_cancel_refused_while_rate_limited_not_sent() {
+        use crate::clearstreet::client::MSG_SLOW_DOWN;
+        use crate::clearstreet::test_server::TestServer;
+        for all in [false, true] {
+            let reply = if all {
+                test_support::ok(json!([open_order("ip-1")]))
+            } else {
+                test_support::ok(open_order("ip-1"))
+            };
+            let server = TestServer::start(vec![reply]).await;
+            let limiter = Arc::new(crate::clearstreet::RateLimiter::default());
+            let client = test_support::client(&server, limiter.clone());
+            let db = Arc::new(Db::open_in_memory().expect("db"));
+            let current = || Some(ACCOUNT);
+            let deps = CancelDeps {
+                api: &client,
+                dialog: Arc::new(test_support::PausesLimiterThenConfirms(limiter)),
+                db: db.clone(),
+                account_id: ACCOUNT,
+                current_account: &current,
+            };
+            let res = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                if all {
+                    cancel_all_orders(&deps).await.map(|_| ())
+                } else {
+                    cancel_order(&deps, "broker-ip-1").await
+                }
+            })
+            .await
+            .expect("refused at once, not after the pause");
+            let err = res.expect_err("refused");
+            assert_eq!(err.kind, ErrorKind::Blocked, "all={all}");
+            assert_eq!(err.message, MSG_SLOW_DOWN);
+            let reqs = server.requests();
+            assert_eq!(
+                reqs.len(),
+                1,
+                "only the GET for the dialog reached the server"
+            );
+            assert_eq!(reqs[0].method, "GET");
+            let action = if all { "cancel_all" } else { "cancel" };
+            assert_eq!(
+                db::audit_rows(&db),
+                vec![(action.to_string(), Some("rejected".to_string()))]
+            );
+        }
+    }
+
+    /// A pasted key is being validated when the DELETE would leave: the client's app-wide
+    /// precheck (`Session::guarded_precheck`) refuses; nothing is sent, reported as not
+    /// sent.
+    #[tokio::test]
+    async fn cancel_refused_while_a_pasted_key_is_checked_not_sent() {
+        use crate::clearstreet::test_server::TestServer;
+        use crate::safety::live::KEY_CHECK_MESSAGE;
+        for all in [false, true] {
+            let reply = if all {
+                test_support::ok(json!([open_order("ip-1")]))
+            } else {
+                test_support::ok(open_order("ip-1"))
+            };
+            let server = TestServer::start(vec![reply]).await;
+            let client = test_support::client(
+                &server,
+                Arc::new(crate::clearstreet::RateLimiter::default()),
+            );
+            client.set_guarded_precheck(Arc::new(|| Err(AppError::blocked(KEY_CHECK_MESSAGE))));
+            let db = Arc::new(Db::open_in_memory().expect("db"));
+            let current = || Some(ACCOUNT);
+            let deps = CancelDeps {
+                api: &client,
+                dialog: yes(),
+                db: db.clone(),
+                account_id: ACCOUNT,
+                current_account: &current,
+            };
+            let err = if all {
+                cancel_all_orders(&deps)
+                    .await
+                    .map(|_| ())
+                    .expect_err("refused")
+            } else {
+                cancel_order(&deps, "broker-ip-1")
+                    .await
+                    .expect_err("refused")
+            };
+            assert_eq!(err.kind, ErrorKind::Blocked);
+            assert_eq!(err.message, "Checking your new API key\u{2026}");
+            assert_eq!(server.requests().len(), 1, "only the GET");
+        }
     }
 
     #[tokio::test]

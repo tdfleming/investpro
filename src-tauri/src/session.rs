@@ -21,8 +21,8 @@ use crate::clearstreet::models::Account;
 use crate::error::{AppError, ErrorKind};
 use crate::keystore::{KeyBackend, jwt};
 use crate::pollers::PollerHub;
-use crate::safety::live::LiveTrading;
-use crate::safety::preview::{InvalidationReason, PreviewStore};
+use crate::safety::live::{KEY_CHECK_MESSAGE, LiveTrading};
+use crate::safety::preview::PreviewStore;
 
 /// Warn this many days (or fewer) before the key's JWT `exp` (PLAN.md §4.6, UI_SPEC §6.2).
 pub const KEY_EXPIRY_WARNING_DAYS: i64 = 7;
@@ -95,6 +95,11 @@ pub fn handle_unauthorized(session: &Session, pollers: &PollerHub, live: &LiveTr
 /// and every preview token dropped **before** the pasted key is validated, because the
 /// pasted key is what the HTTP client uses from that moment (user decision, Phase 3). A
 /// rejected paste leaves live trading off too.
+///
+/// While the pasted key is validated (the session still shows the old account), live
+/// trading can't be turned on, nothing can be previewed or submitted, and every guarded
+/// request is refused by the client ([`Session::guarded_precheck`]), all with `blocked`
+/// "Checking your new API key…".
 pub async fn connect_with_new_key(
     session: &Session,
     live: &LiveTrading,
@@ -102,8 +107,8 @@ pub async fn connect_with_new_key(
     api: &dyn ClearStreetApi,
     key: SecretString,
 ) -> Result<SessionState, AppError> {
-    live.force_off("API key replaced");
-    previews.invalidate_all(InvalidationReason::Expired);
+    let _live_check = live.begin_key_check();
+    let _preview_check = previews.begin_key_check();
     session.connect(api, key).await
 }
 
@@ -228,6 +233,19 @@ impl Session {
         self.validating.load(Ordering::SeqCst)
     }
 
+    /// The HTTP client's app-wide check before any guarded (order-changing) request
+    /// (`HttpClient::set_guarded_precheck`): refused while a pasted key is being validated
+    /// or when the session isn't connected. Nothing is sent when this fails.
+    pub fn guarded_precheck(&self) -> Result<(), AppError> {
+        if self.is_validating() {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
+        if self.selected_account_id().is_none() {
+            return Err(AppError::not_connected());
+        }
+        Ok(())
+    }
+
     fn inner(&self) -> Result<std::sync::RwLockWriteGuard<'_, Inner>, AppError> {
         self.inner
             .write()
@@ -320,11 +338,12 @@ impl Session {
             return Err(AppError::validation(details));
         }
         let previous = self.keys.get();
-        let validating = ValidatingGuard::set(&self.validating);
+        // Held until `connect` returns: the previous key is restored (or the new state
+        // set) before the flag clears, so no request sees the new key outside validation.
+        let _validating = ValidatingGuard::set(&self.validating);
         self.keys
             .set(Some(SecretString::from(key.expose_secret().to_owned())));
         let fetched = Self::fetch_accounts(api).await;
-        drop(validating);
         let accounts = match fetched {
             Ok(a) => a,
             Err(e) => {
@@ -511,7 +530,7 @@ mod tests {
             _: Method,
             _: &str,
             _: Option<Value>,
-            _: Option<&TradingGuard>,
+            _: Option<&TradingGuard<'_>>,
             _: Duration,
         ) -> Result<Envelope<Value>, AppError> {
             unreachable!()
@@ -664,6 +683,87 @@ mod tests {
             .expect_err("rejected");
         assert_eq!(err.kind, ErrorKind::Validation);
         assert!(!live.is_on());
+    }
+
+    /// Runs `probe` while the pasted key is being validated, then answers like `inner`.
+    struct ProbeApi<'a> {
+        inner: FakeApi,
+        probe: &'a (dyn Fn() + Send + Sync),
+    }
+
+    #[async_trait]
+    impl ClearStreetApi for ProbeApi<'_> {
+        async fn get_json(
+            &self,
+            path: &str,
+            q: &[(&str, String)],
+        ) -> Result<Envelope<Value>, AppError> {
+            (self.probe)();
+            self.inner.get_json(path, q).await
+        }
+
+        async fn send_json(
+            &self,
+            _: Method,
+            _: &str,
+            _: Option<Value>,
+            _: Option<&TradingGuard<'_>>,
+            _: Duration,
+        ) -> Result<Envelope<Value>, AppError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn s2_nothing_gated_while_a_pasted_key_is_validated() {
+        use crate::safety::live::test_support::{live, turn_on};
+        use crate::safety::preview::test_support::store;
+        let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("first connect");
+        assert!(h.session.guarded_precheck().is_ok(), "connected");
+        let (live, _) = live();
+        turn_on(&live).await;
+        let (previews, _) = store();
+
+        let probes = Mutex::new(vec![]);
+        let probe = || {
+            probes.lock().expect("lock").push((
+                h.session.is_validating(),
+                live.key_check_in_progress(),
+                previews.require_no_key_check().map_err(|e| e.message),
+                h.session.guarded_precheck().map_err(|e| e.message),
+            ));
+        };
+        let client = ProbeApi {
+            inner: api(&h),
+            probe: &probe,
+        };
+        // Same key, same account: still a replacement.
+        connect_with_new_key(&h.session, &live, &previews, &client, secret("good-key"))
+            .await
+            .expect("reconnect");
+        let msg = Err(KEY_CHECK_MESSAGE.to_string());
+        assert_eq!(
+            probes.lock().expect("lock").clone(),
+            vec![(true, true, msg.clone(), msg)]
+        );
+        // Afterwards: preview and guarded requests work again; live trading stays off.
+        assert!(!h.session.is_validating());
+        assert!(!live.key_check_in_progress());
+        assert!(previews.require_no_key_check().is_ok());
+        assert!(h.session.guarded_precheck().is_ok());
+        assert!(!live.is_on());
+
+        // A rejected key ends the check too.
+        let err = connect_with_new_key(&h.session, &live, &previews, &client, secret("typo"))
+            .await
+            .expect_err("rejected");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert!(!h.session.is_validating() && !live.key_check_in_progress());
+        assert!(previews.require_no_key_check().is_ok());
     }
 
     #[tokio::test]
@@ -881,7 +981,7 @@ mod tests {
             _: Method,
             _: &str,
             _: Option<Value>,
-            _: Option<&TradingGuard>,
+            _: Option<&TradingGuard<'_>>,
             _: Duration,
         ) -> Result<Envelope<Value>, AppError> {
             unreachable!()

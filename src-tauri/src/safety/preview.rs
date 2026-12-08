@@ -11,7 +11,9 @@
 //! `preview-invalidated {reason:'expired'}`), when a newer preview replaces them
 //! (`reason:'edited'`), and on any session change away from the account (account switch,
 //! 401, key removed or replaced; `reason:'expired'`). Expiry uses `tokio::time`, so tests
-//! drive it with a paused clock.
+//! drive it with a paused clock. A preview still in flight when the tokens are dropped is
+//! not stored ("Session changed. Preview again.", via the store's generation counter), and
+//! no preview starts while a pasted key is being validated.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -42,6 +44,7 @@ use crate::orders::{
 };
 use crate::pollers::orders::fetch_open_orders;
 use crate::safety::audit;
+use crate::safety::live::KEY_CHECK_MESSAGE;
 use crate::session::SessionState;
 
 /// S-6: a preview token lives this long.
@@ -57,6 +60,9 @@ pub const MSG_DRAFTS_INVALID: &str = "Some orders need attention.";
 /// SAFETY.md §4 step 2.
 pub const PREVIEW_EXPIRED_MESSAGE: &str = "Preview expired. Preview again.";
 pub const ALREADY_CONFIRMING_MESSAGE: &str = "This batch is already waiting for your confirmation.";
+/// The session changed (account switch, key paste, unlock, 401) while a preview was in
+/// flight: its result is not stored.
+pub const MSG_SESSION_CHANGED: &str = "Session changed. Preview again.";
 
 /// S-11: `ip-<uuidv7>`, 39 characters, sent as the request field `id`.
 pub fn new_client_order_id() -> String {
@@ -247,6 +253,11 @@ struct StoreInner {
     slots: HashMap<String, Slot>,
     /// Selected account of the last `Connected` session state seen.
     session_account: Option<i64>,
+    /// A pasted key is being validated ([`PreviewStore::begin_key_check`]).
+    key_check: bool,
+    /// Bumped by every [`PreviewStore::invalidate_all`] (session change, key paste). A
+    /// preview captures it when it starts and is stored only if it is unchanged.
+    generation: u64,
 }
 
 /// The one-time token store (S-5, S-6), shared through `AppState`.
@@ -286,37 +297,79 @@ impl PreviewStore {
     /// (`preview-invalidated {reason:'edited'}`): one live preview at a time. Starts the
     /// 60 s expiry timer.
     pub fn insert(&self, account_id: i64, orders: Vec<StoredOrder>) -> Arc<StoredBatch> {
+        let batch = self.new_batch(account_id, orders);
+        let replaced = Self::replace_all(&mut lock(&self.inner), &batch);
+        self.emit_all(replaced);
+        self.start_timer(&batch);
+        batch
+    }
+
+    /// Called when a preview starts: `blocked` while a pasted key is being validated,
+    /// else the current generation, to pass to [`Self::insert_if_current`].
+    pub fn begin_preview(&self) -> Result<u64, AppError> {
+        let inner = lock(&self.inner);
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
+        Ok(inner.generation)
+    }
+
+    /// Like [`Self::insert`], but only if no session change dropped the tokens since the
+    /// preview started (`generation` from [`Self::begin_preview`]); otherwise `blocked`
+    /// "Session changed. Preview again." and nothing is stored.
+    pub fn insert_if_current(
+        &self,
+        generation: u64,
+        account_id: i64,
+        orders: Vec<StoredOrder>,
+    ) -> Result<Arc<StoredBatch>, AppError> {
+        let batch = self.new_batch(account_id, orders);
+        let replaced = {
+            let mut inner = lock(&self.inner);
+            if inner.key_check {
+                return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+            }
+            if inner.generation != generation {
+                tracing::info!("session changed during preview; result discarded");
+                return Err(AppError::blocked(MSG_SESSION_CHANGED));
+            }
+            Self::replace_all(&mut inner, &batch)
+        };
+        self.emit_all(replaced);
+        self.start_timer(&batch);
+        Ok(batch)
+    }
+
+    fn new_batch(&self, account_id: i64, orders: Vec<StoredOrder>) -> Arc<StoredBatch> {
         let now = Utc::now();
         let ttl = chrono::Duration::from_std(self.ttl).unwrap_or(chrono::Duration::seconds(60));
-        let batch = Arc::new(StoredBatch {
+        Arc::new(StoredBatch {
             token: format!("pv-{}", Uuid::now_v7()),
             account_id,
             created_at: now,
             expires_at: now + ttl,
             deadline: Instant::now() + self.ttl,
             orders,
-        });
-        let replaced: Vec<PreviewInvalidated> = {
-            let mut inner = lock(&self.inner);
-            let old: Vec<String> = inner.slots.keys().cloned().collect();
-            inner.slots.clear();
-            inner.slots.insert(
-                batch.token.clone(),
-                Slot {
-                    batch: batch.clone(),
-                    state: TokenState::Ready,
-                },
-            );
-            old.into_iter()
-                .map(|token| PreviewInvalidated {
-                    token,
-                    reason: InvalidationReason::Edited,
-                })
-                .collect()
-        };
-        self.emit_all(replaced);
-        self.start_timer(&batch);
-        batch
+        })
+    }
+
+    /// Makes `batch` the only stored batch; returns the replaced tokens' events.
+    fn replace_all(inner: &mut StoreInner, batch: &Arc<StoredBatch>) -> Vec<PreviewInvalidated> {
+        let old: Vec<String> = inner.slots.keys().cloned().collect();
+        inner.slots.clear();
+        inner.slots.insert(
+            batch.token.clone(),
+            Slot {
+                batch: batch.clone(),
+                state: TokenState::Ready,
+            },
+        );
+        old.into_iter()
+            .map(|token| PreviewInvalidated {
+                token,
+                reason: InvalidationReason::Edited,
+            })
+            .collect()
     }
 
     fn start_timer(&self, batch: &StoredBatch) {
@@ -360,6 +413,9 @@ impl PreviewStore {
     /// "already waiting" for a concurrent submit).
     pub fn begin_submit(&self, token: &str, account_id: i64) -> Result<Arc<StoredBatch>, AppError> {
         let mut inner = lock(&self.inner);
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
         let Some(slot) = inner.slots.get_mut(token) else {
             return Err(expired());
         };
@@ -387,6 +443,9 @@ impl PreviewStore {
     /// batch. Fails if it expired, was replaced or invalidated while the dialog was open.
     pub fn consume(&self, token: &str, account_id: i64) -> Result<Arc<StoredBatch>, AppError> {
         let mut inner = lock(&self.inner);
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
         let Some(slot) = inner.slots.get(token) else {
             return Err(expired());
         };
@@ -403,10 +462,45 @@ impl PreviewStore {
             .ok_or_else(expired)
     }
 
-    /// Drops every token (emitting `preview-invalidated`).
+    /// For the other one-time store (replace tokens, `safety::replace`), which shares this
+    /// store's session tracking: `blocked` while a pasted key is being validated, or
+    /// "Session changed. Preview again." if a session change dropped the tokens since
+    /// `generation` ([`Self::begin_preview`]) was taken.
+    pub fn require_current(&self, generation: u64) -> Result<(), AppError> {
+        let inner = lock(&self.inner);
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
+        if inner.generation != generation {
+            return Err(AppError::blocked(MSG_SESSION_CHANGED));
+        }
+        Ok(())
+    }
+
+    /// A pasted API key is being validated (SAFETY.md §7): drops every token and refuses
+    /// new previews and submits (`blocked` "Checking your new API key…") until the returned
+    /// guard is dropped.
+    pub fn begin_key_check(&self) -> PreviewKeyCheck<'_> {
+        lock(&self.inner).key_check = true;
+        self.invalidate_all(InvalidationReason::Expired);
+        PreviewKeyCheck(self)
+    }
+
+    /// `blocked` while a pasted key is being validated.
+    pub fn require_no_key_check(&self) -> Result<(), AppError> {
+        if lock(&self.inner).key_check {
+            Err(AppError::blocked(KEY_CHECK_MESSAGE))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Drops every token (emitting `preview-invalidated`) and bumps the generation, so a
+    /// preview in flight isn't stored when it returns.
     pub fn invalidate_all(&self, reason: InvalidationReason) {
         let events: Vec<PreviewInvalidated> = {
             let mut inner = lock(&self.inner);
+            inner.generation = inner.generation.wrapping_add(1);
             inner
                 .slots
                 .drain()
@@ -450,6 +544,15 @@ impl PreviewStore {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// Ends a key check ([`PreviewStore::begin_key_check`]) when dropped.
+pub struct PreviewKeyCheck<'a>(&'a PreviewStore);
+
+impl Drop for PreviewKeyCheck<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.inner).key_check = false;
     }
 }
 
@@ -721,6 +824,9 @@ pub async fn preview_batch(
     drafts: &[OrderDraft],
     now: DateTime<Utc>,
 ) -> Result<PreviewResult, AppError> {
+    // A pasted key is being validated: nothing may be previewed with it yet. The
+    // generation detects a session change while this preview is in flight.
+    let generation = deps.store.begin_preview()?;
     if drafts.is_empty() {
         return Err(AppError::new(ErrorKind::Validation, MSG_BATCH_EMPTY));
     }
@@ -898,7 +1004,9 @@ pub async fn preview_batch(
         });
     }
 
-    let batch = deps.store.insert(account_id, orders);
+    let batch = deps
+        .store
+        .insert_if_current(generation, account_id, orders)?;
     if let Some(db) = &deps.db {
         audit::record(
             db,
@@ -1472,6 +1580,70 @@ mod tests {
         let token = one_token(&api, &store).await;
         store.observe_session(&SessionState::Expired);
         assert!(store.begin_submit(&token, ACCOUNT).is_err());
+    }
+
+    #[tokio::test]
+    async fn s6_no_preview_or_submit_while_a_pasted_key_is_checked() {
+        let api = FakeApi::new();
+        let (store, seen) = store();
+        let token = one_token(&api, &store).await;
+        let calls_before = api.calls().len();
+        let check = store.begin_key_check();
+        assert!(store.is_empty(), "tokens dropped");
+        assert_eq!(
+            seen.lock().expect("lock")[0].reason,
+            InvalidationReason::Expired
+        );
+        let err = preview(&api, &store, &[draft("d1", "AAPL", Side::Buy, "1")])
+            .await
+            .expect_err("key being checked");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, KEY_CHECK_MESSAGE);
+        assert_eq!(
+            api.calls().len(),
+            calls_before,
+            "nothing fetched or previewed"
+        );
+        let err = store.begin_submit(&token, ACCOUNT).expect_err("blocked");
+        assert_eq!(err.message, KEY_CHECK_MESSAGE);
+        drop(check);
+        one_token(&api, &store).await;
+    }
+
+    #[tokio::test]
+    async fn s6_preview_in_flight_across_a_session_change_is_not_stored() {
+        use crate::safety::live::test_support::connected;
+        // Same-account key paste (tokens dropped) while the preview POST is in flight.
+        let (st, _) = store();
+        st.observe_session(&connected(ACCOUNT));
+        let s = st.clone();
+        let api = FakeApi::new().during_preview(Box::new(move || {
+            drop(s.begin_key_check());
+        }));
+        let err = preview(&api, &st, &[draft("d1", "AAPL", Side::Buy, "1")])
+            .await
+            .expect_err("session changed");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, MSG_SESSION_CHANGED);
+        assert!(st.is_empty(), "no token stored");
+
+        // Key file locked and unlocked again (same account) meanwhile.
+        let (st, _) = store();
+        st.observe_session(&connected(ACCOUNT));
+        let s = st.clone();
+        let api = FakeApi::new().during_preview(Box::new(move || {
+            s.observe_session(&SessionState::Locked);
+            s.observe_session(&connected(ACCOUNT));
+        }));
+        let err = preview(&api, &st, &[draft("d1", "AAPL", Side::Buy, "1")])
+            .await
+            .expect_err("session changed");
+        assert_eq!(err.message, MSG_SESSION_CHANGED);
+        assert!(st.is_empty());
+
+        // Nothing changed: stored as usual.
+        one_token(&FakeApi::new(), &st).await;
+        assert_eq!(st.len(), 1);
     }
 
     #[tokio::test]

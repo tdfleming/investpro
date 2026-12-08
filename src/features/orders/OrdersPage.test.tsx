@@ -466,6 +466,37 @@ describe("Add to batch → Preview → Submit", () => {
     expect(screen.queryByTestId("batch-row-error")).not.toBeInTheDocument();
   });
 
+  it("a preview that returns after the batch changed is discarded", async () => {
+    vi.mocked(ipc.getLiveTrading).mockResolvedValue(true);
+    let answer: (r: PreviewResult) => void = () => {};
+    let previewed: OrderDraft[] = [];
+    previewBatch.mockImplementation((drafts) => {
+      previewed = drafts;
+      return new Promise<PreviewResult>((resolve) => {
+        answer = resolve;
+      });
+    });
+    renderPage({ symbol: "XLE", instrumentId: XLE_ID, instrument: instrument() });
+    await screen.findByTestId("ticket-symbol");
+    await fillXle("5", "90");
+    await userEvent.click(screen.getByRole("button", { name: "Preview batch" }));
+    await waitFor(() => expect(previewBatch).toHaveBeenCalledTimes(1));
+    // The batch changes while Rust is still previewing.
+    act(() => {
+      useTicketStore.getState().removeFromBatch(previewed[0].draftId);
+    });
+    await act(async () => {
+      answer(previewFor(previewed));
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Preview batch" })).toBeInTheDocument(),
+    );
+    expect(useTicketStore.getState().previewStatus).not.toBe("fresh");
+    expect(useTicketStore.getState().preview).toBeNull();
+    expect(screen.queryByRole("button", { name: /Submit 1 order/ })).not.toBeInTheDocument();
+  });
+
   it("editing the ticket after a preview expires it", async () => {
     vi.mocked(ipc.getLiveTrading).mockResolvedValue(true);
     renderPage({ symbol: "XLE", instrumentId: XLE_ID, instrument: instrument() });

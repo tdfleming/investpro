@@ -96,6 +96,22 @@ CREATE TABLE kv (
 -- Keys used: 'last_expiry_reminder_date' (YYYY-MM-DD)
 ```
 
+## `0002_pending_send.sql`
+
+Rebuilds `unknown_orders` (SQLite can't alter a `CHECK`) with one more state:
+
+```sql
+state TEXT NOT NULL CHECK (state IN ('pending_send','checking','found','not_found','dismissed','resubmitted'))
+```
+
+`pending_send`: written for **every** order of a batch, in one transaction, right before
+`POST /orders` (after the `submit_started` audit row; if the write fails nothing is sent).
+These rows are never listed (`order-update.unknown`, `list_orders`) and never reconciled.
+When the response is mapped: accepted and rejected orders' rows are **deleted** (their
+outcome is known), unknown orders' rows become `checking` and reconciliation starts. At app
+start every remaining `pending_send` row (the app stopped during the request) becomes
+`checking` (`recover_pending_sends`) and is reconciled once the session connects.
+
 ## Where other data lives
 
 | Data | Where |
@@ -123,6 +139,9 @@ pub fn open(path: &Path) -> Result<Db, AppError>;
 pub fn migrate(conn: &mut Connection) -> Result<(), AppError>;
 
 pub fn insert_unknown_order(db: &Db, row: &UnknownOrder) -> Result<(), AppError>;
+pub fn insert_unknown_orders(db: &Db, rows: &[UnknownOrder]) -> Result<(), AppError>; // all or none
+pub fn delete_pending_sends(db: &Db, client_order_ids: &[String]) -> Result<usize, AppError>;
+pub fn recover_pending_sends(db: &Db, now: DateTime<Utc>) -> Result<usize, AppError>; // app start
 pub fn update_unknown_order_state(db: &Db, client_order_id: &str, state: UnknownState,
                                   broker_order_id: Option<&str>, attempts: u32) -> Result<(), AppError>;
 pub fn list_unknown_orders(db: &Db, states: &[UnknownState]) -> Result<Vec<UnknownOrder>, AppError>;

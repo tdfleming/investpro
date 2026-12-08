@@ -73,6 +73,12 @@ type TicketStore = {
   addToBatch: (item: BatchItem) => boolean;
   removeFromBatch: (draftId: string) => void;
   setPreview: (preview: PreviewResult, origin?: PreviewOrigin) => void;
+  /**
+   * Stores a preview only if the batch is still exactly `previewed` (the array that was
+   * sent to `preview_batch`). If the batch changed while the preview was in flight, the
+   * result is discarded and the preview stays expired. Returns whether it was stored.
+   */
+  setPreviewFor: (previewed: readonly BatchItem[], preview: PreviewResult) => boolean;
   /** Splits a `preview_batch` validation error's `details` onto the batch rows. */
   setDraftErrors: (details: Record<string, string> | undefined) => void;
   openReplace: (order: Order) => void;
@@ -163,6 +169,22 @@ export const useTicketStore = create<TicketStore>((set, get) => ({
   openReplace: (order) => set({ replaceTarget: order }),
 
   closeReplace: () => set({ replaceTarget: null }),
+
+  setPreviewFor: (previewed, preview) => {
+    // Every batch change replaces the array, so identity means "unchanged".
+    if (get().batch !== previewed) {
+      set({ preview: null, previewStatus: "expired", hideRejected: false });
+      return false;
+    }
+    set({
+      preview,
+      previewStatus: "fresh",
+      previewOrigin: "batch",
+      hideRejected: false,
+      draftErrors: {},
+    });
+    return true;
+  },
 
   expirePreview: (token) =>
     set((s) => {

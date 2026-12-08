@@ -22,10 +22,21 @@ pub type KeySupplier = Arc<dyn Fn() -> Option<SecretString> + Send + Sync>;
 pub type UnauthorizedHook = Arc<dyn Fn() + Send + Sync>;
 /// Called on 429 with the pause length (UI emits `rate-limited`).
 pub type RateLimitedHook = Arc<dyn Fn(Duration) + Send + Sync>;
+/// App-wide check run right before **every** guarded (order-changing) request is sent,
+/// after the guard's own [`TradingGuard::precheck`]. Set in `lib.rs`: the session must be
+/// connected and no pasted key may be under validation. `Err` → nothing is sent.
+pub type GuardedPrecheck = Arc<dyn Fn() -> Result<(), AppError> + Send + Sync>;
 
 pub const GET_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(5);
+/// A guarded request waits at most this long for a rate-limit token (the bucket's normal
+/// spacing), and never for a 429 pause: a confirmed order must not sit in a queue and go
+/// out minutes later, after live trading was turned off or the account changed.
+pub const GUARDED_MAX_LIMITER_WAIT: Duration = Duration::from_secs(1);
+/// What a guarded request returns when the limiter would make it wait.
+pub const MSG_SLOW_DOWN: &str =
+    "ClearStreet asked us to slow down. Nothing was sent. Try again in a moment.";
 
 /// GET retry policy: `max_retries` extra attempts, backoff `base × 2ⁿ ± 20 %`.
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +70,7 @@ pub struct HttpClient {
     retry: RetryPolicy,
     on_unauthorized: RwLock<Option<UnauthorizedHook>>,
     on_rate_limited: RwLock<Option<RateLimitedHook>>,
+    guarded_precheck: RwLock<Option<GuardedPrecheck>>,
 }
 
 impl HttpClient {
@@ -72,6 +84,13 @@ impl HttpClient {
         let http = reqwest::Client::builder()
             .user_agent(concat!("InvestPro/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
+            // S-12: no automatic resend of any kind. reqwest's default policy retries
+            // protocol NACKs (e.g. HTTP/2 REFUSED_STREAM); our own GET retry is the only
+            // retry, and it never touches POST/PATCH/DELETE.
+            .retry(reqwest::retry::never())
+            // A redirect would resend the request (a 307/308 even re-POSTs the body) to
+            // another URL. ClearStreet doesn't redirect API calls, so never follow one.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AppError::internal(format!("Couldn't create the HTTP client: {e}")))?;
         Ok(Self {
@@ -82,6 +101,7 @@ impl HttpClient {
             retry: RetryPolicy::default(),
             on_unauthorized: RwLock::new(None),
             on_rate_limited: RwLock::new(None),
+            guarded_precheck: RwLock::new(None),
         })
     }
 
@@ -103,6 +123,44 @@ impl HttpClient {
         }
     }
 
+    pub fn set_guarded_precheck(&self, check: GuardedPrecheck) {
+        if let Ok(mut slot) = self.guarded_precheck.write() {
+            *slot = Some(check);
+        }
+    }
+
+    /// Waits for the limiter. A guarded request never waits out a 429 pause and waits for
+    /// a token only up to [`GUARDED_MAX_LIMITER_WAIT`]; otherwise it is refused (`blocked`,
+    /// nothing sent).
+    async fn wait_for_limiter(
+        &self,
+        method: &Method,
+        path: &str,
+        guarded: bool,
+    ) -> Result<(), AppError> {
+        if !guarded {
+            self.limiter.acquire().await;
+            return Ok(());
+        }
+        self.limiter
+            .try_acquire(GUARDED_MAX_LIMITER_WAIT)
+            .await
+            .map_err(|wait| {
+                tracing::warn!(%method, path, wait_ms = wait.as_millis() as u64, "order change refused while rate limited; nothing sent");
+                AppError::blocked(MSG_SLOW_DOWN)
+            })
+    }
+
+    /// The guard's own check, then the app-wide one.
+    fn guarded_prechecks(&self, guard: &TradingGuard<'_>) -> Result<(), AppError> {
+        guard.precheck()?;
+        let global = self.guarded_precheck.read().ok().and_then(|h| h.clone());
+        match global {
+            Some(check) => check(),
+            None => Ok(()),
+        }
+    }
+
     fn url(&self, path: &str) -> Result<Url, AppError> {
         self.base_url
             .join(path)
@@ -114,20 +172,34 @@ impl HttpClient {
         Ok(format!("Bearer {}", key.expose_secret()))
     }
 
-    /// Sends one request (no retry) and classifies the outcome.
+    /// Sends one request (no retry) and classifies the outcome. A guarded request is
+    /// refused (`blocked`, nothing sent) if the limiter would make it wait or a precheck
+    /// fails. The prechecks and the key are read after the limiter, right before sending.
     async fn send_once(
         &self,
         method: Method,
-        path: &str,
+        url: Url,
         query: &[(&str, String)],
         body: Option<&Value>,
         timeout: Duration,
+        guard: Option<&TradingGuard<'_>>,
     ) -> Result<Response, AppError> {
+        let path = url.path().to_owned();
+        // Not connected: fail before taking a rate-limit token.
+        self.bearer()?;
+        self.wait_for_limiter(&method, &path, guard.is_some())
+            .await?;
+        // No `.await` from here until `send()`: what was checked is what goes out.
+        if let Some(guard) = guard
+            && let Err(e) = self.guarded_prechecks(guard)
+        {
+            tracing::warn!(%method, path, reason = %e.message, "order change refused before sending");
+            return Err(e);
+        }
         let auth = self.bearer()?;
-        self.limiter.acquire().await;
         let mut req = self
             .http
-            .request(method.clone(), self.url(path)?)
+            .request(method.clone(), url)
             .header(header::AUTHORIZATION, auth)
             .header(header::ACCEPT, "application/json")
             .timeout(timeout);
@@ -239,7 +311,7 @@ impl ClearStreetApi for HttpClient {
         let mut attempt = 0;
         let result = loop {
             let result = self
-                .send_once(Method::GET, path, query, None, GET_TIMEOUT)
+                .send_once(Method::GET, self.url(path)?, query, None, GET_TIMEOUT, None)
                 .await;
             if attempt < self.retry.max_retries && retryable(&result) {
                 let wait = self.retry.backoff(attempt);
@@ -274,17 +346,22 @@ impl ClearStreetApi for HttpClient {
         method: Method,
         path: &str,
         body: Option<Value>,
-        guard: Option<&TradingGuard>,
+        guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError> {
-        if guard.is_none() && is_order_mutation(&method, path) {
+        // S-1 on what would actually be requested: the joined, normalised URL path (so
+        // `..`, `%2e%2e` or doubled slashes can't disguise an order endpoint), and on the
+        // raw string as well.
+        let url = self.url(path)?;
+        let mutation = is_order_mutation(&method, path) || is_order_mutation(&method, url.path());
+        if guard.is_none() && mutation {
             tracing::error!(%method, path, "order-changing request without TradingGuard blocked");
             return Err(AppError::blocked(
                 "Order changes can only be sent through the confirmation flow.",
             ));
         }
         let response = self
-            .send_once(method.clone(), path, &[], body.as_ref(), timeout)
+            .send_once(method.clone(), url, &[], body.as_ref(), timeout, guard)
             .await?;
         self.classify(&method, path, response).await
     }
@@ -444,6 +521,228 @@ mod tests {
             assert_eq!(err.kind, ErrorKind::Blocked, "{path}");
         }
         assert!(server.requests().is_empty(), "nothing may reach the server");
+    }
+
+    #[tokio::test]
+    async fn s1_dot_segments_cannot_disguise_an_order_mutation() {
+        let server = TestServer::start(vec![]).await;
+        let c = client(&server);
+        let cases = [
+            (Method::POST, "/v1/accounts/1/watchlists/../orders"),
+            (Method::POST, "/v1/accounts/1/x/%2e%2e/orders"),
+            (Method::POST, "/v1/accounts/1/x/.%2E/orders"),
+            (Method::DELETE, "/v1/accounts/1/orders/preview/../abc"),
+            (Method::PATCH, "/v1/accounts/1/orders/./abc"),
+            (Method::POST, "/v1/accounts/1/positions/x/../instructions"),
+        ];
+        for (method, path) in cases {
+            let err = c
+                .send_json(method, path, None, None, GET_TIMEOUT)
+                .await
+                .expect_err("blocked");
+            assert_eq!(err.kind, ErrorKind::Blocked, "{path}");
+        }
+        assert!(server.requests().is_empty(), "nothing may reach the server");
+    }
+
+    #[tokio::test]
+    async fn s12_redirects_are_not_followed() {
+        // A 307 would make reqwest re-POST the body to the new location.
+        let server = TestServer::start(vec![
+            Reply::status(307).with_header("Location", "/v1/elsewhere"),
+            Reply::status(308).with_header("Location", "/v1/elsewhere"),
+            ok(json!([])),
+        ])
+        .await;
+        let c = client(&server);
+        let res = c
+            .send_json(
+                Method::POST,
+                "/v1/watchlists",
+                Some(json!({ "name": "x" })),
+                None,
+                GET_TIMEOUT,
+            )
+            .await;
+        assert_eq!(server.requests().len(), 1, "redirect not followed");
+        assert_eq!(res.expect("passed through").http_status, 307);
+        let guard = crate::safety::test_support::guard();
+        let env = guarded_post(&c, &guard).await.expect("passed through");
+        assert_eq!(env.http_status, 308);
+        assert_eq!(server.requests().len(), 2);
+        assert_eq!(server.requests()[1].target, "/v1/accounts/1/orders");
+    }
+
+    fn guarded_post<'a>(
+        c: &'a HttpClient,
+        guard: &'a TradingGuard<'a>,
+    ) -> impl std::future::Future<Output = Result<Envelope<Value>, AppError>> + 'a {
+        c.send_json(
+            Method::POST,
+            "/v1/accounts/1/orders",
+            Some(json!([])),
+            Some(guard),
+            GET_TIMEOUT,
+        )
+    }
+
+    #[tokio::test]
+    async fn s12_guarded_request_never_waits_out_a_429_pause() {
+        // A read gets 429 with a long Retry-After: every request is paused for 300 s.
+        let server = TestServer::start(vec![
+            Reply::status(429).with_header("Retry-After", "300"),
+            ok(json!([])),
+        ])
+        .await;
+        let c = client(&server);
+        let err = c.get_json("/v1/accounts", &[]).await.expect_err("429");
+        assert_eq!(err.kind, ErrorKind::RateLimited);
+
+        // A confirmed order now: refused at once, nothing leaves the app.
+        let guard = crate::safety::test_support::guard();
+        let err = tokio::time::timeout(Duration::from_secs(2), guarded_post(&c, &guard))
+            .await
+            .expect("refused at once, not after the 300 s pause")
+            .expect_err("refused");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, MSG_SLOW_DOWN);
+        assert_eq!(
+            server.requests().len(),
+            1,
+            "only the GET reached the server"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn s12_guarded_request_waits_only_for_normal_spacing_then_prechecks() {
+        let server = TestServer::start(vec![]).await;
+        // Burst of one: the next token is 125 ms away (within the bound).
+        let limiter = Arc::new(RateLimiter::new(8.0, 1.0));
+        let c = HttpClient::new(&server.base_url(), key(), limiter.clone()).expect("client");
+        limiter.acquire().await;
+        let start = tokio::time::Instant::now();
+        let checked_at = Arc::new(std::sync::Mutex::new(None));
+        let seen = checked_at.clone();
+        let check = move || -> Result<(), AppError> {
+            *seen.lock().expect("lock") = Some(tokio::time::Instant::now());
+            Err(AppError::blocked("Turn on live trading to submit."))
+        };
+        let guard = crate::safety::test_support::guard_with(&check);
+        let err = guarded_post(&c, &guard).await.expect_err("precheck");
+        assert_eq!(err.message, "Turn on live trading to submit.");
+        let at = checked_at.lock().expect("lock").expect("precheck ran");
+        assert!(
+            at - start >= Duration::from_millis(124),
+            "precheck runs after the limiter wait"
+        );
+        assert!(server.requests().is_empty(), "nothing sent");
+    }
+
+    #[tokio::test]
+    async fn guarded_prechecks_block_before_sending() {
+        let server = TestServer::start(vec![ok(json!([]))]).await;
+        let c = client(&server);
+        // The app-wide precheck (session) refuses.
+        c.set_guarded_precheck(Arc::new(|| {
+            Err(AppError::blocked("Checking your new API key…"))
+        }));
+        let guard = crate::safety::test_support::guard();
+        let err = guarded_post(&c, &guard).await.expect_err("global precheck");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert!(server.requests().is_empty());
+        // The app-wide precheck doesn't touch unguarded requests.
+        c.get_json("/v1/accounts", &[])
+            .await
+            .expect("reads still work");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    /// SAFETY.md S-15 / §8: real requests (success and error paths) through the app's own
+    /// log layer, at TRACE for every crate (reqwest, hyper…): the key never shows up.
+    #[tokio::test]
+    async fn s15_key_not_in_logs() {
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        const KEY: &str = "fake-s15-key.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl";
+
+        let buf = crate::logging::test_support::Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            crate::logging::fmt_layer(move || writer.clone())
+                .with_ansi(false)
+                .with_filter(tracing_subscriber::EnvFilter::new("trace")),
+        );
+        // current_thread runtime: the server and hyper tasks log on this thread too.
+        let dispatch = tracing::Dispatch::new(subscriber);
+        // tracing-core caches per-callsite interest globally. With a single registered
+        // dispatcher it asks only the *calling thread's* default, so parallel tests (no
+        // subscriber) would cache "never" for the client's callsites. A second live
+        // dispatcher makes it consult every registered one, including ours.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+        let _log = tracing::dispatcher::set_default(&dispatch);
+
+        let server = TestServer::start(vec![
+            ok(json!([])),
+            Reply::json(
+                401,
+                json!({ "error": { "code": 401, "message": "bad token" }, "metadata": { "request_id": "rid-401" } }),
+            ),
+            Reply::status(500),
+            Reply::status(500),
+            Reply::json(
+                400,
+                json!({ "error": { "code": 400, "message": "Risk check failed" }, "metadata": { "request_id": "rid-400" } }),
+            ),
+        ])
+        .await;
+        let c = HttpClient::new(
+            &server.base_url(),
+            Arc::new(|| Some(SecretString::from(KEY.to_string()))),
+            Arc::new(RateLimiter::default()),
+        )
+        .expect("client")
+        .with_retry_policy(RetryPolicy {
+            max_retries: 1,
+            base: Duration::from_millis(1),
+        });
+        c.get_json("/v1/accounts", &[]).await.expect("200");
+        let e = c.get_json("/v1/accounts", &[]).await.expect_err("401");
+        tracing::warn!(error = ?e, "logged like the app logs errors");
+        let e = c.get_json("/v1/accounts", &[]).await.expect_err("500");
+        tracing::warn!(error = ?e, "logged like the app logs errors");
+        let guard = crate::safety::test_support::guard();
+        let env = guarded_post(&c, &guard).await.expect("400 passed through");
+        assert_eq!(env.http_status, 400);
+        // A transport failure too.
+        let down = HttpClient::new(
+            "http://127.0.0.1:9",
+            Arc::new(|| Some(SecretString::from(KEY.to_string()))),
+            Arc::new(RateLimiter::default()),
+        )
+        .expect("client")
+        .with_retry_policy(RetryPolicy {
+            max_retries: 0,
+            base: Duration::from_millis(1),
+        });
+        let e = down.get_json("/v1/accounts", &[]).await.expect_err("down");
+        tracing::warn!(error = ?e, "logged like the app logs errors");
+
+        // The key really was sent...
+        assert_eq!(
+            server.requests()[0].header("authorization"),
+            Some(format!("Bearer {KEY}"))
+        );
+        // ...and the log captured these requests, but never the key.
+        let out = buf.text();
+        assert!(out.contains("401 from ClearStreet"), "{out}");
+        assert!(out.contains("5xx from ClearStreet"), "{out}");
+        assert!(out.contains("4xx from ClearStreet"), "{out}");
+        assert!(!out.contains(KEY), "key in logs:\n{out}");
+        assert!(
+            !out.contains("c2lnbmF0dXJl"),
+            "part of the key in logs:\n{out}"
+        );
+        assert!(!out.contains(&format!("Bearer {KEY}")), "{out}");
     }
 
     #[tokio::test]

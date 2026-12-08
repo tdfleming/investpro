@@ -20,16 +20,12 @@ use crate::safety::replace::{self, ReplaceChanges, ReplaceDeps, ReplacePreview};
 use crate::safety::submit::{self, SubmitDeps, SubmitResult};
 use crate::state::AppState;
 
-/// Shown while a newly pasted key is still being validated (guarded actions wait).
-pub const MSG_KEY_VALIDATING: &str = "Checking your new API key…";
-
-/// Guarded order changes are refused while a pasted key is being validated.
+/// Order changes are refused up front (before any dialog) while a pasted key is being
+/// validated ("Checking your new API key…") or the session isn't connected: the same
+/// check the HTTP client runs again right before every guarded request
+/// (`Session::guarded_precheck`, tested in `session.rs`).
 fn refuse_while_validating(state: &AppState) -> Result<(), AppError> {
-    if state.session.is_validating() {
-        Err(AppError::blocked(MSG_KEY_VALIDATING))
-    } else {
-        Ok(())
-    }
+    state.session.guarded_precheck()
 }
 
 /// The selected account "now", for the re-check after a dialog closes. `None` while a
@@ -165,6 +161,7 @@ pub async fn preview_replace(
     replace::preview_replace(
         state.api.as_ref(),
         &state.replaces,
+        &state.previews,
         account_id,
         &order_id,
         &changes,
@@ -182,6 +179,7 @@ pub async fn submit_replace(token: String, state: State<'_, AppState>) -> Result
         &ReplaceDeps {
             api: state.api.as_ref(),
             store: &state.replaces,
+            previews: &state.previews,
             live: &state.live,
             dialog: state.dialog.clone(),
             db: state.db.clone(),

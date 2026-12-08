@@ -455,7 +455,7 @@ mod tests {
             method: Method,
             path: &str,
             _: Option<Value>,
-            _: Option<&TradingGuard>,
+            _: Option<&TradingGuard<'_>>,
             _: Duration,
         ) -> Result<Envelope<Value>, AppError> {
             panic!("the orders poller must never send ({method} {path})")

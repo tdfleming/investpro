@@ -88,6 +88,20 @@ describe("useTicketStore", () => {
     expect(useTicketStore.getState().preview).toBeNull();
   });
 
+  it("setPreviewFor discards a preview of a batch that has since changed", () => {
+    const s = useTicketStore.getState();
+    s.addToBatch(item("a"));
+    const previewed = useTicketStore.getState().batch;
+    expect(s.setPreviewFor(previewed, preview())).toBe(true);
+    expect(useTicketStore.getState().previewStatus).toBe("fresh");
+
+    // In flight while the batch changes: discarded, stays expired.
+    s.addToBatch(item("b"));
+    expect(s.setPreviewFor(previewed, preview())).toBe(false);
+    expect(useTicketStore.getState().preview).toBeNull();
+    expect(useTicketStore.getState().previewStatus).toBe("expired");
+  });
+
   it("expirePreview only expires the matching token", () => {
     const s = useTicketStore.getState();
     s.setPreview(preview());
