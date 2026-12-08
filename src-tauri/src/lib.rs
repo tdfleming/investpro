@@ -249,6 +249,7 @@ pub fn run() {
             commands::market::get_option_chain,
             commands::orders::validate_order,
             commands::orders::preview_batch,
+            commands::orders::submit_batch,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,

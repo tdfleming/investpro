@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "get_option_chain",
     "validate_order",
     "preview_batch",
+    "submit_batch",
     "get_session_state",
     "connect_account",
     "set_key_file_passphrase",

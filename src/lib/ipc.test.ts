@@ -178,4 +178,10 @@ describe("order wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(1, "validate_order", { draft });
     expect(invoke).toHaveBeenNthCalledWith(2, "preview_batch", { drafts: [draft] });
   });
+
+  it("submit passes only the token", async () => {
+    invoke.mockResolvedValue({ accepted: [], rejected: [], unknown: [] });
+    await ipc.submitBatch("pv-1");
+    expect(invoke).toHaveBeenCalledWith("submit_batch", { token: "pv-1" });
+  });
 });

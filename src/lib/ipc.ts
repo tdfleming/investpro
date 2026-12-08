@@ -18,6 +18,7 @@ import type {
   SessionState,
   Settings,
   SettingsPatch,
+  SubmitResult,
   ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
@@ -113,3 +114,10 @@ export const validateOrder = (draft: OrderDraft) =>
  */
 export const previewBatch = (drafts: OrderDraft[]) =>
   invoke<PreviewResult>("preview_batch", { drafts });
+/**
+ * Rust checks live trading and the token, raises the native "Send n live orders?" dialog,
+ * then sends exactly the previewed orders once. Rejects with `blocked` (live off, preview
+ * expired/used) or `cancelled_by_user` (safe button; the token stays valid until expiry).
+ * The UI cannot pass orders here, only the token.
+ */
+export const submitBatch = (token: string) => invoke<SubmitResult>("submit_batch", { token });

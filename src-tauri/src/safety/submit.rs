@@ -1,0 +1,1179 @@
+//! `submit_batch` (SAFETY.md §4, S-2, S-4, S-5, S-12, S-16; UI_SPEC §6.3).
+//!
+//! 1. Live trading must be on for the account.
+//! 2. The token must exist, be unused, unexpired and for the same account.
+//! 3. Only orders whose preview succeeded are sent.
+//! 4. Native dialog; the safe button sends nothing and leaves the token valid.
+//!    Live trading and the selected account are checked again after the dialog closes.
+//! 5. The token is consumed; `audit_log` `submit_started` is written **before** the call
+//!    (if that write fails, nothing is sent).
+//! 6. `POST …/orders` with exactly the stored request JSON, once (`trading.rs`).
+//! 7. The response is mapped to `SubmitResult` ([`map_response`]); unknown orders are
+//!    written to `unknown_orders` and handed to reconciliation (§5); `submit_finished`
+//!    is audited.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rust_decimal::Decimal;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::trading;
+use crate::clearstreet::models::{OrderType, Side};
+use crate::clearstreet::{ClearStreetApi, Envelope};
+use crate::db::{self, AuditAction, Db, UnknownOrder, UnknownState};
+use crate::error::{AppError, ErrorKind};
+use crate::orders::summary::fmt_money;
+use crate::safety::audit;
+use crate::safety::dialog::ConfirmDialog;
+use crate::safety::live::{LiveTrading, SelectedAccount, account_label};
+use crate::safety::preview::{PreviewOutcome, PreviewStore, StoredOrder};
+
+pub const SAFE_LABEL: &str = "Cancel";
+pub const MSG_NOTHING_READY: &str =
+    "Nothing to send: every order in this preview was rejected. Fix them and preview again.";
+pub const MSG_FORBIDDEN: &str = "This key isn't allowed to place orders.";
+pub const MSG_ACCOUNT_CHANGED: &str =
+    "The account changed while you were confirming. Nothing was sent.";
+const MSG_ORDER_REJECTED: &str = "ClearStreet rejected this order.";
+
+/// IPC.md `SubmitResult.accepted[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptedOrder {
+    pub client_order_id: String,
+    pub order_id: String,
+    /// The API status as returned (e.g. `NEW`, `PENDING_NEW`, or a value we don't know).
+    pub status: String,
+}
+
+/// IPC.md `SubmitResult.rejected[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectedOrder {
+    pub client_order_id: String,
+    pub error_type: String,
+    pub message: String,
+}
+
+/// IPC.md `SubmitResult.unknown[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownOrderRef {
+    pub client_order_id: String,
+}
+
+/// IPC.md `SubmitResult`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitResult {
+    pub accepted: Vec<AcceptedOrder>,
+    pub rejected: Vec<RejectedOrder>,
+    pub unknown: Vec<UnknownOrderRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+impl SubmitResult {
+    fn reject(&mut self, order: &StoredOrder, error_type: &str, message: &str) {
+        self.rejected.push(RejectedOrder {
+            client_order_id: order.client_order_id.clone(),
+            error_type: error_type.to_string(),
+            message: message.to_string(),
+        });
+    }
+
+    fn unknown(&mut self, order: &StoredOrder) {
+        self.unknown.push(UnknownOrderRef {
+            client_order_id: order.client_order_id.clone(),
+        });
+    }
+
+    /// Audit outcome: any unknown → `unknown`; nothing accepted → `rejected`; else `ok`.
+    pub fn outcome(&self) -> &'static str {
+        if !self.unknown.is_empty() {
+            "unknown"
+        } else if self.accepted.is_empty() {
+            "rejected"
+        } else {
+            "ok"
+        }
+    }
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+/// The orders a 400 risk rejection names: `details[].subject = "order:<id>"` (with `type`
+/// and `description`) or `details[].metadata.order_id` (with `reason`). Whether `<id>` is
+/// our client ID or the broker's order ID is undocumented; callers match against both.
+fn named_orders(details: &[Value]) -> HashMap<String, (String, String)> {
+    let mut named: HashMap<String, (String, String)> = HashMap::new();
+    for d in details {
+        if let Some(id) = str_of(d, "subject").and_then(|s| s.strip_prefix("order:")) {
+            let kind = str_of(d, "type").unwrap_or("REJECTED").to_string();
+            let description = str_of(d, "description").unwrap_or_default().to_string();
+            named.insert(id.to_string(), (kind, description));
+        }
+    }
+    for d in details {
+        if let Some(id) = d.get("metadata").and_then(|m| str_of(m, "order_id")) {
+            named.entry(id.to_string()).or_insert_with(|| {
+                (
+                    str_of(d, "reason").unwrap_or("REJECTED").to_string(),
+                    String::new(),
+                )
+            });
+        }
+    }
+    named
+}
+
+/// SAFETY.md §4 "Interpreting the submit response". `orders` are exactly the orders that
+/// were sent. When in doubt an order is **unknown** (reconciled), never "rejected": a
+/// wrong "rejected" invites the user to send it twice.
+pub fn map_response(
+    orders: &[&StoredOrder],
+    response: Result<Envelope<Value>, AppError>,
+) -> SubmitResult {
+    let mut result = SubmitResult::default();
+    match response {
+        Ok(env) => {
+            result.request_id = env.request_id().map(str::to_owned);
+            let status = env.http_status;
+            if (200..300).contains(&status) {
+                let Some(items) = env.data.as_ref().and_then(Value::as_array) else {
+                    tracing::warn!(request_id = ?result.request_id, "submit 2xx without an order list");
+                    orders.iter().for_each(|o| result.unknown(o));
+                    return result;
+                };
+                for o in orders {
+                    let item = items
+                        .iter()
+                        .find(|i| str_of(i, "client_order_id") == Some(o.client_order_id.as_str()));
+                    match item {
+                        None => result.unknown(o),
+                        Some(i) if str_of(i, "status") == Some("REJECTED") => {
+                            let details: Vec<&str> = i
+                                .get("details")
+                                .and_then(Value::as_array)
+                                .map(|d| d.iter().filter_map(Value::as_str).collect())
+                                .unwrap_or_default();
+                            let message = if details.is_empty() {
+                                MSG_ORDER_REJECTED.to_string()
+                            } else {
+                                details.join("; ")
+                            };
+                            result.reject(o, "REJECTED", &message);
+                        }
+                        Some(i) => match str_of(i, "id") {
+                            Some(id) => result.accepted.push(AcceptedOrder {
+                                client_order_id: o.client_order_id.clone(),
+                                order_id: id.to_string(),
+                                status: str_of(i, "status").unwrap_or("OTHER").to_string(),
+                            }),
+                            // Listed but without a broker id: can't be sure what it is.
+                            None => result.unknown(o),
+                        },
+                    }
+                }
+                return result;
+            }
+            let error = env.error.as_ref();
+            let message = error.map_or("ClearStreet rejected the request.", |e| e.message.as_str());
+            let details = error
+                .and_then(|e| e.details.as_deref())
+                .filter(|d| !d.is_empty());
+            match (status, details) {
+                (400, Some(details)) => {
+                    // Risk check: the named order is rejected; whether the others were
+                    // accepted is undocumented, so they are all unknown.
+                    let named = named_orders(details);
+                    for o in orders {
+                        let hit = named.get(&o.client_order_id);
+                        match hit {
+                            Some((kind, description)) => {
+                                let text = if description.is_empty() {
+                                    message
+                                } else {
+                                    description
+                                };
+                                result.reject(o, kind, text);
+                            }
+                            None => result.unknown(o),
+                        }
+                    }
+                }
+                (400 | 422, _) => {
+                    // Malformed request: nothing was accepted. This is a bug on our side.
+                    tracing::error!(status, request_id = ?result.request_id, message, "submit rejected as malformed");
+                    for o in orders {
+                        result.reject(o, "INVALID_REQUEST", message);
+                    }
+                }
+                _ => {
+                    tracing::warn!(status, request_id = ?result.request_id, "unexpected submit status; outcome unknown");
+                    orders.iter().for_each(|o| result.unknown(o));
+                }
+            }
+        }
+        Err(e) => {
+            result.request_id = e.request_id.clone();
+            match e.kind {
+                ErrorKind::Forbidden => {
+                    for o in orders {
+                        result.reject(o, "FORBIDDEN", MSG_FORBIDDEN);
+                    }
+                }
+                // Refused before anything left the app.
+                ErrorKind::Blocked | ErrorKind::NotConnected => {
+                    for o in orders {
+                        result.reject(o, "NOT_SENT", &e.message);
+                    }
+                }
+                // 401, 429, 5xx, timeouts, dropped connections, unreadable responses.
+                _ => {
+                    tracing::warn!(kind = ?e.kind, request_id = ?e.request_id, "submit outcome unknown");
+                    orders.iter().for_each(|o| result.unknown(o));
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Title, message, safe label, confirm label of the submit dialog (UI_SPEC §6.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmitDialogCopy {
+    pub title: String,
+    pub message: String,
+    pub safe_label: String,
+    pub confirm_label: String,
+}
+
+fn priced_at_limit(t: OrderType) -> bool {
+    matches!(
+        t,
+        OrderType::Limit | OrderType::StopLimit | OrderType::TrailingStopLimit
+    )
+}
+
+/// UI_SPEC §6.3 "Submit batch". Lines come from the stored requests (what is sent).
+pub fn submit_dialog_copy(account: SelectedAccount, orders: &[&StoredOrder]) -> SubmitDialogCopy {
+    let n = orders.len();
+    let plural = if n == 1 { "" } else { "s" };
+    let mut net = Decimal::ZERO;
+    let mut bp: Option<Decimal> = None;
+    let mut bp_change = Decimal::ZERO;
+    for o in orders {
+        if let PreviewOutcome::Ready(f) = &o.outcome {
+            match o.request.side {
+                Side::Sell => net -= f.net_amount.abs(),
+                _ => net += f.net_amount.abs(),
+            }
+            bp.get_or_insert(f.buying_power_before);
+            bp_change += f.buying_power_change;
+        }
+    }
+    let estimate = if net.is_sign_negative() && !net.is_zero() {
+        format!("Est. proceeds  {}", fmt_money(net.abs()))
+    } else {
+        format!("Est. cost  {}", fmt_money(net))
+    };
+    let bp_after = format!(
+        "BP after  {}",
+        fmt_money(bp.unwrap_or_default() + bp_change)
+    );
+    let limit = orders
+        .iter()
+        .filter(|o| priced_at_limit(o.request.order_type))
+        .count();
+    let assumption = if limit == n {
+        "Assumes a full fill at the limit price."
+    } else if limit == 0 {
+        "Assumes a full fill at the current price."
+    } else {
+        "Assumes a full fill at the limit price (market orders: the current price)."
+    };
+    let lines: Vec<&str> = orders.iter().map(|o| o.dialog_line.as_str()).collect();
+    SubmitDialogCopy {
+        title: format!("Send {n} live order{plural}?"),
+        message: format!(
+            "Account {}\n\n{}\n\n{estimate}\n{bp_after}\n\n{assumption} Not a guarantee of fill or final cost. Real money.",
+            account_label(account),
+            lines.join("\n"),
+        ),
+        safe_label: SAFE_LABEL.to_string(),
+        confirm_label: format!("Send {n} order{plural}"),
+    }
+}
+
+/// Starts reconciliation for unknown orders already written to `unknown_orders`.
+pub type UnknownTracker<'a> = &'a (dyn Fn(i64, Vec<String>) + Send + Sync);
+
+pub struct SubmitDeps<'a> {
+    pub api: &'a dyn ClearStreetApi,
+    pub previews: &'a PreviewStore,
+    pub live: &'a LiveTrading,
+    pub dialog: Arc<dyn ConfirmDialog>,
+    pub db: Arc<Db>,
+    /// The selected account when the command started (and its subtype for the dialog).
+    pub account: SelectedAccount,
+    /// The selected account now; re-read after the dialog closes.
+    pub current_account: &'a (dyn Fn() -> Option<i64> + Send + Sync),
+    pub track_unknown: UnknownTracker<'a>,
+}
+
+/// Writes unknown orders to SQLite (state `checking`, full request JSON; SAFETY.md §5
+/// step 1). Returns the ids that were written.
+async fn persist_unknown(db: &Arc<Db>, account_id: i64, orders: Vec<&StoredOrder>) -> Vec<String> {
+    let now = chrono::Utc::now();
+    let rows: Vec<UnknownOrder> = orders
+        .iter()
+        .map(|o| UnknownOrder {
+            client_order_id: o.client_order_id.clone(),
+            account_id,
+            draft_json: serde_json::to_string(&o.leg_draft).unwrap_or_else(|_| "{}".into()),
+            request_json: o.request_json.to_string(),
+            summary: o.summary.clone(),
+            state: UnknownState::Checking,
+            attempts: 0,
+            broker_order_id: None,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .collect();
+    let db = db.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            .filter_map(|row| match db::insert_unknown_order(&db, &row) {
+                Ok(()) => Some(row.client_order_id),
+                Err(e) => {
+                    tracing::error!(error = %e.message, client_order_id = %row.client_order_id, "couldn't record unknown order");
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    written.unwrap_or_else(|e| {
+        tracing::error!(error = %e, "couldn't record unknown orders");
+        vec![]
+    })
+}
+
+/// Service behind `submit_batch` (see the module docs for the steps).
+pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitResult, AppError> {
+    let account_id = deps.account.id;
+    // 1. S-2: live trading on, for this account.
+    deps.live.require_on_for(account_id)?;
+    // 2. S-6: token valid (marks it "confirming").
+    let batch = deps.previews.begin_submit(token, account_id)?;
+    // 3. Only READY orders.
+    let ready = batch.ready_orders();
+    if ready.is_empty() {
+        deps.previews.cancel_submit(token);
+        return Err(AppError::blocked(MSG_NOTHING_READY));
+    }
+    // 4. S-4: native dialog, raised from Rust on a blocking thread.
+    let copy = submit_dialog_copy(deps.account, &ready);
+    let dialog = deps.dialog.clone();
+    let shown = copy.clone();
+    let confirmed = tokio::task::spawn_blocking(move || {
+        dialog.confirm(
+            &shown.title,
+            &shown.message,
+            &shown.safe_label,
+            &shown.confirm_label,
+        )
+    })
+    .await;
+    let confirmed = match confirmed {
+        Ok(c) => c,
+        Err(e) => {
+            deps.previews.cancel_submit(token);
+            return Err(AppError::internal(format!("Background task failed: {e}")));
+        }
+    };
+    let ids: Vec<String> = ready.iter().map(|o| o.client_order_id.clone()).collect();
+    let lines = ready
+        .iter()
+        .map(|o| o.summary.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !confirmed {
+        deps.previews.cancel_submit(token);
+        audit::record(
+            &deps.db,
+            audit::entry(
+                AuditAction::DialogDeclined,
+                Some(account_id),
+                Some(token.to_string()),
+                ids,
+                format!("{} {SAFE_LABEL}", copy.title),
+            ),
+            "declined",
+            None,
+        )
+        .await;
+        return Err(AppError::cancelled_by_user());
+    }
+    // Things may have changed while the dialog was open.
+    if let Err(e) = deps.live.require_on_for(account_id) {
+        deps.previews.cancel_submit(token);
+        return Err(e);
+    }
+    if (deps.current_account)() != Some(account_id) {
+        deps.previews.cancel_submit(token);
+        return Err(AppError::blocked(MSG_ACCOUNT_CHANGED));
+    }
+    // 5. Single use; then the audit row before anything is sent (S-16).
+    let batch = deps.previews.consume(token, account_id)?;
+    let ready = batch.ready_orders();
+    let started = audit::start(
+        &deps.db,
+        audit::entry(
+            AuditAction::SubmitStarted,
+            Some(account_id),
+            Some(token.to_string()),
+            ids.clone(),
+            lines.clone(),
+        ),
+    )
+    .await?;
+
+    // 6. Exactly the stored JSON, once (S-5, S-12).
+    let body = Value::Array(ready.iter().map(|o| o.request_json.clone()).collect());
+    tracing::info!(account_id, orders = ready.len(), "submitting orders");
+    let response = trading::submit_orders(deps.api, account_id, body).await;
+    let http_status = match &response {
+        Ok(env) => Some(env.http_status),
+        Err(e) => e.http_status,
+    };
+
+    // 7. Map, reconcile unknowns, audit.
+    let result = map_response(&ready, response);
+    if !result.unknown.is_empty() {
+        let unknown: Vec<&StoredOrder> = ready
+            .iter()
+            .copied()
+            .filter(|o| {
+                result
+                    .unknown
+                    .iter()
+                    .any(|u| u.client_order_id == o.client_order_id)
+            })
+            .collect();
+        let written = persist_unknown(&deps.db, account_id, unknown).await;
+        if !written.is_empty() {
+            (deps.track_unknown)(account_id, written);
+        }
+    }
+    let outcome = result.outcome();
+    let detail = json!({
+        "httpStatus": http_status,
+        "accepted": result.accepted.iter().map(|a| json!({ "clientOrderId": a.client_order_id, "orderId": a.order_id, "status": a.status })).collect::<Vec<_>>(),
+        "rejected": result.rejected.iter().map(|r| json!({ "clientOrderId": r.client_order_id, "errorType": r.error_type })).collect::<Vec<_>>(),
+        "unknown": result.unknown.iter().map(|u| u.client_order_id.clone()).collect::<Vec<_>>(),
+    })
+    .to_string();
+    audit::finish(
+        &deps.db,
+        started,
+        outcome,
+        result.request_id.clone(),
+        Some(detail.clone()),
+    )
+    .await;
+    match audit::start(
+        &deps.db,
+        audit::entry(
+            AuditAction::SubmitFinished,
+            Some(account_id),
+            Some(token.to_string()),
+            ids,
+            lines,
+        ),
+    )
+    .await
+    {
+        Ok(id) => {
+            audit::finish(
+                &deps.db,
+                id,
+                outcome,
+                result.request_id.clone(),
+                Some(detail),
+            )
+            .await
+        }
+        Err(e) => tracing::error!(error = %e.message, "couldn't write submit_finished audit row"),
+    }
+    tracing::info!(
+        account_id,
+        accepted = result.accepted.len(),
+        rejected = result.rejected.len(),
+        unknown = result.unknown.len(),
+        request_id = ?result.request_id,
+        "submit finished"
+    );
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clearstreet::models::AccountSubtype;
+    use crate::orders::OrderDraft;
+    use crate::orders::draft::tests::limit_buy;
+    use crate::safety::dialog::fake::FakeDialog;
+    use crate::safety::live::test_support::{MARGIN, connected, live, turn_on};
+    use crate::safety::preview::test_support::store;
+    use crate::safety::preview::{PreviewDeps, PreviewResult, StoredBatch, preview_batch};
+    use crate::testing::fake_api::{ACCOUNT, FakeApi, PreviewBehaviour, SubmitBehaviour};
+    use reqwest::Method;
+    use std::sync::Mutex;
+
+    fn draft(id: &str, symbol: &str, qty: &str, price: &str) -> OrderDraft {
+        OrderDraft {
+            draft_id: id.into(),
+            symbol: symbol.into(),
+            quantity: qty.into(),
+            limit_price: Some(price.into()),
+            ..limit_buy()
+        }
+    }
+
+    struct Harness {
+        api: FakeApi,
+        previews: Arc<PreviewStore>,
+        live: Arc<LiveTrading>,
+        db: Arc<Db>,
+        tracked: Mutex<Vec<(i64, Vec<String>)>>,
+        account_now: Mutex<Option<i64>>,
+    }
+
+    impl Harness {
+        async fn new(api: FakeApi, live_on: bool) -> Self {
+            let (previews, _) = store();
+            let (live, _) = live();
+            if live_on {
+                turn_on(&live).await;
+            } else {
+                live.observe_session(&connected(MARGIN.id));
+            }
+            Self {
+                api,
+                previews,
+                live,
+                db: Arc::new(Db::open_in_memory().expect("db")),
+                tracked: Mutex::new(vec![]),
+                account_now: Mutex::new(Some(ACCOUNT)),
+            }
+        }
+
+        async fn preview(&self, drafts: &[OrderDraft]) -> PreviewResult {
+            preview_batch(
+                &PreviewDeps {
+                    api: &self.api,
+                    store: &self.previews,
+                    db: None,
+                },
+                ACCOUNT,
+                drafts,
+                chrono::Utc::now(),
+            )
+            .await
+            .expect("preview")
+        }
+
+        async fn submit(
+            &self,
+            dialog: Arc<dyn ConfirmDialog>,
+            token: &str,
+        ) -> Result<SubmitResult, AppError> {
+            let current = || *self.account_now.lock().expect("lock");
+            let track =
+                |a: i64, ids: Vec<String>| self.tracked.lock().expect("lock").push((a, ids));
+            submit_batch(
+                &SubmitDeps {
+                    api: &self.api,
+                    previews: &self.previews,
+                    live: &self.live,
+                    dialog,
+                    db: self.db.clone(),
+                    account: MARGIN,
+                    current_account: &current,
+                    track_unknown: &track,
+                },
+                token,
+            )
+            .await
+        }
+
+        fn audit(&self) -> Vec<(String, Option<String>)> {
+            db::audit_rows(&self.db)
+        }
+    }
+
+    /// The stored batch behind a token, without consuming it.
+    fn peek(h: &Harness, token: &str) -> StoredBatch {
+        let b = h.previews.begin_submit(token, ACCOUNT).expect("valid");
+        h.previews.cancel_submit(token);
+        (*b).clone()
+    }
+
+    #[tokio::test]
+    async fn s1_submit_goes_through_trading_with_a_guard() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("submitted");
+        let submits = h.api.submits();
+        assert_eq!(submits.len(), 1);
+        assert!(submits[0].guarded, "TradingGuard attached");
+        assert_eq!(submits[0].path, "/v1/accounts/19816/orders");
+        assert_eq!(submits[0].timeout, Some(trading::SUBMIT_TIMEOUT));
+    }
+
+    #[tokio::test]
+    async fn s2_submit_blocked_when_live_off() {
+        let h = Harness::new(FakeApi::new(), false).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("live off");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, "Turn on live trading to submit.");
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.submits().is_empty(), "nothing sent");
+        // The token is untouched: usable once live trading is on.
+        turn_on(&h.live).await;
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("now it goes");
+    }
+
+    #[tokio::test]
+    async fn s2_submit_blocked_when_live_is_on_for_another_account() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let current = || Some(22070);
+        let track = |_: i64, _: Vec<String>| {};
+        let other = SelectedAccount {
+            id: 22070,
+            subtype: Some(AccountSubtype::Cash),
+        };
+        let err = submit_batch(
+            &SubmitDeps {
+                api: &h.api,
+                previews: &h.previews,
+                live: &h.live,
+                dialog: Arc::new(FakeDialog::answers([true])),
+                db: h.db.clone(),
+                account: other,
+                current_account: &current,
+                track_unknown: &track,
+            },
+            &res.token,
+        )
+        .await
+        .expect_err("wrong account");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert!(h.api.submits().is_empty());
+    }
+
+    #[tokio::test]
+    async fn s4_submit_requires_dialog_confirm() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h
+            .preview(&[
+                draft("d1", "AAPL", "1", "150"),
+                draft("d2", "XLE", "10", "89.4"),
+            ])
+            .await;
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let out = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect("submitted");
+        assert_eq!(out.accepted.len(), 2);
+        let shown = dialog.shown.lock().expect("lock").clone();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].0, "Send 2 live orders?");
+        assert_eq!(
+            shown[0].1,
+            "Account Margin \u{2022}\u{2022}\u{2022}\u{2022}9816\n\n\
+             BUY 1 AAPL LMT 150.00 DAY OPEN\n\
+             BUY 10 XLE LMT 89.40 DAY OPEN\n\n\
+             Est. cost  $1,044.00\n\
+             BP after  $178,956.00\n\n\
+             Assumes a full fill at the limit price. Not a guarantee of fill or final cost. Real money."
+        );
+        assert_eq!(h.api.submits().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn s4_dialog_safe_button_sends_nothing() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let err = h
+            .submit(Arc::new(FakeDialog::answers([false])), &res.token)
+            .await
+            .expect_err("declined");
+        assert_eq!(err.kind, ErrorKind::CancelledByUser);
+        assert!(h.api.submits().is_empty(), "nothing sent");
+        assert_eq!(
+            h.audit(),
+            vec![("dialog_declined".to_string(), Some("declined".to_string()))]
+        );
+        // SAFETY.md §4 step 4: the token stays valid until expiry.
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("second try");
+        assert_eq!(h.api.submits().len(), 1);
+    }
+
+    /// Confirms, but turns live trading off (or switches account) while open.
+    struct ChangesThenConfirms(Box<dyn Fn() + Send + Sync>);
+    impl ConfirmDialog for ChangesThenConfirms {
+        fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+            (self.0)();
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn s4_live_turned_off_during_dialog_sends_nothing() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let live = h.live.clone();
+        let dialog = Arc::new(ChangesThenConfirms(Box::new(move || {
+            live.turn_off();
+        })));
+        let err = h
+            .submit(dialog, &res.token)
+            .await
+            .expect_err("live went off");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert!(h.api.submits().is_empty());
+    }
+
+    #[tokio::test]
+    async fn s4_account_switch_during_dialog_sends_nothing() {
+        let h = Arc::new(Harness::new(FakeApi::new(), true).await);
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let hh = h.clone();
+        let dialog = Arc::new(ChangesThenConfirms(Box::new(move || {
+            *hh.account_now.lock().expect("lock") = Some(22070);
+        })));
+        let err = h
+            .submit(dialog, &res.token)
+            .await
+            .expect_err("account changed");
+        assert_eq!(err.message, MSG_ACCOUNT_CHANGED);
+        assert!(h.api.submits().is_empty());
+    }
+
+    #[tokio::test]
+    async fn s5_submit_sends_exact_stored_orders() {
+        let h = Harness::new(
+            FakeApi::new().with_preview(PreviewBehaviour::ErrorFor(vec!["XLE".into()])),
+            true,
+        )
+        .await;
+        let res = h
+            .preview(&[
+                draft("d1", "AAPL", "1", "150"),
+                draft("d2", "XLE", "5", "80"),
+                draft("d3", "AAPL", "2.5", "149.99"),
+            ])
+            .await;
+        let stored = peek(&h, &res.token);
+        let previewed = h.api.calls_to(Method::POST, "/orders/preview")[0]
+            .body
+            .clone()
+            .expect("body");
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("submitted");
+        let sent = h.api.submits()[0].body.clone().expect("body");
+        // Only READY orders, byte-identical to what was stored and previewed.
+        let expected: Vec<Value> = stored
+            .orders
+            .iter()
+            .filter(|o| o.is_ready())
+            .map(|o| o.request_json.clone())
+            .collect();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(
+            serde_json::to_string(&sent).expect("json"),
+            serde_json::to_string(&Value::Array(expected)).expect("json")
+        );
+        let previewed = previewed.as_array().expect("array");
+        assert_eq!(sent[0], previewed[0]);
+        assert_eq!(sent[1], previewed[2]);
+        assert_eq!(sent[1]["quantity"], "2.5");
+        assert_eq!(sent[1]["limit_price"], "149.99");
+        // The token is single-use.
+        let err = h
+            .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect_err("used");
+        assert_eq!(err.message, "Preview expired. Preview again.");
+        assert_eq!(h.api.submits().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_ready_means_nothing_sent() {
+        let h = Harness::new(
+            FakeApi::new().with_preview(PreviewBehaviour::ErrorFor(vec!["AAPL".into()])),
+            true,
+        )
+        .await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("nothing ready");
+        assert_eq!(err.message, MSG_NOTHING_READY);
+        assert!(dialog.shown.lock().expect("lock").is_empty());
+        assert!(h.api.submits().is_empty());
+    }
+
+    #[tokio::test]
+    async fn s12_submit_timeout_marks_unknown_no_retry() {
+        let h = Harness::new(
+            FakeApi::new().on_submit(SubmitBehaviour::Timeout { stored: true }),
+            true,
+        )
+        .await;
+        let res = h
+            .preview(&[
+                draft("d1", "AAPL", "1", "150"),
+                draft("d2", "XLE", "1", "80"),
+            ])
+            .await;
+        let stored = peek(&h, &res.token);
+        let out = h
+            .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("result");
+        assert!(out.accepted.is_empty() && out.rejected.is_empty());
+        let ids: Vec<String> = out
+            .unknown
+            .iter()
+            .map(|u| u.client_order_id.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            stored
+                .orders
+                .iter()
+                .map(|o| o.client_order_id.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(h.api.submits().len(), 1, "never retried");
+
+        // §5 step 1: written to SQLite with the exact request, then handed to reconcile.
+        let rows = db::list_unknown_orders(&h.db, &[UnknownState::Checking]).expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].request_json,
+            stored.orders[0].request_json.to_string()
+        );
+        assert_eq!(rows[0].account_id, ACCOUNT);
+        let draft: OrderDraft = serde_json::from_str(&rows[0].draft_json).expect("draft json");
+        assert_eq!(draft.quantity, "1");
+        assert_eq!(
+            h.tracked.lock().expect("lock").clone(),
+            vec![(ACCOUNT, ids)]
+        );
+        assert_eq!(
+            h.audit(),
+            vec![
+                ("submit_started".to_string(), Some("unknown".to_string())),
+                ("submit_finished".to_string(), Some("unknown".to_string())),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn s16_audit_rows_for_a_successful_submit() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("ok");
+        assert_eq!(
+            h.audit(),
+            vec![
+                ("submit_started".to_string(), Some("ok".to_string())),
+                ("submit_finished".to_string(), Some("ok".to_string())),
+            ]
+        );
+    }
+
+    // ---- response mapping (SAFETY.md §4, pure) ----
+
+    async fn sent_orders(n: usize) -> (StoredBatch, Vec<String>) {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let drafts: Vec<OrderDraft> = (0..n)
+            .map(|i| draft(&format!("d{i}"), "AAPL", "1", "150"))
+            .collect();
+        let res = h.preview(&drafts).await;
+        let b = peek(&h, &res.token);
+        let ids = b.orders.iter().map(|o| o.client_order_id.clone()).collect();
+        (b, ids)
+    }
+
+    fn envelope(status: u16, body: Value) -> Envelope<Value> {
+        let mut e: Envelope<Value> = serde_json::from_value(body).expect("envelope");
+        e.http_status = status;
+        e
+    }
+
+    fn order_json(cid: &str, status: &str) -> Value {
+        crate::testing::fake_api::order(cid, "AAPL", "BUY", "1", status)
+    }
+
+    #[tokio::test]
+    async fn submit_200_mixed_statuses() {
+        let (b, ids) = sent_orders(4).await;
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let mut rejected = order_json(&ids[1], "REJECTED");
+        rejected["details"] = json!(["Security not found: AAPL"]);
+        let env = envelope(
+            200,
+            json!({
+                "data": [order_json(&ids[0], "NEW"), rejected, order_json(&ids[2], "PENDING_NEW"), order_json(&ids[3], "PENDING_CANCEL")],
+                "metadata": { "request_id": "rid-200" }
+            }),
+        );
+        let r = map_response(&orders, Ok(env));
+        assert_eq!(r.request_id.as_deref(), Some("rid-200"));
+        let accepted: Vec<(&str, &str)> = r
+            .accepted
+            .iter()
+            .map(|a| (a.client_order_id.as_str(), a.status.as_str()))
+            .collect();
+        assert_eq!(
+            accepted,
+            vec![
+                (ids[0].as_str(), "NEW"),
+                (ids[2].as_str(), "PENDING_NEW"),
+                (ids[3].as_str(), "PENDING_CANCEL")
+            ]
+        );
+        assert_eq!(r.accepted[0].order_id, format!("broker-{}", ids[0]));
+        assert_eq!(
+            r.rejected,
+            vec![RejectedOrder {
+                client_order_id: ids[1].clone(),
+                error_type: "REJECTED".into(),
+                message: "Security not found: AAPL".into(),
+            }]
+        );
+        assert!(r.unknown.is_empty());
+        assert_eq!(r.outcome(), "ok");
+    }
+
+    #[tokio::test]
+    async fn submit_200_unknown_status_is_accepted_as_returned() {
+        let (b, ids) = sent_orders(1).await;
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let env = envelope(
+            200,
+            json!({ "data": [order_json(&ids[0], "BRAND_NEW_STATUS")] }),
+        );
+        let r = map_response(&orders, Ok(env));
+        assert_eq!(r.accepted[0].status, "BRAND_NEW_STATUS");
+    }
+
+    #[tokio::test]
+    async fn submit_200_missing_order_is_unknown() {
+        let (b, ids) = sent_orders(3).await;
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let env = envelope(
+            200,
+            json!({ "data": [order_json(&ids[0], "NEW"), order_json(&ids[2], "NEW")] }),
+        );
+        let r = map_response(&orders, Ok(env));
+        assert_eq!(r.accepted.len(), 2);
+        assert_eq!(
+            r.unknown,
+            vec![UnknownOrderRef {
+                client_order_id: ids[1].clone()
+            }]
+        );
+        assert_eq!(r.outcome(), "unknown");
+        // No order list at all: everything unknown.
+        let r = map_response(&orders, Ok(envelope(200, json!({ "data": null }))));
+        assert_eq!(r.unknown.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn submit_400_risk_detail_names_one_order_rest_unknown() {
+        let (b, ids) = sent_orders(3).await;
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let body = json!({
+            "error": { "code": 400, "message": "Risk check failed", "details": [
+                { "subject": format!("order:{}", ids[1]), "type": "BUYING_POWER", "description": "Buying Power: required > available" },
+                { "domain": "com.clearstreet.oems.risk", "reason": "BUYING_POWER", "metadata": { "order_id": ids[1] } }
+            ]},
+            "metadata": { "request_id": "rid-risk" }
+        });
+        let r = map_response(&orders, Ok(envelope(400, body)));
+        assert_eq!(
+            r.rejected,
+            vec![RejectedOrder {
+                client_order_id: ids[1].clone(),
+                error_type: "BUYING_POWER".into(),
+                message: "Buying Power: required > available".into(),
+            }]
+        );
+        let unknown: Vec<&str> = r
+            .unknown
+            .iter()
+            .map(|u| u.client_order_id.as_str())
+            .collect();
+        assert_eq!(unknown, vec![ids[0].as_str(), ids[2].as_str()]);
+        assert!(r.accepted.is_empty());
+        assert_eq!(r.request_id.as_deref(), Some("rid-risk"));
+    }
+
+    #[tokio::test]
+    async fn submit_400_risk_detail_naming_a_broker_id_leaves_all_unknown() {
+        let (b, _) = sent_orders(2).await;
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let body = json!({ "error": { "code": 400, "message": "Risk check failed", "details": [
+            { "subject": "order:019dba52-6611-7b53-9bc9-18c410e5ebb8", "type": "SELF_MATCH", "description": "Self-Match" }
+        ]}});
+        let r = map_response(&orders, Ok(envelope(400, body)));
+        assert!(r.rejected.is_empty());
+        assert_eq!(r.unknown.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn submit_422_all_rejected() {
+        let (b, ids) = sent_orders(2).await;
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let body = json!({ "error": { "code": 422, "message": "missing field `order_type`" }, "metadata": { "request_id": "rid-422" } });
+        let r = map_response(&orders, Ok(envelope(422, body)));
+        assert_eq!(r.rejected.len(), 2);
+        assert!(r.rejected.iter().all(
+            |x| x.error_type == "INVALID_REQUEST" && x.message == "missing field `order_type`"
+        ));
+        assert_eq!(r.rejected[0].client_order_id, ids[0]);
+        assert!(r.unknown.is_empty() && r.accepted.is_empty());
+        assert_eq!(r.outcome(), "rejected");
+        // 400 without details: the same.
+        let r = map_response(
+            &orders,
+            Ok(envelope(
+                400,
+                json!({ "error": { "code": 400, "message": "bad" } }),
+            )),
+        );
+        assert_eq!(r.rejected.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn submit_errors_map_per_safety_md() {
+        let (b, _) = sent_orders(2).await;
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let unknown = |e: AppError| map_response(&orders, Err(e)).unknown.len();
+        assert_eq!(unknown(AppError::unauthorized()), 2, "401");
+        assert_eq!(unknown(AppError::rate_limited()), 2, "429");
+        assert_eq!(unknown(AppError::server()), 2, "5xx");
+        assert_eq!(unknown(AppError::network("timeout")), 2, "timeout/drop");
+        assert_eq!(unknown(AppError::internal("unreadable response")), 2);
+        let r = map_response(&orders, Err(AppError::forbidden("no")));
+        assert_eq!(r.rejected.len(), 2);
+        assert_eq!(
+            r.rejected[0].message,
+            "This key isn't allowed to place orders."
+        );
+        // 409 or anything unexpected: unknown, never rejected.
+        let r = map_response(
+            &orders,
+            Ok(envelope(
+                409,
+                json!({ "error": { "code": 409, "message": "conflict" } }),
+            )),
+        );
+        assert_eq!(r.unknown.len(), 2);
+    }
+
+    #[test]
+    fn submit_result_json_matches_ipc_md() {
+        let r = SubmitResult {
+            accepted: vec![AcceptedOrder {
+                client_order_id: "ip-1".into(),
+                order_id: "o-1".into(),
+                status: "NEW".into(),
+            }],
+            rejected: vec![RejectedOrder {
+                client_order_id: "ip-2".into(),
+                error_type: "BUYING_POWER".into(),
+                message: "m".into(),
+            }],
+            unknown: vec![UnknownOrderRef {
+                client_order_id: "ip-3".into(),
+            }],
+            request_id: Some("rid".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&r).expect("json"),
+            json!({
+                "accepted": [{ "clientOrderId": "ip-1", "orderId": "o-1", "status": "NEW" }],
+                "rejected": [{ "clientOrderId": "ip-2", "errorType": "BUYING_POWER", "message": "m" }],
+                "unknown": [{ "clientOrderId": "ip-3" }],
+                "requestId": "rid"
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn dialog_copy_for_one_sell_and_market_orders() {
+        let h = Harness::new(
+            FakeApi::new().with_positions(vec![crate::testing::fake_api::position(
+                "AAPL",
+                crate::testing::fake_api::AAPL_ID,
+                "10",
+                true,
+            )]),
+            true,
+        )
+        .await;
+        let mut sell = draft("d1", "AAPL", "10", "150");
+        sell.side = Side::Sell;
+        sell.order_type = OrderType::Market;
+        sell.limit_price = None;
+        let res = h.preview(&[sell]).await;
+        let b = peek(&h, &res.token);
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let copy = submit_dialog_copy(MARGIN, &orders);
+        assert_eq!(copy.title, "Send 1 live order?");
+        assert_eq!(copy.confirm_label, "Send 1 order");
+        assert_eq!(copy.safe_label, "Cancel");
+        assert!(
+            copy.message.contains("SELL 10 AAPL MKT DAY CLOSE\n"),
+            "{}",
+            copy.message
+        );
+        assert!(
+            copy.message.contains("Est. proceeds  $1,000.00\n"),
+            "{}",
+            copy.message
+        );
+        assert!(copy.message.ends_with("Assumes a full fill at the current price. Not a guarantee of fill or final cost. Real money."));
+    }
+}

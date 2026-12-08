@@ -187,6 +187,15 @@ export type PreviewEntry =
       errorMessage: string;
     };
 
+/** Result of submit_batch (IPC.md). `unknown` orders are being reconciled. */
+export type SubmitResult = {
+  /** `status` is the API value as returned (may be one the UI doesn't know). */
+  accepted: { clientOrderId: string; orderId: string; status: string }[];
+  rejected: { clientOrderId: string; errorType: string; message: string }[];
+  unknown: { clientOrderId: string }[];
+  requestId?: string;
+};
+
 /** Result of preview_batch / resubmit_unknown_order. */
 export type PreviewResult = {
   /** One-time; expires at expiresAt, on a newer preview, or on an account/session change. */
