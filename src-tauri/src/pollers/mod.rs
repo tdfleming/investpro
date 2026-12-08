@@ -4,6 +4,7 @@
 //! market pacing across every registered [`Poller`].
 
 pub mod clock;
+pub mod orders;
 pub mod portfolio;
 pub mod quotes;
 pub mod scheduler;
@@ -12,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 pub use scheduler::{
-    HealthEmitter, HealthState, Intervals, PollFn, Poller, PollerHealth, PollerKind,
+    CadenceFn, HealthEmitter, HealthState, Intervals, PollFn, Poller, PollerHealth, PollerKind,
 };
 
 struct HubInner {
@@ -85,12 +86,25 @@ impl PollerHub {
     /// Registers (or replaces) the poller for `kind`, starting it in the hub's current
     /// effective pause and market-open state.
     pub fn register(&self, kind: PollerKind, intervals: Intervals, run_once: PollFn) {
+        self.register_with_cadence(kind, intervals, None, run_once);
+    }
+
+    /// Like [`PollerHub::register`], with a [`CadenceFn`] that may override `intervals`
+    /// after each run (the orders poller: 2 s while orders are open, else 30 s).
+    pub fn register_with_cadence(
+        &self,
+        kind: PollerKind,
+        intervals: Intervals,
+        cadence: Option<CadenceFn>,
+        run_once: PollFn,
+    ) {
         let mut inner = self.lock();
         let paused = inner.effective_paused(kind);
         let market_open = inner.market_open;
-        let poller = Poller::spawn(
+        let poller = Poller::spawn_with_cadence(
             kind,
             intervals,
+            cadence,
             paused,
             market_open,
             run_once,

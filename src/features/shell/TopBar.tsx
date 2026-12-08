@@ -1,5 +1,6 @@
 import logoUrl from "../../assets/logo.svg";
 import { SearchBox } from "../market/SearchBox";
+import { CancelAllButton } from "../orders/CancelAllButton";
 import { AccountPicker } from "./AccountPicker";
 import { LiveToggle } from "./LiveToggle";
 import { MarketStatus } from "./MarketStatus";
@@ -30,16 +31,8 @@ export function TopBar() {
         {/* Live trading toggle (UI_SPEC §6.1) */}
         <LiveToggle />
 
-        {/* Cancel all kill switch placeholder, disabled when 0 open orders (UI_SPEC §4) */}
-        <button
-          type="button"
-          disabled
-          aria-disabled="true"
-          title="No open orders"
-          className="h-8 cursor-not-allowed rounded-sm bg-danger px-3 text-[13px] font-medium text-white opacity-40"
-        >
-          Cancel all (0)
-        </button>
+        {/* Cancel all kill switch with the open-order count (UI_SPEC §4; click wired in P3-10) */}
+        <CancelAllButton />
 
         {/* Omni AI dock button placeholder (enabled in Phase 4) */}
         <button

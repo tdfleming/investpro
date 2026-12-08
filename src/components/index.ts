@@ -18,6 +18,7 @@ export { ErrorState, type ErrorStateProps } from "./ErrorState";
 export { Field, type FieldProps } from "./Field";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { isStale, LastUpdated, type LastUpdatedProps } from "./LastUpdated";
+export { LiveRegion } from "./LiveRegion";
 export { Money, type MoneyProps } from "./Money";
 export { NumberInput, type NumberInputProps } from "./NumberInput";
 export { Price, type PriceProps } from "./Price";

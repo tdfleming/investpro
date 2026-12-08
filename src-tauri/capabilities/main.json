@@ -10,6 +10,7 @@
     "allow-get-positions",
     "allow-get-portfolio-history",
     "allow-get-executions",
+    "allow-list-orders",
     "allow-get-build-info",
     "allow-get-settings",
     "allow-update-settings",

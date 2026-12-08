@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "get_positions",
     "get_portfolio_history",
     "get_executions",
+    "list_orders",
     "get_build_info",
     "get_settings",
     "update_settings",

@@ -9,6 +9,7 @@ import type { PollerHealthEvent, PollerKind } from "../../lib/events";
 export const POLLER_INTERVALS_MS: Record<PollerKind, { open: number; closed: number }> = {
   quotes: { open: 3_000, closed: 60_000 }, // pollers/quotes.rs QUOTE_INTERVALS
   portfolio: { open: 10_000, closed: 300_000 }, // pollers/portfolio.rs
+  // pollers/orders.rs: 2 s while orders are open, else 30 s; staleness uses the slower pace.
   orders: { open: 30_000, closed: 30_000 },
   omni: { open: 1_000, closed: 1_000 },
   clock: { open: 60_000, closed: 60_000 }, // pollers/clock.rs

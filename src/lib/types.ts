@@ -1,5 +1,6 @@
 // Shared IPC types. Mirrors src-tauri/src (docs/IPC.md § Shared types).
 // Money and quantity values are always strings in TypeScript (CLAUDE.md rule 3).
+import type { OrderStatus } from "../components/StatusBadge";
 
 /** Every command rejects with this shape (docs/IPC.md § Errors). */
 export type AppErrorKind =
@@ -436,3 +437,72 @@ export type WatchlistItemEntry = {
 
 /** Mirrors Rust `WatchlistDetail` (GET /v1/watchlists/{id}). */
 export type WatchlistDetail = WatchlistEntry & { items: WatchlistItemEntry[] };
+
+/** Spec `OrderStrategy` as returned on an order: an object tagged by `type`. */
+export type OrderStrategyObject =
+  | { type: "SOR" }
+  | { type: "VWAP" | "TWAP"; start_at?: string; end_at?: string }
+  | { type: "DMA"; destination: string }
+  | { type: "OTHER" };
+
+/**
+ * Mirrors Rust `Order` (GET …/orders), passed through unchanged. Unknown enum values
+ * arrive as "OTHER". Money and quantities are strings.
+ */
+export type Order = {
+  id: string;
+  client_order_id: string;
+  account_id: number;
+  /** Ticker or OSI symbol, exact (OSI keeps its spaces). */
+  symbol?: string | null;
+  instrument_id?: string | null;
+  instrument_type?: SecurityType | null;
+  side: Side | "OTHER";
+  status: OrderStatus;
+  order_type: OrderType | "OTHER";
+  time_in_force: Tif | "OTHER";
+  quantity: string;
+  filled_quantity: string;
+  leaves_quantity: string;
+  average_fill_price?: string | null;
+  limit_price?: string | null;
+  stop_price?: string | null;
+  limit_offset?: string | null;
+  trailing_offset?: string | null;
+  trailing_offset_type?: TrailingOffsetType | "OTHER" | null;
+  trailing_limit_px?: string | null;
+  trailing_stop_px?: string | null;
+  trailing_watermark_px?: string | null;
+  trailing_watermark_ts?: string | null;
+  strategy?: OrderStrategyObject | null;
+  extended_hours?: boolean | null;
+  expires_at?: string | null;
+  releases_at?: string | null;
+  details: string[];
+  venue: string;
+  created_at: string;
+  updated_at: string;
+  underlying_instrument_id?: string | null;
+  underlying_instrument_type?: SecurityType | null;
+};
+
+/** `filter` argument of `list_orders` (IPC.md). */
+export type OrderListFilter = { status?: "open" | "today" | "all"; pageToken?: string };
+
+/** Return type of `list_orders` (IPC.md). */
+export type OrderPage = { items: Order[]; nextPageToken?: string };
+
+/** One entry of `order-update.unknown` (IPC.md): a submit whose outcome is unknown. */
+export type UnknownOrderStatus = {
+  clientOrderId: string;
+  state: "checking" | "found" | "not_found";
+};
+
+/** Payload of the `order-update` event (IPC.md). */
+export type OrderUpdate = {
+  at: string;
+  accountId: number;
+  open: Order[];
+  recentExecutions: Execution[];
+  unknown: UnknownOrderStatus[];
+};
