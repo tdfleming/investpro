@@ -83,6 +83,7 @@ pub type BeforeGuardedSend = Box<dyn Fn() + Send + Sync>;
 pub struct FakeApi {
     state: Mutex<State>,
     before_guarded_send: Option<BeforeGuardedSend>,
+    during_preview: Option<BeforeGuardedSend>,
 }
 
 fn env(data: Value, status: u16) -> Envelope<Value> {
@@ -187,6 +188,7 @@ impl FakeApi {
                 calls: vec![],
             }),
             before_guarded_send: None,
+            during_preview: None,
         }
     }
 
@@ -194,6 +196,12 @@ impl FakeApi {
     /// something changing while the real client waits for the rate limiter).
     pub fn before_guarded_send(mut self, f: BeforeGuardedSend) -> Self {
         self.before_guarded_send = Some(f);
+        self
+    }
+
+    /// Runs `f` while `POST …/orders/preview` is in flight (e.g. a session change).
+    pub fn during_preview(mut self, f: BeforeGuardedSend) -> Self {
+        self.during_preview = Some(f);
         self
     }
 
@@ -455,6 +463,9 @@ impl ClearStreetApi for FakeApi {
         }
         let body = body.unwrap_or(Value::Null);
         if method == Method::POST && path.ends_with("/orders/preview") {
+            if let Some(f) = &self.during_preview {
+                f();
+            }
             return self.preview(&body);
         }
         if method == Method::POST && path.ends_with("/orders") {
