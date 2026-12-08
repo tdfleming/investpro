@@ -24,6 +24,8 @@
     "allow-get-borrow-rate",
     "allow-get-option-expiries",
     "allow-get-option-chain",
+    "allow-validate-order",
+    "allow-preview-batch",
     "allow-get-session-state",
     "allow-connect-account",
     "allow-set-key-file-passphrase",

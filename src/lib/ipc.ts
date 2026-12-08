@@ -10,12 +10,15 @@ import type {
   Instrument,
   InstrumentCore,
   MarketHoursDetail,
+  OrderDraft,
   OptionChain,
   PortfolioHistorySegment,
   Position,
+  PreviewResult,
   SessionState,
   Settings,
   SettingsPatch,
+  ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
 } from "./types";
@@ -98,3 +101,15 @@ export const addWatchlistItem = (watchlistId: string, instrumentIdOrSymbol: stri
   invoke<void>("add_watchlist_item", { watchlistId, instrumentIdOrSymbol });
 export const removeWatchlistItem = (watchlistId: string, itemId: string) =>
   invoke<void>("remove_watchlist_item", { watchlistId, itemId });
+
+// commands/orders.rs (the gate: nothing here can send an order without a native dialog)
+/** Field rules + short analysis + planned legs for one draft. Never rejects for bad input. */
+export const validateOrder = (draft: OrderDraft) =>
+  invoke<ValidationResult>("validate_order", { draft });
+/**
+ * Fresh positions/orders, full validation, split, client IDs, ClearStreet preview. Sends
+ * nothing. Rejects with `validation` (details keyed "<draftId>.<field>", or the 50-order
+ * limit) or `blocked` (short not allowed). Any earlier token stops working.
+ */
+export const previewBatch = (drafts: OrderDraft[]) =>
+  invoke<PreviewResult>("preview_batch", { drafts });

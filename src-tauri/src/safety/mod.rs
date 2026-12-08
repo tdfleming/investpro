@@ -2,8 +2,10 @@
 //! requests. Most of it arrives in Phase 3; for now it defines [`TradingGuard`], the
 //! proof-of-gate token the HTTP client demands for those requests (SAFETY.md S-1).
 
+pub mod audit;
 pub mod dialog;
 pub mod live;
+pub mod preview;
 
 /// Passed to `ClearStreetApi::send_json` for order-changing requests. Its field is
 /// private and its constructor is visible only inside `safety`, so no other module can

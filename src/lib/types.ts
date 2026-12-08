@@ -117,6 +117,86 @@ export type OrderDraft = {
   source: "ticket" | "omni";
 };
 
+/** Why a short isn't allowed (IPC.md `ShortAnalysis.blockReason`). */
+export type ShortBlockReason =
+  | "hard_to_borrow"
+  | "not_shortable"
+  | "short_prohibited"
+  | "cash_account"
+  | "unknown_shortability"
+  | "shorts_disabled";
+
+/** IPC.md `ShortAnalysis` (SELL drafts only). Quantities are decimal strings. */
+export type ShortAnalysis = {
+  heldLong: string;
+  openSellQty: string;
+  shortQty: string;
+  closeQty: string;
+  allowed: boolean;
+  blockReason?: ShortBlockReason;
+  shortableAttribute: ShortableAttribute | null;
+  rule201: boolean | null;
+  borrowRate?: string;
+};
+
+/** One API order Rust will actually send (after splitting). */
+export type PlannedOrder = {
+  draftId: string;
+  /** "ip-<uuidv7>". From validate_order it is not reserved; preview assigns new ones. */
+  clientOrderId: string;
+  side: Side;
+  quantity: string;
+  positionIntent: PositionIntent;
+  /** "SELL 40 XLE LMT 89.40 DAY · CLOSE" (OSI symbols keep their spaces). */
+  summary: string;
+};
+
+/** Result of validate_order. Never an error for bad input. */
+export type ValidationResult = {
+  ok: boolean;
+  /** Keys are OrderDraft field names. */
+  fieldErrors: Record<string, string>;
+  /** 1 or 2 entries when ok. */
+  planned: PlannedOrder[];
+  /** null for BUY or when the symbol/quantity didn't resolve. */
+  short: ShortAnalysis | null;
+};
+
+export type PreviewWarning = { type: string; description: string };
+
+export type PreviewEntry =
+  | {
+      clientOrderId: string;
+      draftId: string;
+      ok: true;
+      summary: string;
+      netAmount: string;
+      grossAmount: string;
+      buyingPowerAfter: string;
+      buyingPowerChange: string;
+      equityAfter: string;
+      /** Non-blocking warnings from the risk engine. */
+      errors: PreviewWarning[];
+    }
+  | {
+      clientOrderId: string;
+      draftId: string;
+      ok: false;
+      summary: string;
+      errorType: string;
+      errorMessage: string;
+    };
+
+/** Result of preview_batch / resubmit_unknown_order. */
+export type PreviewResult = {
+  /** One-time; expires at expiresAt, on a newer preview, or on an account/session change. */
+  token: string;
+  expiresAt: string;
+  entries: PreviewEntry[];
+  readyCount: number;
+  rejectedCount: number;
+};
+
 export type Settings = {
   density: "compact" | "comfortable";
   defaultOrderType: OrderType;

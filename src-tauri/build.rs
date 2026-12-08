@@ -23,6 +23,8 @@ const COMMANDS: &[&str] = &[
     "get_borrow_rate",
     "get_option_expiries",
     "get_option_chain",
+    "validate_order",
+    "preview_batch",
     "get_session_state",
     "connect_account",
     "set_key_file_passphrase",

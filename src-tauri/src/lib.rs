@@ -13,6 +13,8 @@ pub mod safety;
 pub mod session;
 pub mod settings;
 pub mod state;
+#[cfg(test)]
+pub(crate) mod testing;
 
 use std::sync::Arc;
 
@@ -24,6 +26,7 @@ use crate::keystore::KeyBackend;
 use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
 use crate::safety::live::{LiveTrading, LiveTradingChanged};
+use crate::safety::preview::{ContextCache, PreviewStore};
 use crate::session::{Emitter, KeyHolder, Session};
 use crate::settings::SettingsService;
 use crate::state::AppState;
@@ -85,12 +88,23 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     ));
 
+    // Preview tokens (SAFETY.md S-6): expire after 60 s, on a newer preview, and on any
+    // session change away from the account.
+    let preview_handle = handle.clone();
+    let previews = Arc::new(PreviewStore::new(Arc::new(move |event| {
+        if let Err(e) = preview_handle.emit("preview-invalidated", event) {
+            tracing::warn!(error = %e, "couldn't emit preview-invalidated");
+        }
+    })));
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
     let emit_live = live.clone();
+    let emit_previews = previews.clone();
     let emit: Emitter = Arc::new(move |state| {
         session::apply_state_effects(state, &emit_pollers, &emit_live);
+        emit_previews.observe_session(state);
         if let Err(e) = emit_handle.emit("session-changed", state) {
             tracing::warn!(error = %e, "couldn't emit session-changed");
         }
@@ -170,6 +184,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         dialog: Arc::new(TauriConfirmDialog(handle)),
         live,
         db,
+        previews,
+        order_context: Arc::new(ContextCache::new()),
         settings,
         pollers,
         quotes,
@@ -231,6 +247,8 @@ pub fn run() {
             commands::market::get_borrow_rate,
             commands::market::get_option_expiries,
             commands::market::get_option_chain,
+            commands::orders::validate_order,
+            commands::orders::preview_batch,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,

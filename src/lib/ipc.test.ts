@@ -154,3 +154,28 @@ describe("watchlist wrappers", () => {
     });
   });
 });
+
+describe("order wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  const draft = {
+    draftId: "d1",
+    symbol: "TSLA  250117C00190000",
+    side: "BUY" as const,
+    quantity: "1",
+    orderType: "LIMIT" as const,
+    limitPrice: "17.85",
+    timeInForce: "DAY" as const,
+    strategy: "SOR" as const,
+    extendedHours: false,
+    source: "ticket" as const,
+  };
+
+  it("validate and preview pass drafts unchanged under IPC.md names", async () => {
+    invoke.mockResolvedValue({});
+    await ipc.validateOrder(draft);
+    await ipc.previewBatch([draft]);
+    expect(invoke).toHaveBeenNthCalledWith(1, "validate_order", { draft });
+    expect(invoke).toHaveBeenNthCalledWith(2, "preview_batch", { drafts: [draft] });
+  });
+});
