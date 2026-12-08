@@ -413,7 +413,7 @@ Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
 - Buttons: `Keep off` / `Turn on`.
 
 **Cancel all**
-- Title: `Cancel all {n} open orders?`
+- Title: `Cancel all {n} open orders?` (`Cancel 1 open order?` when n = 1)
 - Message: one line per order, blank line, `Filled shares are not reversed.`
 - Buttons: `Keep orders` / `Cancel all`.
 

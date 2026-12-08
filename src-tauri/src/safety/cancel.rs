@@ -301,7 +301,11 @@ pub fn cancel_all_copy(orders: &[Order]) -> (String, String) {
         lines.push(format!("…and {} more", n - CANCEL_ALL_MAX_LINES));
     }
     (
-        format!("Cancel all {n} open orders?"),
+        if n == 1 {
+            "Cancel 1 open order?".to_string()
+        } else {
+            format!("Cancel all {n} open orders?")
+        },
         format!("{}\n\n{CANCEL_ALL_FOOTER}", lines.join("\n")),
     )
 }
@@ -746,6 +750,8 @@ mod tests {
             .collect();
         let (title, message) = cancel_all_copy(&orders);
         assert_eq!(title, "Cancel all 25 open orders?");
+        let one: Vec<Order> = vec![serde_json::from_value(open_order("ip-1")).expect("order")];
+        assert_eq!(cancel_all_copy(&one).0, "Cancel 1 open order?");
         assert_eq!(message.lines().count(), 20 + 1 + 1 + 1);
         assert!(message.contains("…and 5 more\n\nFilled shares are not reversed."));
     }
