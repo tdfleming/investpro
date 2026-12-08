@@ -60,6 +60,9 @@ pub enum SubmitBehaviour {
     Reply(u16, Value),
     /// The client returns this error (401, 403, 429, 5xx…).
     Err(AppError),
+    /// ClearStreet stores the orders but the answer never comes (the app is killed while
+    /// waiting: tests drop the future).
+    Hang,
 }
 
 struct State {
@@ -316,7 +319,8 @@ impl FakeApi {
         Ok(env(Value::Array(data), 200))
     }
 
-    fn submit(&self, body: &Value) -> Result<Envelope<Value>, AppError> {
+    /// `None`: never answer ([`SubmitBehaviour::Hang`]).
+    fn submit(&self, body: &Value) -> Option<Result<Envelope<Value>, AppError>> {
         let mut st = self.st();
         let behaviour = st.submits.pop_front().unwrap_or(SubmitBehaviour::Ok);
         let reqs = body.as_array().cloned().unwrap_or_default();
@@ -329,7 +333,7 @@ impl FakeApi {
             st.broker_orders.extend(orders.iter().cloned());
             orders
         };
-        match behaviour {
+        Some(match behaviour {
             SubmitBehaviour::Ok => Ok(env(Value::Array(store(&mut st, &[])), 200)),
             SubmitBehaviour::Statuses(s) => Ok(env(Value::Array(store(&mut st, &s)), 200)),
             SubmitBehaviour::Omit(i) => {
@@ -349,7 +353,11 @@ impl FakeApi {
                 Ok(e)
             }
             SubmitBehaviour::Err(e) => Err(e),
-        }
+            SubmitBehaviour::Hang => {
+                store(&mut st, &[]);
+                return None;
+            }
+        })
     }
 
     fn lookup(&self, ids: &str) -> Result<Envelope<Value>, AppError> {
@@ -469,7 +477,10 @@ impl ClearStreetApi for FakeApi {
             return self.preview(&body);
         }
         if method == Method::POST && path.ends_with("/orders") {
-            return self.submit(&body);
+            return match self.submit(&body) {
+                Some(r) => r,
+                None => std::future::pending().await,
+            };
         }
         panic!("FakeApi: unexpected {method} {path}");
     }

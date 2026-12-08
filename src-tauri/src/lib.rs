@@ -66,6 +66,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let db = Arc::new(db::open(
         &app.path().app_data_dir()?.join("investpro.sqlite3"),
     )?);
+    // SAFETY.md §5: orders whose POST was interrupted by the app stopping are unknown;
+    // they are reconciled once the session connects (`Reconciler::resume`).
+    db::recover_pending_sends(&db, chrono::Utc::now())?;
 
     // Live trading: off at every start, memory only (SAFETY.md S-3, §7).
     let live_handle = handle.clone();

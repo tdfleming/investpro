@@ -109,7 +109,7 @@ fn check_state(state: UnknownState) -> Option<UnknownCheckState> {
         UnknownState::Checking => Some(UnknownCheckState::Checking),
         UnknownState::Found => Some(UnknownCheckState::Found),
         UnknownState::NotFound => Some(UnknownCheckState::NotFound),
-        UnknownState::Dismissed | UnknownState::Resubmitted => None,
+        UnknownState::PendingSend | UnknownState::Dismissed | UnknownState::Resubmitted => None,
     }
 }
 
@@ -190,6 +190,8 @@ impl Reconciler {
         let id = client_order_id.to_string();
         blocking(move || db::get_unknown_order(&db, &id))
             .await?
+            // A `pending_send` row's request is still in flight: not an unknown order.
+            .filter(|r| r.state != UnknownState::PendingSend)
             .ok_or_else(|| AppError::blocked(MSG_NO_SUCH_ORDER))
     }
 

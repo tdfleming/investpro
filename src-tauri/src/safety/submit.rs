@@ -5,12 +5,13 @@
 //! 3. Only orders whose preview succeeded are sent.
 //! 4. Native dialog; the safe button sends nothing and leaves the token valid.
 //!    Live trading and the selected account are checked again after the dialog closes.
-//! 5. The token is consumed; `audit_log` `submit_started` is written **before** the call
-//!    (if that write fails, nothing is sent).
+//! 5. The token is consumed; `audit_log` `submit_started` and a `pending_send`
+//!    `unknown_orders` row per order are written **before** the call (if either write
+//!    fails, nothing is sent).
 //! 6. `POST …/orders` with exactly the stored request JSON, once (`trading.rs`).
-//! 7. The response is mapped to `SubmitResult` ([`map_response`]); unknown orders are
-//!    written to `unknown_orders` and handed to reconciliation (§5); `submit_finished`
-//!    is audited.
+//! 7. The response is mapped to `SubmitResult` ([`map_response`]); rows of accepted and
+//!    rejected orders are deleted, rows of unknown orders become `checking` and are handed
+//!    to reconciliation (§5); `submit_finished` is audited.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -328,11 +329,11 @@ pub struct SubmitDeps<'a> {
     pub track_unknown: UnknownTracker<'a>,
 }
 
-/// Writes unknown orders to SQLite (state `checking`, full request JSON; SAFETY.md §5
-/// step 1). Returns the ids that were written.
-async fn persist_unknown(db: &Arc<Db>, account_id: i64, orders: Vec<&StoredOrder>) -> Vec<String> {
+/// One `pending_send` row per order about to be sent (full request JSON). Written before
+/// `POST /orders` so a crash during the request leaves a record (SAFETY.md §5 step 1).
+fn pending_rows(account_id: i64, orders: &[&StoredOrder]) -> Vec<UnknownOrder> {
     let now = chrono::Utc::now();
-    let rows: Vec<UnknownOrder> = orders
+    orders
         .iter()
         .map(|o| UnknownOrder {
             client_order_id: o.client_order_id.clone(),
@@ -340,28 +341,57 @@ async fn persist_unknown(db: &Arc<Db>, account_id: i64, orders: Vec<&StoredOrder
             draft_json: serde_json::to_string(&o.leg_draft).unwrap_or_else(|_| "{}".into()),
             request_json: o.request_json.to_string(),
             summary: o.summary.clone(),
-            state: UnknownState::Checking,
+            state: UnknownState::PendingSend,
             attempts: 0,
             broker_order_id: None,
             last_error: None,
             created_at: now,
             updated_at: now,
         })
-        .collect();
+        .collect()
+}
+
+/// Writes every row or none (one transaction).
+async fn write_pending(db: &Arc<Db>, rows: Vec<UnknownOrder>) -> Result<(), AppError> {
     let db = db.clone();
-    let written = tokio::task::spawn_blocking(move || {
-        rows.into_iter()
-            .filter_map(|row| match db::insert_unknown_order(&db, &row) {
-                Ok(()) => Some(row.client_order_id),
-                Err(e) => {
-                    tracing::error!(error = %e.message, client_order_id = %row.client_order_id, "couldn't record unknown order");
-                    None
+    tokio::task::spawn_blocking(move || db::insert_unknown_orders(&db, &rows))
+        .await
+        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
+}
+
+/// After the response: rows of orders with a known outcome (accepted, rejected) are
+/// deleted; rows of unknown orders become `checking`. Returns the ids now `checking`.
+/// Failures are logged only: a row left `pending_send` becomes `checking` at the next
+/// app start and is reconciled then.
+async fn settle_pending(db: &Arc<Db>, known: Vec<String>, unknown: Vec<String>) -> Vec<String> {
+    let db = db.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        if let Err(e) = db::delete_pending_sends(&db, &known) {
+            tracing::error!(error = %e.message, "couldn't clear pending-send rows");
+        }
+        unknown
+            .into_iter()
+            .filter(|id| {
+                match db::transition_unknown_order(
+                    &db,
+                    id,
+                    &[UnknownState::PendingSend],
+                    UnknownState::Checking,
+                    None,
+                    0,
+                    None,
+                ) {
+                    Ok(changed) => changed,
+                    Err(e) => {
+                        tracing::error!(error = %e.message, client_order_id = %id, "couldn't mark unknown order for checking");
+                        false
+                    }
                 }
             })
             .collect::<Vec<_>>()
     })
     .await;
-    written.unwrap_or_else(|e| {
+    res.unwrap_or_else(|e| {
         tracing::error!(error = %e, "couldn't record unknown orders");
         vec![]
     })
@@ -446,6 +476,21 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
         ),
     )
     .await?;
+    // ...and a `pending_send` row per order (SAFETY.md §5 step 1): if the app dies during
+    // the request, the next start reconciles them. If they can't be written, nothing is
+    // sent (like the audit row).
+    if let Err(e) = write_pending(&deps.db, pending_rows(account_id, &ready)).await {
+        tracing::error!(error = %e.message, "couldn't record orders before sending; nothing sent");
+        audit::finish(
+            &deps.db,
+            started,
+            "error",
+            None,
+            Some(json!({ "notSent": e.message }).to_string()),
+        )
+        .await;
+        return Err(e);
+    }
 
     // 6. Exactly the stored JSON, once (S-5, S-12).
     let body = Value::Array(ready.iter().map(|o| o.request_json.clone()).collect());
@@ -467,21 +512,20 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
 
     // 7. Map, reconcile unknowns, audit.
     let result = map_response(&ready, response);
-    if !result.unknown.is_empty() {
-        let unknown: Vec<&StoredOrder> = ready
-            .iter()
-            .copied()
-            .filter(|o| {
-                result
-                    .unknown
-                    .iter()
-                    .any(|u| u.client_order_id == o.client_order_id)
-            })
-            .collect();
-        let written = persist_unknown(&deps.db, account_id, unknown).await;
-        if !written.is_empty() {
-            (deps.track_unknown)(account_id, written);
-        }
+    let known: Vec<String> = result
+        .accepted
+        .iter()
+        .map(|a| a.client_order_id.clone())
+        .chain(result.rejected.iter().map(|r| r.client_order_id.clone()))
+        .collect();
+    let unknown: Vec<String> = result
+        .unknown
+        .iter()
+        .map(|u| u.client_order_id.clone())
+        .collect();
+    let checking = settle_pending(&deps.db, known, unknown).await;
+    if !checking.is_empty() {
+        (deps.track_unknown)(account_id, checking);
     }
     let outcome = result.outcome();
     let detail = json!({
@@ -967,6 +1011,162 @@ mod tests {
                 ("submit_started".to_string(), Some("unknown".to_string())),
                 ("submit_finished".to_string(), Some("unknown".to_string())),
             ]
+        );
+    }
+
+    fn rows(h: &Harness, state: UnknownState) -> Vec<String> {
+        db::list_unknown_orders(&h.db, &[state])
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.client_order_id)
+            .collect()
+    }
+
+    /// SAFETY.md §5 step 1: a `pending_send` row per order exists while the POST is in
+    /// flight, is never shown as UNKNOWN, and is settled by the outcome.
+    #[tokio::test]
+    async fn s12_rows_are_written_before_send_and_settled_after() {
+        let mut h = Harness::new(FakeApi::new(), true).await;
+        let db = h.db.clone();
+        let seen = Arc::new(Mutex::new(None));
+        let s = seen.clone();
+        h.api = FakeApi::new()
+            .on_submit(SubmitBehaviour::Statuses(vec!["NEW", "REJECTED"]))
+            .before_guarded_send(Box::new(move || {
+                let pending = db::list_unknown_orders(&db, &[UnknownState::PendingSend])
+                    .expect("rows")
+                    .len();
+                let shown = crate::orders::reconcile::unknown_statuses(&db, ACCOUNT)
+                    .expect("statuses")
+                    .len();
+                *s.lock().expect("lock") = Some((pending, shown));
+            }));
+        let res = h
+            .preview(&[
+                draft("d1", "AAPL", "1", "150"),
+                draft("d2", "XLE", "1", "80"),
+            ])
+            .await;
+        let out = h
+            .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("result");
+        assert_eq!((out.accepted.len(), out.rejected.len()), (1, 1));
+        assert_eq!(
+            *seen.lock().expect("lock"),
+            Some((2, 0)),
+            "2 rows during the POST, none listed as UNKNOWN"
+        );
+        assert!(
+            db::list_unknown_orders(&h.db, &[])
+                .expect("rows")
+                .is_empty(),
+            "accepted and rejected rows removed"
+        );
+        assert!(h.tracked.lock().expect("lock").is_empty());
+
+        // One order missing from the answer: its row becomes `checking` and is tracked.
+        let h = Harness::new(FakeApi::new().on_submit(SubmitBehaviour::Omit(1)), true).await;
+        let res = h
+            .preview(&[
+                draft("d1", "AAPL", "1", "150"),
+                draft("d2", "XLE", "1", "80"),
+            ])
+            .await;
+        let ids: Vec<String> = peek(&h, &res.token)
+            .orders
+            .iter()
+            .map(|o| o.client_order_id.clone())
+            .collect();
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("result");
+        assert_eq!(rows(&h, UnknownState::Checking), vec![ids[1].clone()]);
+        assert!(rows(&h, UnknownState::PendingSend).is_empty());
+        assert_eq!(
+            h.tracked.lock().expect("lock").clone(),
+            vec![(ACCOUNT, vec![ids[1].clone()])]
+        );
+    }
+
+    /// The app dies while `POST /orders` is in flight (ClearStreet got the orders). On the
+    /// next start the rows are `checking` and reconciliation resumes them.
+    #[tokio::test]
+    async fn s12_crash_after_send_leaves_checking_rows_on_restart() {
+        let h = Harness::new(FakeApi::new().on_submit(SubmitBehaviour::Hang), true).await;
+        let res = h
+            .preview(&[
+                draft("d1", "AAPL", "1", "150"),
+                draft("d2", "XLE", "1", "80"),
+            ])
+            .await;
+        let crashed = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            h.submit(Arc::new(FakeDialog::answers([true])), &res.token),
+        )
+        .await;
+        assert!(crashed.is_err(), "never answered: the app 'crashed' here");
+        assert_eq!(h.api.submits().len(), 1, "the POST went out");
+        assert_eq!(rows(&h, UnknownState::PendingSend).len(), 2);
+        assert!(
+            crate::orders::reconcile::unknown_statuses(&h.db, ACCOUNT)
+                .expect("statuses")
+                .is_empty()
+        );
+
+        // Restart.
+        assert_eq!(
+            db::recover_pending_sends(&h.db, chrono::Utc::now()).expect("recover"),
+            2
+        );
+        assert_eq!(rows(&h, UnknownState::Checking).len(), 2);
+        assert_eq!(
+            crate::orders::reconcile::unknown_statuses(&h.db, ACCOUNT)
+                .expect("statuses")
+                .len(),
+            2,
+            "shown as UNKNOWN (checking)"
+        );
+        let reconciler = Arc::new(crate::orders::reconcile::Reconciler::new(
+            Arc::new(FakeApi::new()),
+            h.db.clone(),
+            Arc::new(|_| {}),
+        ));
+        assert_eq!(reconciler.resume().await.expect("resume"), 2);
+    }
+
+    #[tokio::test]
+    async fn s16_rows_not_written_means_nothing_sent() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let id = peek(&h, &res.token).orders[0].client_order_id.clone();
+        // A row with the same id already exists: the insert fails.
+        db::insert_unknown_order(
+            &h.db,
+            &UnknownOrder {
+                client_order_id: id,
+                account_id: ACCOUNT,
+                draft_json: "{}".into(),
+                request_json: "{}".into(),
+                summary: "x".into(),
+                state: UnknownState::NotFound,
+                attempts: 0,
+                broker_order_id: None,
+                last_error: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            },
+        )
+        .expect("seed");
+        let err = h
+            .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect_err("not sent");
+        assert_eq!(err.kind, ErrorKind::Internal);
+        assert!(h.api.submits().is_empty(), "nothing sent");
+        assert_eq!(
+            h.audit(),
+            vec![("submit_started".to_string(), Some("error".to_string()))]
         );
     }
 

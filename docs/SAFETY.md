@@ -156,8 +156,11 @@ submit_batch(token)
 
 ## 5. Unknown outcomes and reconciliation (`orders/reconcile.rs`)
 
-1. Write each unknown order to SQLite `unknown_orders` (state `checking`) with the full
-   request JSON.
+1. Before `POST /orders`, every order of the batch is written to SQLite `unknown_orders`
+   (state `pending_send`, full request JSON; if that fails nothing is sent). Once the
+   response is mapped, accepted/rejected rows are deleted and each unknown order's row
+   becomes `checking`. A `pending_send` row left by an app that stopped mid-request
+   becomes `checking` at the next start. `pending_send` rows are never shown.
 2. Immediately, then at 2 s, 5 s, 15 s, 30 s, 60 s: `GET …/orders?order_ids=<id1,id2,…>`
    (client IDs; the spec accepts `id` or `client_order_id`).
 3. Found → state `found`, store broker order id, emit `order-update`. Not found after the
