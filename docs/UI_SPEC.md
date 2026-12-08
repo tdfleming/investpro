@@ -290,19 +290,72 @@ expired. Preview again." and disable Submit.
 
 Order lists card: tabs "Open · n", "Fills today · n", "All orders". Open columns:
 STATUS badge, ORDER, FILLED (`80 / 200`), TIF · STRATEGY, CLIENT ID, ACTIONS
-("Replace", "Cancel"). UNKNOWN rows: badge "UNKNOWN · CHECKING" (amber), actions "Check
-now", "Dismiss"; footnote: "UNKNOWN means the submit timed out. The app looks the order
-up by its client ID and never resubmits on its own; if it isn't found, you choose
-whether to send it again."
+("Replace", "Cancel"; see "Replace" / "Cancel" below). Footnote under the table when it
+has UNKNOWN rows: "UNKNOWN means the submit timed out. The app looks the order up by its
+client ID and never resubmits on its own; if it isn't found, you choose whether to send
+it again."
+
+UNKNOWN rows (SAFETY.md §5; rows in state `checking` or `not_found`, never
+`pending_send`): badge "UNKNOWN · CHECKING" or "UNKNOWN · NOT FOUND" (amber). Actions
+(secondary, small):
+- "Check now" (every UNKNOWN row; "Checking…" while busy): one lookup by client ID (GET
+  only). Note under the buttons: "Found at ClearStreet. It now appears with the open
+  orders." or "Not found at ClearStreet yet."
+- "Dismiss" (`not_found` only): removes the row; announces "Dismissed."
+- "Send again…" (`not_found` only): builds a **fresh** preview of the stored draft with
+  a **new** client ID and loads it into Batch preview. It sends nothing; note: "A new
+  preview with a new client ID is in Batch preview. Nothing was sent: submit it to send."
+  The user then submits it like any batch ("Submit 1 order…" → native dialog).
+- Icon-free labels; `aria-label` adds the short client ID (e.g. "Check now ip-…").
+  Errors show under the buttons in `--loss-text` with the request ID if any.
 
 Status badge colours: NEW, PENDING_NEW, QUEUED, PENDING_TRIGGER, PARTIALLY_FILLED →
 accent-soft/accent-text; FILLED → gain; REJECTED, EXPIRED, STOPPED, SUSPENDED → loss;
 CANCELED, REPLACED, DONE_FOR_DAY, PENDING_CANCEL, PENDING_REPLACE, CALCULATED, OTHER →
 `--s3`/`--text-2`; UNKNOWN → live. Badge text is the enum with `_` kept.
 
-Replace: opens the ticket pre-filled in "Replace order" mode (only quantity, limit,
-stop, trailing fields editable), button "Preview replace". Cancel (single): native dialog
-via `cancel_order`.
+Replace (`ReplaceTicket.tsx`): the row's "Replace" swaps the order ticket for a
+**Replace order** card (same column, 400 px), with a ghost "Close" button (aria-label
+"Close replace and return to the order ticket"). Contents, in order:
+1. The order line in mono and its short client ID.
+2. If the order is no longer in the open list: loss callout "This order is no longer
+   open. Nothing can be replaced." and every button disabled.
+3. Fields, pre-filled from the order, only those its type uses: "Quantity" (hint "Whole
+   contracts." for options), "Limit price" (LIMIT, STOP_LIMIT), "Stop price" (STOP,
+   STOP_LIMIT), "Trailing offset" + PRICE/BPS segmented control (trailing types), "Limit
+   offset" (TRAILING_STOP_LIMIT; may be negative). Field errors from Rust show under the
+   fields; with nothing changed: "Change at least one field." Any edit discards the
+   preview.
+4. Error callout (loss; amber for `outcome_unknown`) with the request ID if any.
+5. After "Preview replace": a `--s2` box with "Before" and the current order line, then
+   "After" and the changed line (mono, `white-space: pre`). The token lasts 60 s; then
+   "Preview expired. Preview again." (live colour) and "Replace order…" is disabled.
+6. Buttons: before a preview "Preview replace" (primary, 44 px); after it "Replace
+   order…" (primary, 44 px; disabled when live trading is off, tooltip "Turn on live
+   trading to submit", or when expired) and "Preview again" (secondary). Note under:
+   "Preview never sends. Replacing opens a system confirmation dialog."
+"Replace order…" hands Rust the token; Rust raises the native "Replace this order?"
+dialog (§6.3) and sends one replace. Safe button: nothing happens, the preview stays
+valid until it expires. Success: the card closes and announces "Replace sent: {after}.
+Status {status}." A `blocked` refusal (nothing sent) marks the preview expired and shows
+the message.
+
+Replace is disabled (tooltip) for `PENDING_CANCEL` ("A cancel is pending for this
+order"), `PENDING_REPLACE` ("A replace is already pending for this order") and order type
+OTHER ("This order type can't be replaced here"); Rust refuses them too ("This order
+can't be replaced (PENDING_REPLACE)."). **PENDING_REPLACE orders can still be
+cancelled.**
+
+Cancel (single): native dialog via `cancel_order` (allowed with live trading off).
+Button reads "Cancelling…" while busy; disabled for `PENDING_CANCEL` (tooltip "A cancel
+is pending for this order"). Success announces "Cancel requested for {order line}."
+Refusals show under the buttons; the safe button shows nothing.
+
+Cancel all (top bar, §4): "Cancel all (n)" with n = open orders; disabled with tooltip
+"No open orders" when n = 0. If nothing is open when Rust checks, there is no dialog and
+no request (`requested: 0`, announces "No open orders to cancel."). Success announces
+"Cancel requested for {n} order(s). Watch the order list for the final status." Errors
+show in a loss callout under the button with a "Dismiss" button.
 
 ### 5.5 Instrument page (`/instrument/:id`)
 - Header: symbol (mono 22/600), name, exchange, badges (EASY TO BORROW / HARD TO BORROW /
@@ -412,16 +465,32 @@ Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
   time from the top bar.`
 - Buttons: `Keep off` / `Turn on`.
 
-**Cancel all**
+**Cancel all** (not shown when nothing is open: no dialog, no request)
 - Title: `Cancel all {n} open orders?` (`Cancel 1 open order?` when n = 1)
-- Message: one line per order, blank line, `Filled shares are not reversed.`
+- Message: one line per order, at most 20 lines, then `…and {N} more` for the rest;
+  blank line, `Filled shares are not reversed.`
 - Buttons: `Keep orders` / `Cancel all`.
 
-**Cancel one** — Title `Cancel this order?`, message = the order line, buttons
+**Cancel one** — Title `Cancel this order?`, message = the order line (e.g.
+`BUY 10 TSLA LMT 48.00 DAY`, plus ` · {x} filled` when partly filled), buttons
 `Keep order` / `Cancel order`.
 
-**Replace** — Title `Replace this order?`, message `Before: …` / `After: …`, buttons
-`Keep current` / `Replace`.
+**Replace** — Title `Replace this order?`, message `Before: {order line}` newline
+`After: {order line with the changes}`, buttons `Keep current` / `Replace`.
+
+**Refusals (`blocked`, nothing sent).** Shown where the action was started (batch
+preview / replace card callout, row action error, cancel-all callout), never as
+`outcome_unknown`:
+- `ClearStreet asked us to slow down. Nothing was sent. Try again in a moment.` — an
+  order change while the client is paused by a 429 (it never waits out the pause).
+- `Checking your new API key…` — any preview, submit, replace, cancel or turn-on while a
+  pasted key is being validated.
+- `Session changed. Preview again.` — the account, key or connection changed while a
+  preview (batch or replace) was in flight, or since a replace preview.
+- `The account changed while you were confirming. Nothing was sent.` — the selected
+  account changed while a dialog was open or right before sending.
+- `Turn on live trading to submit.` — live trading went off before a submit/replace was
+  sent (cancels never need it).
 
 **Delete watchlist** (`delete_watchlist`, task P2-04) — Title `Delete watchlist
 “{name}”?`, message `It has {n} symbol(s). Deleting it can't be undone.`, buttons

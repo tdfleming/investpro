@@ -23,7 +23,7 @@ their name, e.g. `fn s7_short_blocked_when_hard_to_borrow()`.
 | S-9 | A SELL that partly closes a long and partly opens a short is split into two orders: `CLOSE` for the long part, `OPEN` for the short part. Both appear in the preview and the dialog. |
 | S-10 | `position_intent` is always set explicitly: BUY with no short held → `OPEN`; BUY covering a short → `CLOSE` (split if it also opens a long, same as S-9); SELL ≤ available long → `CLOSE`; short part → `OPEN`. |
 | S-11 | Every order has a client ID `ip-<uuidv7>` (39 chars) generated in Rust, sent as the request field **`id`**. Every instruction has `client_instruction_id = ipi-<uuidv7>`. |
-| S-12 | Order-changing requests are never retried automatically. A timeout or dropped connection → outcome **unknown** (§5). The HTTP client disables reqwest's own retries (`retry::never()`, which otherwise resends on HTTP/2 protocol NACKs) and never follows redirects (`redirect::Policy::none()`; a 307/308 would re-POST the body). One lower-level retry remains and is accepted: hyper-util's `retry_canceled_requests` (reqwest 0.13 doesn't expose it) re-dispatches a request only when a pooled, reused connection turned out to be dead **before any byte of the request was written**, i.e. when the request provably never left the app. A guarded request never waits out a 429 pause, and waits at most 1 s for a rate-limit token; otherwise it fails as `blocked` ("ClearStreet asked us to slow down. Nothing was sent. Try again in a moment.", outcome NOT_SENT). Right before sending, the client re-runs the guard's precheck (submit: live trading still on for the account, same account selected) and the app-wide one (session connected, no pasted key being validated). |
+| S-12 | Order-changing requests are never retried automatically. A timeout or dropped connection → outcome **unknown** (§5). The HTTP client disables reqwest's own retries (`retry::never()`, which otherwise resends on HTTP/2 protocol NACKs) and never follows redirects (`redirect::Policy::none()`; a 307/308 would re-POST the body). One lower-level retry remains and is accepted: hyper-util's `retry_canceled_requests` (reqwest 0.13 doesn't expose it) re-dispatches a request only when a pooled, reused connection turned out to be dead **before any byte of the request was written**, i.e. when the request provably never left the app. A guarded request never waits out a 429 pause, and waits at most 1 s for a rate-limit token; otherwise it fails as `blocked` ("ClearStreet asked us to slow down. Nothing was sent. Try again in a moment.", outcome NOT_SENT). Right before sending, the client re-runs the guard's precheck (submit: live trading still on for the account, same account selected; replace: the same, plus no session change since `preview_replace`; cancel / cancel all: same account selected only, never live trading, S-2) and the app-wide one (session connected, no pasted key being validated). Every production `TradingGuard` carries such a precheck. A refusal by the client (`blocked` / `not_connected`) means nothing was sent: it is reported as not sent (audit outcome `rejected`, detail `notSent`), never as unknown, and the order is not read back. |
 | S-13 | Omni structured actions never send anything. They only produce drafts or open screens; the normal gate applies after (§6). |
 | S-14 | Batch size 1–50 orders after splitting. 51+ → `validation` error "Batches are limited to 50 orders." |
 | S-15 | The key is never in a command result, event, log line, panic message or SQLite row. |
@@ -164,14 +164,19 @@ submit_batch(token)
 2. Immediately, then at 2 s, 5 s, 15 s, 30 s, 60 s: `GET …/orders?order_ids=<id1,id2,…>`
    (client IDs; the spec accepts `id` or `client_order_id`).
 3. Found → state `found`, store broker order id, emit `order-update`. Not found after the
-   last attempt → state `not_found`; UI shows "Check now" / "Dismiss" / (later)
-   "Send again…".
+   last attempt → state `not_found`; UI shows "Check now" / "Dismiss" /
+   "Send again…" ("Check now" is offered in every state; UI_SPEC §5.4).
 4. "Send again" never reuses the client ID; it creates a fresh preview from the stored
    draft (`resubmit_unknown_order`), which goes through the full gate.
 5. On app start, any `checking` rows resume step 2.
 
 Cancel/replace timeouts: re-fetch the order by id; show its real status. Never repeat the
 DELETE/PATCH automatically.
+
+Pending states: an order in `PENDING_REPLACE` can be cancelled but not replaced again
+(refused before any preview: "This order can't be replaced (PENDING_REPLACE)."). An order
+in `PENDING_CANCEL` can be neither cancelled ("A cancel is already pending for this
+order.") nor replaced.
 
 Option instruction timeout: `GET …/positions/instructions` and look for our
 `client_instruction_id`; if absent, mark `unknown` and let the user decide. Remember:

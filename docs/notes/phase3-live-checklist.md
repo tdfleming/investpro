@@ -25,12 +25,10 @@ At the end, fill in "Undocumented API behaviour" and "What to send back".
 ## Before you start
 
 - Check out the branch to test and run `pnpm install`.
-- **What's built at the time of writing** (base `b751d40`): P3-01…P3-09 are merged.
-  **P3-10 (Replace, Cancel, Cancel all) is not merged yet.** Until it is, the top-bar
-  "Cancel all (n)" button is always disabled, open orders have no Replace/Cancel buttons,
-  and UNKNOWN rows have no "Check now"/"Dismiss". Steps marked **(needs P3-10)** can only
-  be done once it is merged. **Don't start Part C until P3-10 is merged**: without it you
-  can't cancel an order from the app.
+- **What's built:** P3-01…P3-10 and the safety audit fixes are merged on `p3-phase3`.
+  Open orders have **Replace** and **Cancel** buttons, the top bar has **Cancel all (n)**,
+  and UNKNOWN rows have **Check now** (and, once not found, **Dismiss** / **Send
+  again…**).
 - Port 1420 is used by another project on this machine, so every `tauri dev` command
   below moves the dev server to 1440. The prod build:
   ```bash
@@ -187,17 +185,17 @@ search, quote and `validate_order`.
    in the top bar.
    - [ ] Live trading goes off.
 
-### A8. Cancel all with nothing open (needs P3-10)
+### A8. Cancel all with nothing open does nothing
 
-With **no** open orders:
+With **no** open orders (live trading on or off, it doesn't matter):
 
 1. Look at the top-bar **Cancel all (0)** button.
-   - [ ] Either it is disabled ("No open orders"), so no request can be made, **or**
-         clicking it shows the native dialog, and after you confirm the app shows a calm
-         "nothing to cancel" message. ClearStreet answers `404 No orders match the
-         specified filters` here.
-   - [ ] Either way: no red error banner, no crash, and no `ERROR` line in the terminal
-         (a `WARN` with a `request_id` is fine). Write down which behaviour you saw.
+   - [ ] It is disabled, with the tooltip "No open orders". Clicking it does nothing.
+2. If the count is ever stale (it shows a number but the Open tab is empty), click it.
+   - [ ] **No** native dialog appears and nothing is sent: Rust reads the open orders
+         first, finds none and returns `requested: 0` without a `DELETE`. The screen
+         reader announces "No open orders to cancel."
+   - [ ] No red error, no crash, no `cancelling all open orders` line in the terminal.
 
 ---
 
@@ -219,22 +217,24 @@ risk rejection without funding the account, and it tells us which ID ClearStreet
      - **"Outcome unknown for 1 order(s)."** The response didn't name our client ID
        (probably the broker's order ID instead), or it was a status we don't map. The Open
        tab then shows an "UNKNOWN · CHECKING" row that turns into "UNKNOWN · NOT FOUND"
-       after about 60 s.
+       after about 60 s. You may click **Check now** (one lookup by client ID, read-only;
+       it says "Found at ClearStreet. It now appears with the open orders." or "Not found
+       at ClearStreet yet."). Once it reads NOT FOUND, click **Dismiss** to clear it. Do
+       **not** use **Send again…** here.
      - **"Sent 1 order(s) to ClearStreet."** ClearStreet accepted it despite there being
        no funds. Go to the Open tab: it should be there as NEW (or PENDING_NEW). **Cancel
-       it right away** (needs P3-10). Without P3-10, stop and tell me, and cancel it
-       through ClearStreet support. A far-from-market 1-share buy won't fill in the
-       meantime.
+       it right away** as in C3 (allowed with live trading off). A far-from-market 1-share
+       buy won't fill in the meantime.
    - [ ] The terminal shows a `submitting orders` line and a result line with a
          `request_id`. Copy the `request_id`.
 3. Turn live trading off.
 
 ---
 
-## Part C: real orders (needs funds, needs P3-10)
+## Part C: real orders (needs funds)
 
-This needs a funded account with at least about $20 of buying power, P3-10 merged, and
-regular market hours. Every order here is **1 share, limit buy, far below the market, Day**.
+This needs a funded account with at least about $20 of buying power and regular market
+hours. Every order here is **1 share, limit buy, far below the market, Day**.
 After each step, check that nothing has filled. If anything ever **fills**, stop: you now
 own 1 share. Tell me, and sell it later by hand if you want.
 
@@ -253,42 +253,71 @@ own 1 share. Tell me, and sell it later by hand if you want.
 
 ### C2. Replace the price
 
-1. Turn live trading on. On the open order, click **Replace**. The ticket opens in
-   "Replace order" mode, and only quantity/limit/stop/trailing fields are editable.
+1. With live trading **off**, on the open order click **Replace**.
+   - [ ] The order ticket is swapped for a **Replace order** card: the order line in mono,
+         its client ID, and only the fields this order type uses (for a limit order:
+         **Quantity** and **Limit price**), pre-filled. A **Close** button returns to the
+         normal ticket.
+   - [ ] Under the buttons: "Preview never sends. Replacing opens a system confirmation
+         dialog."
 2. Change the limit price by +$0.10 (still far below the market) → **Preview replace**.
-3. Confirm. The native dialog should be titled **"Replace this order?"**, show
-   `Before: …` / `After: …`, and have the buttons **Keep current** / **Replace**.
-   - [ ] First click **Keep current** (or press Enter). Nothing changes.
-   - [ ] Then do it again and click **Replace**. The order shows the new price.
+   - [ ] A box shows **Before** `BUY 1 {SYM} LMT {old} DAY` and **After**
+         `BUY 1 {SYM} LMT {new} DAY`. Nothing was sent (the order is unchanged).
+   - [ ] **Replace order…** is disabled, with "Turn on live trading to submit" (live
+         trading is off). **Preview again** is next to it.
+   - [ ] Optional: wait 60 s. "Preview expired. Preview again." and **Replace order…**
+         stays disabled.
+3. Turn live trading **on** (preview again if it expired), click **Replace order…**.
+   - [ ] A native dialog titled **"Replace this order?"** appears, the message is
+         `Before: BUY 1 {SYM} LMT {old} DAY` / `After: BUY 1 {SYM} LMT {new} DAY`, and the
+         buttons are **Keep current** (default) / **Replace**.
+   - [ ] First click **Keep current** (or press Enter). Nothing changes; the card and its
+         preview stay.
+   - [ ] Click **Replace order…** again and click **Replace**. The card closes and the
+         order shows the new price.
    - [ ] **Note the statuses you see**, especially whether **PENDING_REPLACE** shows
          briefly, and whether the order keeps its broker ID or a new order appears (with
          the old one going to REPLACED).
+   - [ ] If you catch it in **PENDING_REPLACE**: **Replace** is disabled ("A replace is
+         already pending for this order") but **Cancel** is still enabled.
 4. Turn live trading off.
 
 ### C3. Cancel it (allowed with live trading off, S-2)
 
 1. With live trading **off**, click **Cancel** on the order.
    - [ ] A native dialog titled **"Cancel this order?"** appears, its message is the order
-         line, and the buttons are **Keep order** (default) / **Cancel order**.
-   - [ ] Press Enter first. The order stays open.
-   - [ ] Then Cancel again and click **Cancel order**. The order leaves the Open tab and
-         shows as CANCELED under **All orders**.
-   - [ ] **Note** whether **PENDING_CANCEL** shows first.
-   - [ ] **Cancel all (0)**.
+         line (`BUY 1 {SYM} LMT {price} DAY`), and the buttons are **Keep order**
+         (default) / **Cancel order**.
+   - [ ] Press Enter first. The order stays open, with no error.
+   - [ ] Then click **Cancel** again and click **Cancel order**. The order leaves the Open
+         tab and shows as CANCELED under **All orders**.
+   - [ ] **Note** whether **PENDING_CANCEL** shows first. While it does, both **Replace**
+         and **Cancel** are disabled ("A cancel is pending for this order").
+   - [ ] **Cancel all (0)**, disabled.
 
 ### C4. Kill switch with two orders (SAFETY.md §8)
 
-1. Place **two** orders as in C1, either in one batch of 2 or one after the other, at two
-   different far prices. In a batch the dialog title is **"Send 2 live orders?"** and the
-   confirm button is **Send 2 orders**.
+1. Place **one** order as in C1 (button **Submit 1 order…**, dialog **"Send 1 live
+   order?"**, confirm **Send 1 order**).
+   - [ ] **Open · 1**, **Cancel all (1)**.
+2. Turn live trading **off**. Click **Cancel all (1)**.
+   - [ ] The native dialog is titled **"Cancel 1 open order?"** (singular), with the
+         order line, a blank line, "Filled shares are not reversed.", and the buttons
+         **Keep orders** (default) / **Cancel all**.
+   - [ ] Click **Keep orders**. The order stays open.
+3. Place a **second** order (live trading on; afterwards off again), at a different far
+   price. (In one batch of 2 the button reads **Submit 2 orders…**, the dialog title
+   **"Send 2 live orders?"** and the confirm button **Send 2 orders**.)
    - [ ] **Open · 2**, **Cancel all (2)**.
-2. Turn live trading **off**. Click **Cancel all (2)**.
+4. With live trading **off**, click **Cancel all (2)**.
    - [ ] A native dialog titled **"Cancel all 2 open orders?"** appears, with one line per
          order, then "Filled shares are not reversed.", and the buttons **Keep orders**
-         (default) / **Cancel all**.
+         (default) / **Cancel all**. (With more than 20 open orders only the first 20 are
+         listed, then "…and N more".)
    - [ ] Press Enter first. Both orders stay open.
    - [ ] Then click **Cancel all** in a new dialog. Both go to CANCELED, **Open · 0**,
-         **Cancel all (0)**.
+         **Cancel all (0)**. The screen reader announces "Cancel requested for 2 order(s).
+         Watch the order list for the final status."
 
 ### C5. Cancel an order that's already closed (optional)
 
@@ -297,11 +326,11 @@ of an order that is now CANCELED:
 
 1. In the dev tools Console:
    `window.__TAURI_INTERNALS__.invoke('cancel_order', { orderId: '<broker order id>' })`.
-   The native dialog still appears, because the gate is in Rust, so this doesn't skip
-   anything. Click **Cancel order**.
-   - [ ] **Note** what the app reports, and the HTTP status and `request_id` in the
-         terminal. The mock returns **400** here, but the real API is undocumented. If
-         P3-10 refuses it locally before calling ClearStreet, note that instead.
+   The gate is in Rust, so this doesn't skip anything: Rust reads the order first.
+   - [ ] The call is refused **before** any dialog with "This order is no longer open
+         (CANCELED). Nothing was sent." No native dialog, no `cancelling order` line in the
+         terminal. (So the HTTP status of a `DELETE` on a closed order can't be seen from
+         the app; leave that table row as "not reachable".)
 
 ### C6. The orders `from` filter (optional, spans two days)
 
@@ -354,7 +383,12 @@ limitation, accepted).
 - [ ] Submit: "Cancel" / "Send {n} order(s)". Check the singular and plural ("Send 1 live
       order?" vs "Send 2 live orders?"), and the account line, order lines, estimate and
       "Real money." line.
-- [ ] (needs P3-10) Cancel one, Replace, Cancel all: labels as in C2–C4.
+- [ ] Cancel one: "Cancel this order?", the order line, "Keep order" / "Cancel order".
+- [ ] Replace: "Replace this order?", `Before: …` / `After: …`, "Keep current" /
+      "Replace".
+- [ ] Cancel all: "Cancel 1 open order?" with one open order, "Cancel all {n} open
+      orders?" with more; the order lines, "Filled shares are not reversed.", "Keep
+      orders" / "Cancel all".
 
 ### D3. Order ticket conditional fields (UI_SPEC §5.4)
 
@@ -412,7 +446,17 @@ curl -s -X POST http://localhost:4011/__mock/scenario -d '{"submit":"timeout"}' 
 - [ ] Within a few seconds the row is replaced by the real order with status NEW (the
       mock stored it).
 - [ ] The terminal shows **one** POST for that submit, never a retry.
-- [ ] (needs P3-10 / UI wiring) "Check now" and "Dismiss" actions on the row.
+- [ ] While it is CHECKING, the row's only action is **Check now**. Clicking it shows
+      "Found at ClearStreet. It now appears with the open orders." (or "Not found at
+      ClearStreet yet.").
+- [ ] NOT FOUND: set `{"submit":"timeout"}` again, submit one order, and within 15 s run
+      `curl -s -X POST http://localhost:4011/__mock/reset` (the mock forgets the order).
+      After about 60 s the row reads **UNKNOWN · NOT FOUND** and shows **Check now**,
+      **Dismiss** and **Send again…**. (If it is found anyway, the reset came too late.)
+- [ ] **Send again…** loads a new preview (new `ip-…` client ID) into Batch preview and
+      says "A new preview with a new client ID is in Batch preview. Nothing was sent:
+      submit it to send." Nothing is sent until you press **Submit 1 order…** and confirm
+      the native dialog. **Dismiss** removes the row.
 - [ ] Restart the app during CHECKING (quit within a few seconds of the timeout). On
       start, checking resumes and the row resolves.
 - [ ] `{"submit":"risk_reject_first"}` with a 2-order batch: the first is rejected with
@@ -446,12 +490,12 @@ Fill this in from Parts B and C. Each one decides a follow-up change.
 |---|---|---|
 | Does a cancel return or show **PENDING_CANCEL** before CANCELED? | C3, C4: watch the badge; the terminal/order list | |
 | Does a replace show **PENDING_REPLACE**, and does it keep the same broker order ID or create a new order (old one → REPLACED)? | C2 | |
-| HTTP status for **cancelling an already-closed order** (the mock uses 400) | C5 | |
+| HTTP status for **cancelling an already-closed order** (the mock uses 400) | Not reachable from the app: it refuses closed orders before sending (C5) | |
 | Does a risk rejection's `details[].subject = "order:<id>"` use **our client ID** (`ip-…`) or the **broker order ID**? | B1: "rejected" with our `ip-…` ID = client ID; "Outcome unknown" = not our client ID (probably the broker ID) | |
 | Does the orders **`from`** filter use `created_at` or `updated_at`? | C6 | |
 | Does `POST /orders/preview` flag buying power on an unfunded account (READY with a warning, or a REJECTED entry)? | A4 step 1 | |
 | What's the "too far from market" limit, if any? | C1 (if a far price was rejected) | |
-| `DELETE /orders` with nothing open: 404 as in the spec? | A8 | |
+| `DELETE /orders` with nothing open: 404 as in the spec? | Not normally reachable: with nothing open the app sends no `DELETE` (A8). Only if every order closed between the dialog and the send (C4) | |
 
 ## What to send back
 
