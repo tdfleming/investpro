@@ -6,11 +6,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { Instrument } from "../../lib/types";
-import { instrumentBadges, instrumentPath } from "./instrument";
+import { borrowLine, instrumentBadges, instrumentPath } from "./instrument";
 import { InstrumentPage } from "./InstrumentPage";
 
 vi.mock("../../lib/ipc", () => ({
   getInstrument: vi.fn(),
+  getBorrowRate: vi.fn(() => Promise.resolve(null)),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
   listWatchlists: vi.fn(() => Promise.resolve([])),
   addWatchlistItem: vi.fn(() => Promise.resolve()),
@@ -63,6 +64,7 @@ describe("InstrumentPage", () => {
   // Braces matter: a returned function would be run (and awaited) as teardown.
   beforeEach(() => {
     getInstrument.mockReset();
+    vi.mocked(ipc.getBorrowRate).mockReset().mockResolvedValue(null);
     vi.mocked(ipc.listWatchlists).mockResolvedValue([]);
     vi.mocked(ipc.addWatchlistItem).mockReset().mockResolvedValue(undefined);
   });
@@ -82,7 +84,9 @@ describe("InstrumentPage", () => {
     expect(title.className).toContain("font-num");
     expect(title.className).toContain("whitespace-pre");
     expect(screen.getByText("Apple Inc.")).toBeInTheDocument();
-    expect(screen.getByText("XNAS")).toBeInTheDocument();
+    // Friendly exchange name, not the raw MIC.
+    expect(screen.getByText("NASDAQ")).toBeInTheDocument();
+    expect(screen.queryByText("XNAS")).not.toBeInTheDocument();
     const badges = within(screen.getByRole("list", { name: "Attributes" })).getAllByRole(
       "listitem",
     );
@@ -103,6 +107,44 @@ describe("InstrumentPage", () => {
     );
     expect(screen.getByRole("button", { name: "Buy" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Option chain" })).toBeEnabled();
+  });
+
+  it("shows NYSE American as AMEX and an unknown MIC as given", async () => {
+    getInstrument.mockResolvedValueOnce(instrument({ venue: "XASE" }));
+    const { unmount } = renderAt("/instrument/AAPL");
+    expect(await screen.findByText("AMEX")).toBeInTheDocument();
+    unmount();
+    getInstrument.mockResolvedValueOnce(instrument({ venue: "XLON" }));
+    renderAt("/instrument/AAPL");
+    expect(await screen.findByText("XLON")).toBeInTheDocument();
+  });
+
+  it("shows the borrow rate for an easy-to-borrow stock", async () => {
+    getInstrument.mockResolvedValue(instrument());
+    vi.mocked(ipc.getBorrowRate).mockResolvedValue("0.25");
+    renderAt("/instrument/AAPL");
+    expect(await screen.findByText("Easy to borrow · borrow rate 0.25%")).toBeInTheDocument();
+    expect(ipc.getBorrowRate).toHaveBeenCalledWith("0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+  });
+
+  it("omits the rate part when there is no borrow rate", async () => {
+    getInstrument.mockResolvedValue(instrument({ shortable_attribute: "HARD_TO_BORROW" }));
+    renderAt("/instrument/AAPL");
+    await screen.findByRole("heading", { level: 1, name: "AAPL" });
+    expect(await screen.findByTestId("borrow-line")).toHaveTextContent(/^Hard to borrow$/);
+  });
+
+  it("shows no borrow line or rate call when not shortable or unknown", async () => {
+    getInstrument.mockResolvedValueOnce(instrument({ shortable_attribute: "NOT_SHORTABLE" }));
+    const { unmount } = renderAt("/instrument/AAPL");
+    await screen.findByRole("heading", { level: 1, name: "AAPL" });
+    expect(screen.queryByTestId("borrow-line")).not.toBeInTheDocument();
+    unmount();
+    getInstrument.mockResolvedValueOnce(instrument({ shortable_attribute: null }));
+    renderAt("/instrument/AAPL");
+    await screen.findByRole("heading", { level: 1, name: "AAPL" });
+    expect(screen.queryByTestId("borrow-line")).not.toBeInTheDocument();
+    expect(ipc.getBorrowRate).not.toHaveBeenCalled();
   });
 
   it("keeps an OSI symbol from the URL exact, both spaces included", async () => {
@@ -140,6 +182,23 @@ describe("InstrumentPage", () => {
     expect(alert).toHaveTextContent("rid-404");
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { level: 1, name: "AAPL" })).toBeInTheDocument();
+  });
+});
+
+describe("borrowLine", () => {
+  it("formats the percent string without parsing it to a number", () => {
+    expect(borrowLine(instrument(), "0.25")).toBe("Easy to borrow · borrow rate 0.25%");
+    expect(borrowLine(instrument(), "0.1250")).toBe("Easy to borrow · borrow rate 0.125%");
+    expect(borrowLine(instrument(), "12")).toBe("Easy to borrow · borrow rate 12.00%");
+    expect(borrowLine(instrument(), null)).toBe("Easy to borrow");
+    expect(borrowLine(instrument(), "n/a")).toBe("Easy to borrow");
+  });
+
+  it("is null when the stock isn't shortable", () => {
+    expect(borrowLine(instrument({ is_short_prohibited: true }), "0.25")).toBeNull();
+    expect(borrowLine(instrument({ shortable_attribute: "NOT_SHORTABLE" }), "0.25")).toBeNull();
+    expect(borrowLine(instrument({ shortable_attribute: null }), "0.25")).toBeNull();
+    expect(borrowLine(instrument({ instrument_type: "OPTION" }), "0.25")).toBeNull();
   });
 });
 

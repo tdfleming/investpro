@@ -10,12 +10,14 @@ import { flushQuoteSubscriptions } from "../../lib/useQuotes";
 import {
   buildRows,
   ChainPage,
+  chainSubscriptionIds,
   fmtExpiry,
   isItm,
   IV_WITHHELD_TEXT,
   NO_CONTRACTS_TEXT,
   NO_EXPIRIES_TEXT,
   TICKET_STUB_TEXT,
+  VISIBLE_ROWS_DEBOUNCE_MS,
 } from "./ChainPage";
 
 type Listener = (event: { payload: unknown }) => void;
@@ -429,5 +431,128 @@ describe("chain helpers", () => {
     expect(fmtExpiry("2027-01-15")).toBe("Jan 15, 2027");
     expect(fmtExpiry("2026-12-05")).toBe("Dec 5, 2026");
     expect(fmtExpiry("junk")).toBe("junk");
+  });
+});
+
+/** Minimal IntersectionObserver the tests drive by hand. */
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  readonly observed = new Set<Element>();
+  private readonly callback: IntersectionObserverCallback;
+  constructor(callback: IntersectionObserverCallback) {
+    this.callback = callback;
+    FakeIntersectionObserver.instances.push(this);
+  }
+  observe(el: Element) {
+    this.observed.add(el);
+  }
+  unobserve(el: Element) {
+    this.observed.delete(el);
+  }
+  disconnect() {
+    this.observed.clear();
+  }
+  /** Reports each observed row as on screen when its strike is in `strikes`. */
+  show(strikes: string[]) {
+    const entries = [...this.observed].map(
+      (target) =>
+        ({
+          target,
+          isIntersecting: strikes.includes((target as HTMLElement).dataset.strike ?? ""),
+        }) as unknown as IntersectionObserverEntry,
+    );
+    this.callback(entries, this as unknown as IntersectionObserver);
+  }
+}
+
+describe("ChainPage visible-row subscriptions", () => {
+  beforeEach(() => {
+    invoke.mockClear();
+    listeners.clear();
+    standardHandlers();
+    FakeIntersectionObserver.instances = [];
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    return () => {
+      vi.unstubAllGlobals();
+    };
+  });
+
+  function lastSubscription(): unknown {
+    const calls = invoke.mock.calls.filter(([cmd]) => cmd === "set_quote_subscriptions");
+    return calls[calls.length - 1]?.[1];
+  }
+
+  async function settle() {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, VISIBLE_ROWS_DEBOUNCE_MS + 50));
+      await flushQuoteSubscriptions();
+    });
+  }
+
+  it("subscribes only visible strikes and drops rows that scroll away", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    const io = FakeIntersectionObserver.instances[0];
+    expect(io.observed.size).toBe(3);
+
+    // Nothing reported yet: only the underlying.
+    await settle();
+    expect(lastSubscription()).toEqual({ owner: `options:${TSLA}`, instrumentIds: [TSLA] });
+
+    act(() => io.show(["240", "250.00"]));
+    await settle();
+    expect(lastSubscription()).toEqual({
+      owner: `options:${TSLA}`,
+      instrumentIds: [TSLA, "c240", "p240", "c250", "p250"],
+    });
+
+    // Scroll: 240 leaves, 260 arrives.
+    act(() => io.show(["250.00", "260"]));
+    await settle();
+    expect(lastSubscription()).toEqual({
+      owner: `options:${TSLA}`,
+      instrumentIds: [TSLA, "c250", "p250", "c260"],
+    });
+  });
+
+  it("debounces rapid visibility changes into one update", async () => {
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+    const io = FakeIntersectionObserver.instances[0];
+    await settle();
+    const before = invoke.mock.calls.length;
+
+    act(() => {
+      io.show(["240"]);
+      io.show(["250.00"]);
+      io.show(["260"]);
+    });
+    await settle();
+    const subs = invoke.mock.calls
+      .slice(before)
+      .filter(([cmd]) => cmd === "set_quote_subscriptions");
+    expect(subs).toHaveLength(1);
+    expect(subs[0][1]).toEqual({ owner: `options:${TSLA}`, instrumentIds: [TSLA, "c260"] });
+  });
+});
+
+describe("chainSubscriptionIds", () => {
+  const rows = buildRows(JAN_CHAIN.contracts);
+
+  it("covers every row when visibility is unknown", () => {
+    expect(chainSubscriptionIds(TSLA, rows, null)).toEqual([
+      TSLA,
+      "c240",
+      "p240",
+      "c250",
+      "p250",
+      "c260",
+    ]);
+  });
+
+  it("covers only the visible strikes", () => {
+    expect(chainSubscriptionIds(TSLA, rows, new Set(["260"]))).toEqual([TSLA, "c260"]);
+    expect(chainSubscriptionIds(TSLA, rows, new Set())).toEqual([TSLA]);
+    expect(chainSubscriptionIds("", rows, null)).toEqual([]);
   });
 });

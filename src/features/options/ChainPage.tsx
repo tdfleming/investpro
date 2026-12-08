@@ -2,11 +2,12 @@
 // left / puts right, columns BID, ASK, LAST, IV, DELTA, OI. ITM cells get `--s2`.
 //
 // Data: `get_option_expiries` → `get_option_chain` (contracts + a first snapshot each), then
-// live prices from the quote poller via `useQuotes` (one owner for the whole view).
+// live prices from the quote poller via `useQuotes` (one owner for the whole view, covering
+// only the underlying and the rows on or near the screen).
 //
 // Read-only. Clicking a price opens a stub until the order ticket lands (P3-09); nothing in
 // this file can place an order.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, EmptyState, ErrorState, Price, Segmented, Skeleton } from "../../components";
@@ -80,6 +81,98 @@ export function isItm(
   if (type === "CALL") return cmp === -1;
   if (type === "PUT") return cmp === 1;
   return false;
+}
+
+/** Visibility changes settle this long before the quote subscription is replaced. */
+export const VISIBLE_ROWS_DEBOUNCE_MS = 250;
+/** Rows this close to the viewport count as visible, so a short scroll shows live prices. */
+export const VISIBLE_ROWS_MARGIN = "200px 0px";
+
+/**
+ * Which chain rows (by strike) are on or near the screen, from an IntersectionObserver.
+ * Returns a ref callback for each `<tr data-strike>` and the visible strikes, or `null`
+ * when IntersectionObserver isn't available (then every row counts as visible).
+ * Updates are debounced so fast scrolling doesn't churn the quote poller.
+ */
+function useVisibleStrikes(): {
+  observeRow: (el: HTMLTableRowElement | null) => (() => void) | undefined;
+  visible: ReadonlySet<string> | null;
+} {
+  const supported = typeof IntersectionObserver !== "undefined";
+  const [visible, setVisible] = useState<ReadonlySet<string> | null>(() =>
+    supported ? new Set() : null,
+  );
+  const observer = useRef<IntersectionObserver | null>(null);
+  const rows = useRef(new Set<HTMLTableRowElement>());
+  const current = useRef(new Set<string>());
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const schedule = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(
+      () => setVisible(new Set(current.current)),
+      VISIBLE_ROWS_DEBOUNCE_MS,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!supported) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const strike = (e.target as HTMLElement).dataset.strike;
+          if (strike === undefined) continue;
+          if (e.isIntersecting) current.current.add(strike);
+          else current.current.delete(strike);
+        }
+        schedule();
+      },
+      { rootMargin: VISIBLE_ROWS_MARGIN },
+    );
+    observer.current = io;
+    for (const el of rows.current) io.observe(el);
+    return () => {
+      io.disconnect();
+      observer.current = null;
+      clearTimeout(timer.current);
+    };
+  }, [supported, schedule]);
+
+  const observeRow = useCallback(
+    (el: HTMLTableRowElement | null) => {
+      if (!el) return undefined;
+      const strike = el.dataset.strike;
+      rows.current.add(el);
+      observer.current?.observe(el);
+      return () => {
+        rows.current.delete(el);
+        observer.current?.unobserve(el);
+        if (strike !== undefined && current.current.delete(strike)) schedule();
+      };
+    },
+    [schedule],
+  );
+
+  return { observeRow, visible };
+}
+
+/**
+ * Instruments the chain subscribes to: the underlying plus the contracts of the visible
+ * rows (`visible === null` means all rows), in row order.
+ */
+export function chainSubscriptionIds(
+  underlyingId: string,
+  rows: readonly ChainRow[],
+  visible: ReadonlySet<string> | null,
+): string[] {
+  if (!underlyingId) return [];
+  const ids = [underlyingId];
+  for (const row of rows) {
+    if (visible !== null && !visible.has(row.strike)) continue;
+    if (row.call) ids.push(row.call.id);
+    if (row.put) ids.push(row.put.id);
+  }
+  return ids;
 }
 
 export type PriceField = "bid" | "ask" | "last";
@@ -204,9 +297,18 @@ type ChainTableProps = {
   snapshotFor: (id: string) => MarketDataSnapshot | undefined;
   underlyingLast: string | null;
   onPick: (req: TicketRequest) => void;
+  /** Ref callback that tracks whether a row is on screen (quote subscriptions). */
+  observeRow: (el: HTMLTableRowElement | null) => (() => void) | undefined;
 };
 
-function ChainTable({ expiry, rows, snapshotFor, underlyingLast, onPick }: ChainTableProps) {
+function ChainTable({
+  expiry,
+  rows,
+  snapshotFor,
+  underlyingLast,
+  onPick,
+  observeRow,
+}: ChainTableProps) {
   const group =
     "sticky top-0 z-10 h-8 bg-s1 px-3 text-[12px] font-semibold tracking-[0.06em] text-text-2 uppercase";
   return (
@@ -237,6 +339,8 @@ function ChainTable({ expiry, rows, snapshotFor, underlyingLast, onPick }: Chain
           {rows.map((row) => (
             <tr
               key={row.strike}
+              ref={observeRow}
+              data-strike={row.strike}
               data-testid="chain-row"
               className="h-9 border-b border-line-soft odd:bg-s1 even:bg-row-alt"
             >
@@ -356,10 +460,12 @@ export function ChainPage() {
   const contracts = useMemo(() => chainQ.data?.contracts ?? [], [chainQ.data]);
   const rows = useMemo(() => buildRows(contracts), [contracts]);
 
-  // One owner for the whole view: the underlying plus every contract on screen.
+  // One owner for the whole view: the underlying plus the contracts of the rows on (or
+  // near) the screen. Off-screen rows drop out of the subscription after a short debounce.
+  const { observeRow, visible } = useVisibleStrikes();
   const ids = useMemo(
-    () => (underlyingId ? [underlyingId, ...contracts.map((c) => c.id)] : []),
-    [underlyingId, contracts],
+    () => chainSubscriptionIds(underlyingId, rows, visible),
+    [underlyingId, rows, visible],
   );
   const quotes = useQuotes(`options:${underlyingId}`, ids);
 
@@ -419,6 +525,7 @@ export function ChainPage() {
           snapshotFor={snapshotFor}
           underlyingLast={underlyingLast}
           onPick={setTicket}
+          observeRow={observeRow}
         />
       );
     }
