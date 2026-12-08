@@ -60,6 +60,32 @@ describe("session wrappers", () => {
   });
 });
 
+describe("order wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase args", async () => {
+    invoke.mockResolvedValue({});
+    const draft = {
+      draftId: "d1",
+      symbol: "TSLA  250117C00190000",
+      side: "BUY" as const,
+      quantity: "1",
+      orderType: "LIMIT" as const,
+      limitPrice: "1.25",
+      timeInForce: "DAY" as const,
+      strategy: "SOR" as const,
+      extendedHours: false,
+      source: "ticket" as const,
+    };
+    await ipc.validateOrder(draft);
+    await ipc.previewBatch([draft]);
+    await ipc.submitBatch("tok");
+    expect(invoke).toHaveBeenNthCalledWith(1, "validate_order", { draft });
+    expect(invoke).toHaveBeenNthCalledWith(2, "preview_batch", { drafts: [draft] });
+    expect(invoke).toHaveBeenNthCalledWith(3, "submit_batch", { token: "tok" });
+  });
+});
+
 describe("accounts wrappers", () => {
   beforeEach(() => invoke.mockReset());
 

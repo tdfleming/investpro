@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,8 +15,8 @@ import {
   IV_WITHHELD_TEXT,
   NO_CONTRACTS_TEXT,
   NO_EXPIRIES_TEXT,
-  TICKET_STUB_TEXT,
 } from "./ChainPage";
+import { useTicketStore } from "../orders/useTicketStore";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -147,6 +147,7 @@ function renderPage() {
         <Routes>
           <Route path="/options/:underlyingId" element={<ChainPage />} />
           <Route path="/instrument/:id" element={<p>Instrument page</p>} />
+          <Route path="/orders" element={<p>Orders page</p>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -363,7 +364,8 @@ describe("ChainPage", () => {
     expect(call.slice(1, 4)).toEqual(["4.10", "4.20", "4.15"]);
   });
 
-  it("opens the ticket stub on a price click and sends nothing", async () => {
+  it("opens the order ticket pre-filled on a price click and sends nothing", async () => {
+    useTicketStore.getState().reset();
     renderPage();
     await screen.findByRole("rowheader", { name: "250.00" });
     // Accessible names collapse whitespace (ARIA name computation), so the query uses one
@@ -372,23 +374,15 @@ describe("ChainPage", () => {
     expect(bid).toHaveAttribute("aria-label", `Sell ${OSI_250C} at bid 3.95`);
     await userEvent.click(bid);
 
-    const dialog = screen.getByRole("dialog", { name: "Order ticket" });
-    expect(within(dialog).getByTestId("osi").textContent).toBe(OSI_250C);
-    expect(within(dialog).getByTestId("ticket-side")).toHaveTextContent("Sell");
-    expect(dialog).toHaveTextContent("3.95");
-    expect(dialog).toHaveTextContent(TICKET_STUB_TEXT);
-    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
-
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await waitFor(() => expect(bid).toHaveFocus());
-
-    await userEvent.click(
-      screen.getByRole("button", { name: "Buy TSLA 270115C00250000 at ask 4.05" }),
-    );
-    expect(screen.getByTestId("ticket-side")).toHaveTextContent("Buy");
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // Hitting the bid sells at the bid; the OSI symbol keeps both spaces.
+    expect(await screen.findByText("Orders page")).toBeInTheDocument();
+    expect(useTicketStore.getState().prefill).toMatchObject({
+      symbol: OSI_250C,
+      instrumentId: "c250",
+      side: "SELL",
+      limitPrice: "3.95",
+    });
+    useTicketStore.getState().reset();
 
     // Only read-only commands were ever invoked.
     for (const [cmd] of invoke.mock.calls) {

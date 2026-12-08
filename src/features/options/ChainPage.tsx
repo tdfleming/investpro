@@ -4,9 +4,9 @@
 // Data: `get_option_expiries` → `get_option_chain` (contracts + a first snapshot each), then
 // live prices from the quote poller via `useQuotes` (one owner for the whole view).
 //
-// Read-only. Clicking a price opens a stub until the order ticket lands (P3-09); nothing in
-// this file can place an order.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+// Read-only. Clicking a price opens the order ticket (/orders) pre-filled; nothing in this
+// file can place an order.
+import { useMemo, useState } from "react";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { Button, EmptyState, ErrorState, Price, Segmented, Skeleton } from "../../components";
@@ -16,11 +16,10 @@ import { fmtFixed, fmtPrice, fmtQty } from "../../lib/format";
 import { getOptionChain, getOptionExpiries } from "../../lib/ipc";
 import { toAppError, type MarketDataSnapshot, type OptionsContract } from "../../lib/types";
 import { useQuotes } from "../../lib/useQuotes";
+import { useTicketStore } from "../orders/useTicketStore";
 
 export const NO_EXPIRIES_TEXT = "No option contracts are listed for this instrument.";
 export const NO_CONTRACTS_TEXT = "No contracts for this expiry.";
-export const TICKET_STUB_TEXT =
-  "The order ticket arrives in Phase 3. Nothing has been sent to ClearStreet.";
 /** The API returns `greeks.iv` as a placeholder `0` and says not to use it (spec SnapshotGreeks). */
 export const IV_WITHHELD_TEXT = "ClearStreet does not provide implied volatility yet.";
 
@@ -84,7 +83,7 @@ export function isItm(
 
 export type PriceField = "bid" | "ask" | "last";
 
-/** What a price click carries to the order ticket (P3-09 will open the real ticket). */
+/** What a price click carries to the order ticket. */
 export type TicketRequest = {
   contract: OptionsContract;
   /** Hitting the bid sells; lifting the ask (or the last price) buys. */
@@ -278,69 +277,21 @@ function SkeletonRows() {
   );
 }
 
-/** Stub for the order ticket (P3-09). Shows what was picked; sends nothing. */
-function TicketStub({ request, onClose }: { request: TicketRequest; onClose: () => void }) {
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    return () => opener?.focus();
-  }, []);
-
-  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    } else if (e.key === "Tab") {
-      // The only focusable element is Close: keep focus inside the dialog.
-      e.preventDefault();
-      closeRef.current?.focus();
-    }
-  }
-
-  const sideLabel = request.side === "BUY" ? "Buy" : "Sell";
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-bg/70">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="ticket-stub-title"
-        onKeyDown={onKeyDown}
-        className="flex w-[420px] flex-col gap-4 rounded-lg border border-line bg-s1 p-6"
-      >
-        <h2 id="ticket-stub-title" className="text-[18px] font-semibold text-text">
-          Order ticket
-        </h2>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
-          <dt className="text-muted">Contract</dt>
-          <dd>
-            <Osi symbol={request.contract.symbol} />
-          </dd>
-          <dt className="text-muted">Side</dt>
-          <dd className="text-text" data-testid="ticket-side">
-            {sideLabel}
-          </dd>
-          <dt className="text-muted">Price</dt>
-          <dd className="text-text">
-            <Price value={request.price} /> <span className="text-muted">({request.field})</span>
-          </dd>
-        </dl>
-        <p className="text-[14px] text-text-2">{TICKET_STUB_TEXT}</p>
-        <div className="flex justify-end">
-          <Button ref={closeRef} onClick={onClose}>
-            Close
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function ChainPage() {
   const { underlyingId = "" } = useParams();
   const navigate = useNavigate();
   const [picked, setPicked] = useState<string | null>(null);
-  const [ticket, setTicket] = useState<TicketRequest | null>(null);
+  const openTicket = useTicketStore((st) => st.openTicket);
+  // Opens the real ticket pre-filled with the contract, side and price (exact OSI symbol).
+  const pickPrice = (request: TicketRequest) => {
+    openTicket({
+      symbol: request.contract.symbol,
+      instrumentId: request.contract.id,
+      side: request.side,
+      limitPrice: request.price,
+    });
+    navigate("/orders");
+  };
 
   const expiriesQ = useQuery({
     queryKey: ["optionExpiries", underlyingId],
@@ -418,7 +369,7 @@ export function ChainPage() {
           rows={rows}
           snapshotFor={snapshotFor}
           underlyingLast={underlyingLast}
-          onPick={setTicket}
+          onPick={pickPrice}
         />
       );
     }
@@ -448,7 +399,6 @@ export function ChainPage() {
         ) : null}
       </header>
       {body}
-      {ticket ? <TicketStub request={ticket} onClose={() => setTicket(null)} /> : null}
     </section>
   );
 }
