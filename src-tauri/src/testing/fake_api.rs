@@ -72,6 +72,8 @@ struct State {
     broker_orders: Vec<Value>,
     hide_lookups: usize,
     lookup_errors: VecDeque<AppError>,
+    lookups: usize,
+    fail_from: Option<(usize, AppError)>,
     calls: Vec<RecordedCall>,
 }
 
@@ -176,6 +178,8 @@ impl FakeApi {
                 broker_orders: vec![],
                 hide_lookups: 0,
                 lookup_errors: VecDeque::new(),
+                lookups: 0,
+                fail_from: None,
                 calls: vec![],
             }),
         }
@@ -208,6 +212,11 @@ impl FakeApi {
     }
     pub fn lookup_error(self, e: AppError) -> Self {
         self.st().lookup_errors.push_back(e);
+        self
+    }
+    /// Lookup number `n` (1-based) and every later one fail with `e`.
+    pub fn fail_lookups_from(self, n: usize, e: AppError) -> Self {
+        self.st().fail_from = Some((n, e));
         self
     }
     pub fn with_broker_orders(self, orders: Vec<Value>) -> Self {
@@ -325,6 +334,12 @@ impl FakeApi {
 
     fn lookup(&self, ids: &str) -> Result<Envelope<Value>, AppError> {
         let mut st = self.st();
+        st.lookups += 1;
+        if let Some((n, e)) = &st.fail_from
+            && st.lookups >= *n
+        {
+            return Err(e.clone());
+        }
         if let Some(e) = st.lookup_errors.pop_front() {
             return Err(e);
         }

@@ -184,4 +184,15 @@ describe("order wrappers", () => {
     await ipc.submitBatch("pv-1");
     expect(invoke).toHaveBeenCalledWith("submit_batch", { token: "pv-1" });
   });
+
+  it("unknown-order wrappers pass clientOrderId in camelCase", async () => {
+    invoke.mockResolvedValue({ found: false });
+    const id = "ip-0193a7f2-0000-7000-8000-000000000000";
+    await ipc.checkUnknownOrder(id);
+    await ipc.dismissUnknownOrder(id);
+    await ipc.resubmitUnknownOrder(id);
+    expect(invoke).toHaveBeenNthCalledWith(1, "check_unknown_order", { clientOrderId: id });
+    expect(invoke).toHaveBeenNthCalledWith(2, "dismiss_unknown_order", { clientOrderId: id });
+    expect(invoke).toHaveBeenNthCalledWith(3, "resubmit_unknown_order", { clientOrderId: id });
+  });
 });

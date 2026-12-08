@@ -3,7 +3,15 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
-import type { AccountBalances, MarketDataSnapshot, Position, SessionState } from "./types";
+import type {
+  AccountBalances,
+  Execution,
+  MarketDataSnapshot,
+  Order,
+  Position,
+  SessionState,
+  UnknownOrderStatus,
+} from "./types";
 
 export type PollerKind = "quotes" | "portfolio" | "orders" | "omni" | "clock";
 
@@ -29,6 +37,17 @@ export type PositionUpdateEvent = {
 
 export type MarketDataEvent = { at: string; snapshots: MarketDataSnapshot[] };
 
+/** IPC.md `order-update`: open orders, recent fills, and orders whose submit is unknown. */
+export type OrderUpdateEvent = {
+  at: string;
+  open: Order[];
+  recentExecutions: Execution[];
+  unknown: UnknownOrderStatus[];
+};
+
+/** IPC.md `preview-invalidated`: disable Submit, show "Preview expired. Preview again." */
+export type PreviewInvalidatedEvent = { token: string; reason: "expired" | "edited" };
+
 /** Query key for one instrument's latest snapshot (IPC.md `market-data`). */
 export const snapshotKey = (instrumentId: string) => ["snapshot", instrumentId] as const;
 
@@ -44,14 +63,9 @@ export type TauriEventMap = {
   "market-status": MarketStatusEvent;
   "position-update": PositionUpdateEvent;
   "market-data": MarketDataEvent;
-  "order-update": {
-    at: string;
-    open: unknown[];
-    recentExecutions: unknown[];
-    unknown: { clientOrderId: string; state: "checking" | "found" | "not_found" }[];
-  };
+  "order-update": OrderUpdateEvent;
   "alert-fired": { alertId: string; message: string; at: string };
-  "preview-invalidated": { token: string; reason: "expired" | "edited" };
+  "preview-invalidated": PreviewInvalidatedEvent;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(

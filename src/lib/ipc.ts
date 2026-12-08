@@ -19,6 +19,7 @@ import type {
   Settings,
   SettingsPatch,
   SubmitResult,
+  UnknownOrderCheck,
   ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
@@ -121,3 +122,15 @@ export const previewBatch = (drafts: OrderDraft[]) =>
  * The UI cannot pass orders here, only the token.
  */
 export const submitBatch = (token: string) => invoke<SubmitResult>("submit_batch", { token });
+/** Looks the order up by client ID now (GET only); updates its local state. */
+export const checkUnknownOrder = (clientOrderId: string) =>
+  invoke<UnknownOrderCheck>("check_unknown_order", { clientOrderId });
+/** Only after a check returned `found:false`; otherwise rejects with `blocked`. */
+export const dismissUnknownOrder = (clientOrderId: string) =>
+  invoke<void>("dismiss_unknown_order", { clientOrderId });
+/**
+ * "Send again…": after one more lookup still finds nothing, returns a NEW preview (new
+ * client ID) from the stored order. Sends nothing; submit it with submitBatch as usual.
+ */
+export const resubmitUnknownOrder = (clientOrderId: string) =>
+  invoke<PreviewResult>("resubmit_unknown_order", { clientOrderId });

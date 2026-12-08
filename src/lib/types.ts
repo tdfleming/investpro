@@ -196,6 +196,72 @@ export type SubmitResult = {
   requestId?: string;
 };
 
+/** API order status. The real API also returns PENDING_CANCEL / PENDING_REPLACE. */
+export type OrderStatus =
+  | "PENDING_NEW"
+  | "QUEUED"
+  | "PENDING_TRIGGER"
+  | "NEW"
+  | "PARTIALLY_FILLED"
+  | "FILLED"
+  | "CANCELED"
+  | "REJECTED"
+  | "EXPIRED"
+  | "PENDING_CANCEL"
+  | "PENDING_REPLACE"
+  | "REPLACED"
+  | "DONE_FOR_DAY"
+  | "STOPPED"
+  | "SUSPENDED"
+  | "CALCULATED"
+  | "OTHER";
+
+/** Mirrors Rust `Order` (API shape, snake_case). Unknown enum values arrive as "OTHER". */
+export type Order = {
+  id: string;
+  client_order_id: string;
+  account_id: number;
+  symbol: string | null;
+  instrument_id: string | null;
+  instrument_type: SecurityType | null;
+  side: Side | "OTHER";
+  status: OrderStatus;
+  order_type: OrderType | "OTHER";
+  time_in_force: Tif | "OTHER";
+  quantity: string;
+  filled_quantity: string;
+  leaves_quantity: string;
+  average_fill_price: string | null;
+  limit_price: string | null;
+  stop_price: string | null;
+  limit_offset: string | null;
+  trailing_offset: string | null;
+  trailing_offset_type: TrailingOffsetType | "OTHER" | null;
+  trailing_limit_px: string | null;
+  trailing_stop_px: string | null;
+  trailing_watermark_px: string | null;
+  trailing_watermark_ts: string | null;
+  strategy: { type: string; start_at?: string; end_at?: string; destination?: string } | null;
+  extended_hours: boolean | null;
+  expires_at: string | null;
+  releases_at: string | null;
+  details: string[];
+  venue: string;
+  created_at: string;
+  updated_at: string;
+  underlying_instrument_id: string | null;
+  underlying_instrument_type: SecurityType | null;
+};
+
+/** Result of check_unknown_order. `order` is passed through exactly as ClearStreet sent it. */
+export type UnknownOrderCheck = { found: boolean; order?: Order };
+
+/** One row of `order-update.unknown`. */
+export type UnknownOrderStatus = {
+  clientOrderId: string;
+  state: "checking" | "found" | "not_found";
+};
+
 /** Result of preview_batch / resubmit_unknown_order. */
 export type PreviewResult = {
   /** One-time; expires at expiresAt, on a newer preview, or on an account/session change. */

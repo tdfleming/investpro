@@ -193,9 +193,9 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `submit_replace` | `token: string` | `Order` | Gate + native dialog → `PATCH …/orders/{id}`. |
 | `cancel_order` | `orderId: string` | `void` | Native dialog → `DELETE …/orders/{id}`. Allowed with live trading off. |
 | `cancel_all_orders` | — | `{ requested: number }` | Native dialog → `DELETE …/orders`. Allowed with live trading off. |
-| `check_unknown_order` | `clientOrderId: string` | `{ found: boolean; order?: Order }` | `GET …/orders?order_ids=<clientOrderId>`; updates SQLite. |
-| `dismiss_unknown_order` | `clientOrderId: string` | `void` | Only allowed after a check returned `found:false`; marks it `not_submitted`. |
-| `resubmit_unknown_order` | `clientOrderId: string` | `PreviewResult` | Creates a **new** preview (new client ID) from the stored draft; the user must submit it normally. |
+| `check_unknown_order` | `clientOrderId: string` | `{ found: boolean; order?: Order }` | `GET …/orders?order_ids=<clientOrderId>`; updates SQLite (`found`, or `not_found` unless the automatic 0–60 s schedule is still running for it). `blocked` for a dismissed/resent row. |
+| `dismiss_unknown_order` | `clientOrderId: string` | `void` | Only allowed after a check returned `found:false` (row state `not_found`, else `blocked`); marks it `dismissed` (DB_SCHEMA.md state name). |
+| `resubmit_unknown_order` | `clientOrderId: string` | `PreviewResult` | Only for a `not_found` row of the selected account, and only if one more lookup still finds nothing (else `blocked`). Creates a **new** preview (new client ID) from the stored leg draft and marks the row `resubmitted`; the user must submit it normally. |
 
 ### `commands/live.rs`
 | Command | Args | Returns | Notes |
@@ -274,7 +274,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `session-changed` | `SessionState` | session, client on 401 | Route to `/connect`, `/unlock`, or show 401 banner. |
 | `market-data` | `{ at: string; snapshots: MarketDataSnapshot[] }` | quote poller | `queryClient.setQueryData(['snapshot', id], …)` per snapshot. |
 | `position-update` | `{ at: string; balances: AccountBalances; positions: Position[] }` | portfolio poller | Update `['balances']`, `['positions']`. |
-| `order-update` | `{ at: string; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller | Update `['orders','open']`, fills, unknown rows; announce status changes. |
+| `order-update` | `{ at: string; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller; reconciliation (on every unknown-order state change, for the selected account; `found` rows stay listed for 5 min) | Update `['orders','open']`, fills, unknown rows; announce status changes. |
 | `omni-response` | `{ responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string }` | Omni poller | Render parts; when `final` stop spinner. |
 | `market-status` | `{ at: string; isOpen: boolean; session: 'overnight'\|'pre_market'\|'regular'\|'after_hours'\|null; nextChange?: string }` | clock poller | Top-bar status; poll pacing. |
 | `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |
