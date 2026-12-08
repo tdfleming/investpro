@@ -443,6 +443,29 @@ describe("Add to batch → Preview → Submit", () => {
     expect(previewBatch.mock.calls[0][0][0]).not.toHaveProperty("stopPrice");
   });
 
+  it("shows preview_batch field errors next to the offending batch row", async () => {
+    renderPage({ symbol: "XLE", instrumentId: XLE_ID, instrument: instrument() });
+    await screen.findByTestId("ticket-symbol");
+    await fillXle("5", "90");
+    await userEvent.click(screen.getByRole("button", { name: "Add to batch" }));
+    await waitFor(() => expect(useTicketStore.getState().batch).toHaveLength(1));
+    const draftId = useTicketStore.getState().batch[0]?.draft.draftId ?? "";
+    previewBatch.mockRejectedValueOnce({
+      kind: "validation",
+      message: "Some orders need attention.",
+      details: { [`${draftId}.limitPrice`]: "Too many decimal places." },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Preview batch" }));
+    expect(await screen.findByText("Some orders need attention.")).toBeInTheDocument();
+    const row = screen.getByTestId("batch-row");
+    expect(within(row).getByTestId("batch-row-error")).toHaveTextContent(
+      "Limit price: Too many decimal places.",
+    );
+    // Removing the row clears its errors with it.
+    await userEvent.click(within(row).getByRole("button", { name: /^Remove/ }));
+    expect(screen.queryByTestId("batch-row-error")).not.toBeInTheDocument();
+  });
+
   it("editing the ticket after a preview expires it", async () => {
     vi.mocked(ipc.getLiveTrading).mockResolvedValue(true);
     renderPage({ symbol: "XLE", instrumentId: XLE_ID, instrument: instrument() });

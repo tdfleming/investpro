@@ -264,6 +264,7 @@ export function Ticket() {
   const batch = useTicketStore((s) => s.batch);
   const addToBatch = useTicketStore((s) => s.addToBatch);
   const setPreview = useTicketStore((s) => s.setPreview);
+  const setDraftErrors = useTicketStore((s) => s.setDraftErrors);
   const expirePreview = useTicketStore((s) => s.expirePreview);
   const prefill = useTicketStore((s) => s.prefill);
   const consumePrefill = useTicketStore((s) => s.consumePrefill);
@@ -456,7 +457,10 @@ export function Ticket() {
       const result = await previewBatch(items.map((i) => i.draft));
       setPreview(result);
     } catch (e) {
-      setActionError(toAppError(e));
+      const err = toAppError(e);
+      // Field errors keyed "<draftId>.<field>" go next to their batch rows (BatchPreview).
+      setDraftErrors(err.kind === "validation" ? err.details : undefined);
+      setActionError(err);
     } finally {
       setBusy(null);
     }

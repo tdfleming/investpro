@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { OrderDraft, PlannedOrder, PreviewResult } from "../../lib/types";
-import { batchOrderCount, MAX_BATCH, useTicketStore, type BatchItem } from "./useTicketStore";
+import {
+  batchOrderCount,
+  MAX_BATCH,
+  splitDraftErrors,
+  useTicketStore,
+  type BatchItem,
+} from "./useTicketStore";
 
 function item(id: string, split = false): BatchItem {
   const draft: OrderDraft = {
@@ -112,5 +118,41 @@ describe("useTicketStore", () => {
     expect(useTicketStore.getState().prefill?.nonce).not.toBe(first);
     s.consumePrefill();
     expect(useTicketStore.getState().prefill).toBeNull();
+  });
+});
+
+describe("preview_batch field errors", () => {
+  beforeEach(() => useTicketStore.getState().reset());
+
+  it("splits details keyed <draftId>.<field> per draft and ignores other keys", () => {
+    expect(
+      splitDraftErrors({
+        "d1.quantity": "Enter a quantity greater than 0.",
+        "d1.limitPrice": "Required for limit orders.",
+        "d2.symbol": "Choose a tradable symbol.",
+        batch: "ignored",
+        ".x": "ignored",
+        "d3.": "ignored",
+      }),
+    ).toEqual({
+      d1: {
+        quantity: "Enter a quantity greater than 0.",
+        limitPrice: "Required for limit orders.",
+      },
+      d2: { symbol: "Choose a tradable symbol." },
+    });
+    expect(splitDraftErrors(undefined)).toEqual({});
+  });
+
+  it("clears them on any batch change or a successful preview", () => {
+    const s = useTicketStore.getState();
+    s.setDraftErrors({ "a.quantity": "x" });
+    expect(useTicketStore.getState().draftErrors).toEqual({ a: { quantity: "x" } });
+    s.removeFromBatch("zzz");
+    expect(useTicketStore.getState().draftErrors).toEqual({});
+    s.setDraftErrors({ "a.quantity": "x" });
+    s.setPreview({ token: "t", expiresAt: "", entries: [], readyCount: 0, rejectedCount: 0 });
+    expect(useTicketStore.getState().draftErrors).toEqual({});
+    expect(useTicketStore.getState().previewOrigin).toBe("batch");
   });
 });
