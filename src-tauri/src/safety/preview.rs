@@ -42,6 +42,7 @@ use crate::orders::{
 };
 use crate::pollers::orders::fetch_open_orders;
 use crate::safety::audit;
+use crate::safety::live::KEY_CHECK_MESSAGE;
 use crate::session::SessionState;
 
 /// S-6: a preview token lives this long.
@@ -247,6 +248,8 @@ struct StoreInner {
     slots: HashMap<String, Slot>,
     /// Selected account of the last `Connected` session state seen.
     session_account: Option<i64>,
+    /// A pasted key is being validated ([`PreviewStore::begin_key_check`]).
+    key_check: bool,
 }
 
 /// The one-time token store (S-5, S-6), shared through `AppState`.
@@ -360,6 +363,9 @@ impl PreviewStore {
     /// "already waiting" for a concurrent submit).
     pub fn begin_submit(&self, token: &str, account_id: i64) -> Result<Arc<StoredBatch>, AppError> {
         let mut inner = lock(&self.inner);
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
         let Some(slot) = inner.slots.get_mut(token) else {
             return Err(expired());
         };
@@ -387,6 +393,9 @@ impl PreviewStore {
     /// batch. Fails if it expired, was replaced or invalidated while the dialog was open.
     pub fn consume(&self, token: &str, account_id: i64) -> Result<Arc<StoredBatch>, AppError> {
         let mut inner = lock(&self.inner);
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
         let Some(slot) = inner.slots.get(token) else {
             return Err(expired());
         };
@@ -401,6 +410,24 @@ impl PreviewStore {
             .remove(token)
             .map(|s| s.batch)
             .ok_or_else(expired)
+    }
+
+    /// A pasted API key is being validated (SAFETY.md §7): drops every token and refuses
+    /// new previews and submits (`blocked` "Checking your new API key…") until the returned
+    /// guard is dropped.
+    pub fn begin_key_check(&self) -> PreviewKeyCheck<'_> {
+        lock(&self.inner).key_check = true;
+        self.invalidate_all(InvalidationReason::Expired);
+        PreviewKeyCheck(self)
+    }
+
+    /// `blocked` while a pasted key is being validated.
+    pub fn require_no_key_check(&self) -> Result<(), AppError> {
+        if lock(&self.inner).key_check {
+            Err(AppError::blocked(KEY_CHECK_MESSAGE))
+        } else {
+            Ok(())
+        }
     }
 
     /// Drops every token (emitting `preview-invalidated`).
@@ -450,6 +477,15 @@ impl PreviewStore {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// Ends a key check ([`PreviewStore::begin_key_check`]) when dropped.
+pub struct PreviewKeyCheck<'a>(&'a PreviewStore);
+
+impl Drop for PreviewKeyCheck<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.inner).key_check = false;
     }
 }
 
@@ -721,6 +757,8 @@ pub async fn preview_batch(
     drafts: &[OrderDraft],
     now: DateTime<Utc>,
 ) -> Result<PreviewResult, AppError> {
+    // A pasted key is being validated: nothing may be previewed with it yet.
+    deps.store.require_no_key_check()?;
     if drafts.is_empty() {
         return Err(AppError::new(ErrorKind::Validation, MSG_BATCH_EMPTY));
     }
@@ -1472,6 +1510,34 @@ mod tests {
         let token = one_token(&api, &store).await;
         store.observe_session(&SessionState::Expired);
         assert!(store.begin_submit(&token, ACCOUNT).is_err());
+    }
+
+    #[tokio::test]
+    async fn s6_no_preview_or_submit_while_a_pasted_key_is_checked() {
+        let api = FakeApi::new();
+        let (store, seen) = store();
+        let token = one_token(&api, &store).await;
+        let calls_before = api.calls().len();
+        let check = store.begin_key_check();
+        assert!(store.is_empty(), "tokens dropped");
+        assert_eq!(
+            seen.lock().expect("lock")[0].reason,
+            InvalidationReason::Expired
+        );
+        let err = preview(&api, &store, &[draft("d1", "AAPL", Side::Buy, "1")])
+            .await
+            .expect_err("key being checked");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, KEY_CHECK_MESSAGE);
+        assert_eq!(
+            api.calls().len(),
+            calls_before,
+            "nothing fetched or previewed"
+        );
+        let err = store.begin_submit(&token, ACCOUNT).expect_err("blocked");
+        assert_eq!(err.message, KEY_CHECK_MESSAGE);
+        drop(check);
+        one_token(&api, &store).await;
     }
 
     #[tokio::test]

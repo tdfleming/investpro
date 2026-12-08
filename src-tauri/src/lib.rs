@@ -148,6 +148,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     api.set_on_unauthorized(Arc::new(move || {
         session::handle_unauthorized(&hook_session, &hook_pollers, &hook_live);
     }));
+    // Every guarded (order-changing) request, checked right before it is sent: the
+    // session is connected and no pasted key is being validated.
+    let precheck_session = session.clone();
+    api.set_guarded_precheck(Arc::new(move || precheck_session.guarded_precheck()));
 
     // Reconciliation: every state change emits a fresh `order-update` for the selected
     // account.

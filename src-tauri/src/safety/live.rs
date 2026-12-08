@@ -53,6 +53,9 @@ pub const SESSION_CHANGED_MESSAGE: &str =
     "The account or connection changed while you were confirming. Live trading is still off.";
 /// A second `set_live_trading(true)` while the first dialog is still open.
 pub const ALREADY_ASKING_MESSAGE: &str = "The live trading confirmation is already open.";
+/// A pasted API key is being validated: no live trading, previews or order changes until
+/// it is accepted (or rejected).
+pub const KEY_CHECK_MESSAGE: &str = "Checking your new API key\u{2026}";
 
 /// The account the dialog names: the selected account id and its subtype when known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,11 @@ struct Inner {
     session_account: Option<i64>,
     /// A turn-on dialog is open.
     asking: bool,
+    /// A pasted key is being validated ([`LiveTrading::begin_key_check`]).
+    key_check: bool,
+    /// Incremented by every key check, so a turn-on dialog that was open while a key was
+    /// pasted (and validated) can't turn live trading back on afterwards.
+    key_epoch: u64,
 }
 
 /// The in-memory live trading switch, shared through `AppState`.
@@ -235,11 +243,30 @@ impl LiveTrading {
         }
     }
 
-    /// After the confirm button: turns on for `account_id` unless the session moved on
-    /// while the dialog was open.
-    fn turn_on(&self, account_id: i64) -> Result<bool, AppError> {
+    /// A pasted API key is being validated (SAFETY.md §7): forces live trading off and
+    /// refuses to turn it on (`blocked` "Checking your new API key…") until the returned
+    /// guard is dropped. A turn-on dialog open across a key paste can't turn it on either.
+    pub fn begin_key_check(&self) -> KeyCheckGuard<'_> {
         let mut inner = self.lock();
-        if inner.session_account != Some(account_id) {
+        inner.key_check = true;
+        inner.key_epoch = inner.key_epoch.wrapping_add(1);
+        self.switch_off(&mut inner, "API key replaced", false);
+        KeyCheckGuard(self)
+    }
+
+    /// True while a pasted key is being validated.
+    pub fn key_check_in_progress(&self) -> bool {
+        self.lock().key_check
+    }
+
+    /// After the confirm button: turns on for `account_id` unless the session moved on
+    /// (or a key was pasted) while the dialog was open.
+    fn turn_on(&self, account_id: i64, key_epoch: u64) -> Result<bool, AppError> {
+        let mut inner = self.lock();
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
+        if inner.key_epoch != key_epoch || inner.session_account != Some(account_id) {
             return Err(AppError::blocked(SESSION_CHANGED_MESSAGE));
         }
         if inner.on_for == Some(account_id) {
@@ -260,13 +287,27 @@ impl LiveTrading {
         Ok(true)
     }
 
-    fn start_asking(&self) -> Result<AskingGuard<'_>, AppError> {
+    /// Returns the guard and the current key epoch (checked again by `turn_on`).
+    fn start_asking(&self) -> Result<(AskingGuard<'_>, u64), AppError> {
         let mut inner = self.lock();
+        if inner.key_check {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
         if inner.asking {
             return Err(AppError::blocked(ALREADY_ASKING_MESSAGE));
         }
         inner.asking = true;
-        Ok(AskingGuard(self))
+        Ok((AskingGuard(self), inner.key_epoch))
+    }
+}
+
+/// Ends a key check ([`LiveTrading::begin_key_check`]) when dropped. Live trading stays
+/// off: the user turns it on again with the dialog.
+pub struct KeyCheckGuard<'a>(&'a LiveTrading);
+
+impl Drop for KeyCheckGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().key_check = false;
     }
 }
 
@@ -311,7 +352,7 @@ pub async fn set_live_trading(
         return Ok(true);
     }
     let account = account.ok_or_else(AppError::not_connected)?;
-    let _asking = live.start_asking()?;
+    let (_asking, key_epoch) = live.start_asking()?;
     let copy = turn_on_dialog_copy(account);
     let confirmed = tokio::task::spawn_blocking(move || {
         dialog.confirm(
@@ -334,7 +375,7 @@ pub async fn set_live_trading(
         );
         return Err(AppError::cancelled_by_user());
     }
-    live.turn_on(account.id)
+    live.turn_on(account.id, key_epoch)
 }
 
 #[cfg(test)]
@@ -643,6 +684,55 @@ mod tests {
         live.force_off("401");
         assert!(!live.is_on());
         assert_eq!(rec.emitted(), vec![true, false]);
+    }
+
+    #[tokio::test]
+    async fn s3_turn_on_refused_while_a_pasted_key_is_checked() {
+        let (live, rec) = live();
+        turn_on(&live).await;
+        let check = live.begin_key_check();
+        assert!(!live.is_on(), "a key paste turns it off");
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = set_live_trading(&live, dialog.clone(), Some(MARGIN), true)
+            .await
+            .expect_err("key being checked");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, "Checking your new API key\u{2026}");
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(!live.is_on());
+        drop(check);
+        // Once the key is accepted the user can turn it on again (with the dialog).
+        turn_on(&live).await;
+        assert_eq!(rec.emitted(), vec![true, false, true]);
+    }
+
+    /// Confirms, but a key is pasted (and maybe validated) while the dialog is open.
+    struct PastesKeyThenConfirms(Arc<LiveTrading>, bool);
+    impl ConfirmDialog for PastesKeyThenConfirms {
+        fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+            let check = self.0.begin_key_check();
+            if self.1 {
+                drop(check); // validated before the user pressed confirm
+            } else {
+                std::mem::forget(check); // still validating
+            }
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn s3_key_paste_during_turn_on_dialog_keeps_live_off() {
+        for validated in [false, true] {
+            let (live, rec) = live();
+            live.observe_session(&connected(MARGIN.id));
+            let dialog = Arc::new(PastesKeyThenConfirms(live.clone(), validated));
+            let err = set_live_trading(&live, dialog, Some(MARGIN), true)
+                .await
+                .expect_err("key pasted meanwhile");
+            assert_eq!(err.kind, ErrorKind::Blocked, "validated={validated}");
+            assert!(!live.is_on(), "validated={validated}");
+            assert!(rec.emitted().is_empty(), "validated={validated}");
+        }
     }
 
     /// Never answers until told to: lets the test fire a second request meanwhile.

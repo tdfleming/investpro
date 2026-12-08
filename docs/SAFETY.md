@@ -203,7 +203,10 @@ dialog's order line (`… · from Omni`).
 - On 401, account switch, or `forget_key`: set to `false`.
 - On any API key paste (`connect_account`), even of the same key for the same account:
   set to `false` (and drop preview tokens) before the pasted key is validated (user
-  decision, Phase 3).
+  decision, Phase 3). Until the pasted key is accepted or rejected, turning live trading
+  on, `preview_batch`, `submit_batch` and every other guarded request (cancel, replace,
+  instruction) are refused with `blocked` "Checking your new API key…"; a turn-on dialog
+  that was open across the paste can't turn it on either.
 
 ---
 
