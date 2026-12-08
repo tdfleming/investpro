@@ -281,7 +281,7 @@ Order ticket fields, in order:
 - Header shows "Batch: {n} of 50".
 
 Batch preview card: header "Batch preview · {r} ready, {x} rejected", buttons "Remove
-rejected" (secondary) and "Submit {r} orders…" (primary; disabled when live trading is
+rejected" (secondary) and "Submit {r} orders…" ("Submit 1 order…" when r = 1) (primary; disabled when live trading is
 off, tooltip "Turn on live trading to submit"). Each row: badge READY (`--gain-soft`/
 `--gain`) or REJECTED (`--loss-soft`/`--loss-text`), the order in mono
 (`SELL 40 XLE LMT 89.40 DAY · CLOSE`), and the note (READY: "Proceeds $… · BP after $…";

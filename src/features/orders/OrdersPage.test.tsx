@@ -422,7 +422,7 @@ describe("Add to batch → Preview → Submit", () => {
       await screen.findByRole("heading", { name: "Batch preview · 1 ready, 0 rejected" }),
     ).toBeInTheDocument();
 
-    const submit = await screen.findByRole("button", { name: "Submit 1 orders…" });
+    const submit = await screen.findByRole("button", { name: "Submit 1 order…" });
     await waitFor(() => expect(submit).toBeEnabled());
     await userEvent.click(submit);
     await waitFor(() => expect(submitBatch).toHaveBeenCalledWith("tok-1"));
@@ -449,7 +449,7 @@ describe("Add to batch → Preview → Submit", () => {
     await screen.findByTestId("ticket-symbol");
     await fillXle("5", "90");
     await userEvent.click(screen.getByRole("button", { name: "Preview batch" }));
-    const submit = await screen.findByRole("button", { name: "Submit 1 orders…" });
+    const submit = await screen.findByRole("button", { name: "Submit 1 order…" });
     await waitFor(() => expect(submit).toBeEnabled());
     await userEvent.type(field("Quantity") as HTMLInputElement, "1");
     expect(submit).toBeDisabled();

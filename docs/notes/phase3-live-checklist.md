@@ -138,7 +138,7 @@ search, quote and `validate_order`.
          "Cost $… · BP after $…".
    - [ ] The Orders list shows **no** new order. Nothing was sent.
 2. Wait 60 seconds without touching anything.
-   - [ ] "Preview expired. Preview again." appears, and **Submit 1 orders…** is disabled
+   - [ ] "Preview expired. Preview again." appears, and **Submit 1 order…** is disabled
          even if live trading is on.
 3. Preview again, then change the ticket (e.g. the price).
    - [ ] The preview is invalidated (expired message, Submit disabled).
@@ -146,9 +146,9 @@ search, quote and `validate_order`.
 ### A5. Live off blocks submit, and the safe button sends nothing (S-2, S-4)
 
 1. Live trading **off**. Preview the 1-share order.
-   - [ ] **Submit 1 orders…** is disabled, with the tooltip "Turn on live trading to
+   - [ ] **Submit 1 order…** is disabled, with the tooltip "Turn on live trading to
          submit".
-2. Turn live trading **on** (A2), preview again, click **Submit 1 orders…**.
+2. Turn live trading **on** (A2), preview again, click **Submit 1 order…**.
    - [ ] A native dialog titled **"Send 1 live order?"** appears.
    - [ ] The message has: `Account Margin ••••NNNN`, a blank line, the order line
          (`BUY 1 {SYM} LMT {price} DAY OPEN`), a blank line, `Est. cost  $…` and
@@ -211,7 +211,7 @@ risk rejection without funding the account, and it tells us which ID ClearStreet
 ### B1. Submit 1 share with no buying power
 
 1. Ticket: **Buy, 1, Limit, far price, Day, SOR**. Add to batch, preview.
-2. Turn live trading on and click **Submit 1 orders…**. In the dialog, click
+2. Turn live trading on and click **Submit 1 order…**. In the dialog, click
    **Send 1 order**.
    - [ ] The dialog closes and you see **one** of these. Note which, with the exact text:
      - **"1 order(s) rejected."** with `ip-…  BUYING_POWER: {description}` (or another
@@ -242,7 +242,7 @@ own 1 share. Tell me, and sell it later by hand if you want.
 
 1. Ticket: **Buy, 1, Limit, far price, Day, SOR**. Add to batch → Preview batch.
    - [ ] READY, "Cost $… · BP after $…" looks right.
-2. Live trading on → **Submit 1 orders…** → check the dialog text (as in A5) → **Send 1
+2. Live trading on → **Submit 1 order…** → check the dialog text (as in A5) → **Send 1
    order**.
    - [ ] "Sent 1 order(s) to ClearStreet. Track them in the order list."
    - [ ] Within about 2 s the **Open · 1** tab shows it: badge NEW (or PENDING_NEW/QUEUED

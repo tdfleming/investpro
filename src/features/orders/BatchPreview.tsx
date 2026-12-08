@@ -266,7 +266,7 @@ export function BatchPreview() {
               aria-describedby={submitReason ? "submit-reason" : undefined}
               onClick={() => void onSubmit()}
             >
-              Submit {ready} orders…
+              Submit {ready} {ready === 1 ? "order" : "orders"}…
             </Button>
           </>
         ) : undefined

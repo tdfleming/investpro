@@ -93,7 +93,7 @@ async function renderCard(live = false) {
   await waitFor(() => expect(listeners.has("live-trading-changed")).toBe(true));
 }
 
-const submitButton = () => screen.getByRole("button", { name: /^Submit \d+ orders…$/ });
+const submitButton = () => screen.getByRole("button", { name: /^Submit \d+ orders?…$/ });
 
 function emit(event: string, payload: unknown) {
   act(() => listeners.get(event)?.({ payload }));
