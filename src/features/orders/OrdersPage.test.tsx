@@ -161,7 +161,7 @@ beforeEach(() => {
 describe("Order ticket fields (UI_SPEC §5.4)", () => {
   it("shows the fields in order with spec defaults", () => {
     renderPage();
-    expect(screen.getByRole("heading", { name: "Orders" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Orders" })).toBeInTheDocument();
     expect(screen.getByTestId("batch-count")).toHaveTextContent("Batch: 0 of 50");
     expect(within(ticket()).getByRole("button", { name: "Buy" })).toHaveAttribute(
       "aria-pressed",

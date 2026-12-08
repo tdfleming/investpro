@@ -1,7 +1,8 @@
 // Orders page (`/orders`, docs/UI_SPEC.md §5.4): order ticket on the left; batch preview
-// (and, from task P3-08, the order lists) on the right.
+// and the order lists on the right.
 
 import { BatchPreview } from "./BatchPreview";
+import { OrderLists } from "./OrderLists";
 import { Ticket } from "./Ticket";
 
 export function OrdersPage() {
@@ -14,7 +15,7 @@ export function OrdersPage() {
         <Ticket />
         <div className="flex min-w-0 flex-1 flex-col gap-4">
           <BatchPreview />
-          {/* Order lists card (Open / Fills today / All orders) lands with task P3-08. */}
+          <OrderLists />
         </div>
       </div>
     </section>
