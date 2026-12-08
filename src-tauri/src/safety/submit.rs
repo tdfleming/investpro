@@ -450,7 +450,16 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     // 6. Exactly the stored JSON, once (S-5, S-12).
     let body = Value::Array(ready.iter().map(|o| o.request_json.clone()).collect());
     tracing::info!(account_id, orders = ready.len(), "submitting orders");
-    let response = trading::submit_orders(deps.api, account_id, body).await;
+    // Checked again by the client right before the request leaves the app (after any
+    // rate-limit wait): live trading still on for this account, account still selected.
+    let still_allowed = || -> Result<(), AppError> {
+        deps.live.require_on_for(account_id)?;
+        if (deps.current_account)() != Some(account_id) {
+            return Err(AppError::blocked(MSG_ACCOUNT_CHANGED));
+        }
+        Ok(())
+    };
+    let response = trading::submit_orders(deps.api, account_id, body, &still_allowed).await;
     let http_status = match &response {
         Ok(env) => Some(env.http_status),
         Err(e) => e.http_status,
@@ -781,6 +790,60 @@ mod tests {
             .expect_err("account changed");
         assert_eq!(err.message, MSG_ACCOUNT_CHANGED);
         assert!(h.api.submits().is_empty());
+    }
+
+    /// Live trading goes off (or the account changes) after the dialog, while the client
+    /// would still be waiting to send: the client's precheck refuses, nothing is sent, and
+    /// every order is reported "not sent" (rejected), never unknown.
+    #[tokio::test]
+    async fn s12_change_just_before_send_is_not_sent() {
+        let (live, _) = crate::safety::live::test_support::live();
+        let off = live.clone();
+        let api = FakeApi::new().before_guarded_send(Box::new(move || {
+            off.turn_off();
+        }));
+        let mut h = Harness::new(api, false).await;
+        h.live = live;
+        turn_on(&h.live).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let out = h
+            .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("result");
+        assert!(h.api.submits().is_empty(), "nothing sent");
+        assert!(out.accepted.is_empty() && out.unknown.is_empty());
+        assert_eq!(out.rejected.len(), 1);
+        assert_eq!(out.rejected[0].error_type, "NOT_SENT");
+        assert_eq!(out.rejected[0].message, "Turn on live trading to submit.");
+        assert_eq!(out.outcome(), "rejected");
+
+        // Account switch at the same moment.
+        let h = Arc::new(Harness::new(FakeApi::new(), true).await);
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        let hh = h.clone();
+        let api = FakeApi::new().before_guarded_send(Box::new(move || {
+            *hh.account_now.lock().expect("lock") = Some(22070);
+        }));
+        let current = || *h.account_now.lock().expect("lock");
+        let track = |_: i64, _: Vec<String>| {};
+        let out = submit_batch(
+            &SubmitDeps {
+                api: &api,
+                previews: &h.previews,
+                live: &h.live,
+                dialog: Arc::new(FakeDialog::answers([true])),
+                db: h.db.clone(),
+                account: MARGIN,
+                current_account: &current,
+                track_unknown: &track,
+            },
+            &res.token,
+        )
+        .await
+        .expect("result");
+        assert!(api.submits().is_empty());
+        assert_eq!(out.rejected[0].error_type, "NOT_SENT");
+        assert_eq!(out.rejected[0].message, MSG_ACCOUNT_CHANGED);
     }
 
     #[tokio::test]

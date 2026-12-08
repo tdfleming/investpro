@@ -32,7 +32,7 @@ pub trait ClearStreetApi: Send + Sync {
         method: Method,
         path: &str,
         body: Option<Value>,
-        guard: Option<&TradingGuard>,
+        guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError>;
 }

@@ -16,25 +16,70 @@ pub mod preview;
 pub mod submit;
 mod trading;
 
-/// Passed to `ClearStreetApi::send_json` for order-changing requests. Its field is
-/// private and its constructor is visible only inside `safety`, so no other module can
+use crate::error::AppError;
+
+/// A last check run by the HTTP client **immediately before** an order-changing request
+/// leaves the app (after any rate-limit wait, with no `.await` in between). `Err` means
+/// nothing is sent and the request fails with that error (use `blocked`, so the outcome
+/// is "not sent", never "unknown").
+pub type Precheck<'a> = dyn Fn() -> Result<(), AppError> + Send + Sync + 'a;
+
+/// Passed to `ClearStreetApi::send_json` for order-changing requests. Its fields are
+/// private and its constructors are visible only inside `safety`, so no other module can
 /// make one: the client refuses order mutations without it.
-#[derive(Debug)]
-pub struct TradingGuard {
-    _private: (),
+///
+/// A guard may carry a [`Precheck`] ([`TradingGuard::with_precheck`]), e.g. "live trading
+/// is still on for this account". The client also runs its own app-wide precheck for every
+/// guarded request (`HttpClient::set_guarded_precheck`: session connected, no key being
+/// validated) and never lets a guarded request wait out a rate-limit pause.
+pub struct TradingGuard<'a> {
+    precheck: Option<&'a Precheck<'a>>,
 }
 
-impl TradingGuard {
-    /// Only `safety` can call this; the one production caller is `safety/trading.rs`.
+impl TradingGuard<'static> {
+    /// A guard without a precheck of its own (the client's app-wide precheck and the
+    /// rate-limit rule still apply). Only `safety` can call this, from `safety/trading.rs`.
+    // Kept for guarded requests that need no extra check (e.g. cancels, S-2).
+    #[allow(dead_code)]
     pub(in crate::safety) fn new() -> Self {
-        Self { _private: () }
+        Self { precheck: None }
+    }
+}
+
+impl<'a> TradingGuard<'a> {
+    /// A guard whose client-side precheck is `precheck` (see [`Precheck`]).
+    pub(in crate::safety) fn with_precheck(precheck: &'a Precheck<'a>) -> Self {
+        Self {
+            precheck: Some(precheck),
+        }
+    }
+
+    /// Called by the HTTP client right before the request is sent.
+    pub fn precheck(&self) -> Result<(), AppError> {
+        match self.precheck {
+            Some(check) => check(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::fmt::Debug for TradingGuard<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TradingGuard")
+            .field("precheck", &self.precheck.is_some())
+            .finish()
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_support {
     /// Tests elsewhere in the crate need a guard to exercise the "allowed" path.
-    pub fn guard() -> super::TradingGuard {
+    pub fn guard() -> super::TradingGuard<'static> {
         super::TradingGuard::new()
+    }
+
+    /// A guard whose client-side precheck is `check`.
+    pub fn guard_with<'a>(check: &'a super::Precheck<'a>) -> super::TradingGuard<'a> {
+        super::TradingGuard::with_precheck(check)
     }
 }

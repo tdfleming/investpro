@@ -66,6 +66,37 @@ impl RateLimiter {
         }
     }
 
+    /// Like [`Self::acquire`], but for requests that must not sit in a queue (order
+    /// changes, SAFETY.md S-12): never waits out a 429 pause, and waits for a token only
+    /// if one is due within `max_wait`. On refusal no token is taken and the error says
+    /// how long a caller would have had to wait.
+    pub async fn try_acquire(&self, max_wait: Duration) -> Result<(), Duration> {
+        let deadline = Instant::now() + max_wait;
+        loop {
+            let wait = {
+                let mut s = self.state.lock().await;
+                let now = Instant::now();
+                if let Some(until) = s.paused_until.filter(|until| *until > now) {
+                    return Err(until - now);
+                }
+                s.paused_until = None;
+                let elapsed = now.duration_since(s.last_refill).as_secs_f64();
+                s.tokens = (s.tokens + elapsed * self.rate_per_sec).min(self.burst);
+                s.last_refill = now;
+                if s.tokens >= 1.0 {
+                    s.tokens -= 1.0;
+                    return Ok(());
+                }
+                let wait = Duration::from_secs_f64((1.0 - s.tokens) / self.rate_per_sec);
+                if now + wait > deadline {
+                    return Err(wait);
+                }
+                wait
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+
     /// Blocks all requests for `duration` (a 429 with `Retry-After`). Never shortens an
     /// existing pause.
     pub async fn pause_for(&self, duration: Duration) {
@@ -111,6 +142,44 @@ mod tests {
         limiter.acquire().await;
         assert!(start.elapsed() >= Duration::from_secs(2));
         assert!(limiter.paused_until().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn try_acquire_refuses_during_a_pause_without_waiting() {
+        let limiter = RateLimiter::default();
+        limiter.pause_for(Duration::from_secs(300)).await;
+        let start = Instant::now();
+        let waited = limiter
+            .try_acquire(Duration::from_secs(1))
+            .await
+            .expect_err("paused");
+        assert_eq!(start.elapsed(), Duration::ZERO, "returned at once");
+        assert!(waited > Duration::from_secs(299), "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn try_acquire_waits_only_for_normal_spacing() {
+        let limiter = RateLimiter::new(8.0, 1.0);
+        limiter
+            .try_acquire(Duration::from_secs(1))
+            .await
+            .expect("burst");
+        let start = Instant::now();
+        limiter
+            .try_acquire(Duration::from_secs(1))
+            .await
+            .expect("one token in 125 ms");
+        assert!(start.elapsed() >= Duration::from_millis(124));
+        // A slow bucket: the next token is 10 s away, beyond the bound.
+        let slow = RateLimiter::new(0.1, 1.0);
+        slow.try_acquire(Duration::from_secs(1))
+            .await
+            .expect("first");
+        let start = Instant::now();
+        slow.try_acquire(Duration::from_secs(1))
+            .await
+            .expect_err("too far away");
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

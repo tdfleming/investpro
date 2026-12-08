@@ -77,8 +77,12 @@ struct State {
     calls: Vec<RecordedCall>,
 }
 
+/// Runs right before a guarded request would leave the "client" (before its precheck).
+pub type BeforeGuardedSend = Box<dyn Fn() + Send + Sync>;
+
 pub struct FakeApi {
     state: Mutex<State>,
+    before_guarded_send: Option<BeforeGuardedSend>,
 }
 
 fn env(data: Value, status: u16) -> Envelope<Value> {
@@ -182,7 +186,15 @@ impl FakeApi {
                 fail_from: None,
                 calls: vec![],
             }),
+            before_guarded_send: None,
         }
+    }
+
+    /// Runs `f` when a guarded request reaches the fake, before the guard's precheck (like
+    /// something changing while the real client waits for the rate limiter).
+    pub fn before_guarded_send(mut self, f: BeforeGuardedSend) -> Self {
+        self.before_guarded_send = Some(f);
+        self
     }
 
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
@@ -418,9 +430,17 @@ impl ClearStreetApi for FakeApi {
         method: Method,
         path: &str,
         body: Option<Value>,
-        guard: Option<&TradingGuard>,
+        guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError> {
+        // Like the real client: a guarded request whose precheck fails is never sent
+        // (and so never recorded).
+        if let Some(guard) = guard {
+            if let Some(f) = &self.before_guarded_send {
+                f();
+            }
+            guard.precheck()?;
+        }
         self.st().calls.push(RecordedCall {
             method: method.clone(),
             path: path.to_string(),

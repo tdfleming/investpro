@@ -1,7 +1,7 @@
 //! The **only** code that sends order-changing requests (SAFETY.md S-1, CLAUDE.md rule 4).
 //!
 //! This module is private to `safety` (`mod trading;`), so nothing outside `safety` can
-//! even name these functions, and it is the only caller of [`TradingGuard::new`], without
+//! even name these functions, and it is the only creator of a [`TradingGuard`], without
 //! which the HTTP client refuses order mutations. Callers here must already have passed
 //! the gate (live trading on, valid token, native dialog confirmed).
 //!
@@ -13,7 +13,7 @@ use std::time::Duration;
 use reqwest::Method;
 use serde_json::Value;
 
-use super::TradingGuard;
+use super::{Precheck, TradingGuard};
 use crate::clearstreet::{ClearStreetApi, Envelope};
 use crate::error::AppError;
 
@@ -21,13 +21,16 @@ use crate::error::AppError;
 pub const SUBMIT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `POST /v1/accounts/{account_id}/orders` with exactly `orders` (a JSON array built at
-/// preview time, S-5). One attempt only.
+/// preview time, S-5). One attempt only. `precheck` runs in the client right before the
+/// request leaves the app (live trading still on, same account); if it fails nothing is
+/// sent.
 pub(super) async fn submit_orders(
     api: &dyn ClearStreetApi,
     account_id: i64,
     orders: Value,
+    precheck: &Precheck<'_>,
 ) -> Result<Envelope<Value>, AppError> {
-    let guard = TradingGuard::new();
+    let guard = TradingGuard::with_precheck(precheck);
     api.send_json(
         Method::POST,
         &format!("/v1/accounts/{account_id}/orders"),
