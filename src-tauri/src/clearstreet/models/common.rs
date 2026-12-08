@@ -70,6 +70,11 @@ pub enum OrderStatus {
     Stopped,
     Suspended,
     Calculated,
+    /// **Local only**, never from the API: a submit whose outcome is unknown, shown by
+    /// `list_orders` from the `unknown_orders` table (IPC.md). Serialised as `"UNKNOWN"`;
+    /// an API value `"UNKNOWN"` would still deserialise as [`Self::Other`].
+    #[serde(skip_deserializing)]
+    Unknown,
     #[serde(other)]
     Other,
 }

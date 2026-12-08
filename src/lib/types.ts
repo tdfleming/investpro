@@ -217,7 +217,10 @@ export type SubmitResult = {
   requestId?: string;
 };
 
-/** API order status. Unknown values arrive as "OTHER" (Rust `#[serde(other)]`). */
+/**
+ * API order status. Unknown values arrive as "OTHER" (Rust `#[serde(other)]`). "UNKNOWN"
+ * is local only: `list_orders` rows for a submit whose outcome is unknown (never from the API).
+ */
 export type OrderStatus =
   | "PENDING_NEW"
   | "QUEUED"
@@ -235,6 +238,7 @@ export type OrderStatus =
   | "STOPPED"
   | "SUSPENDED"
   | "CALCULATED"
+  | "UNKNOWN"
   | "OTHER";
 
 /** `changes` argument of `preview_replace` (IPC.md). Decimal strings; omitted = unchanged. */

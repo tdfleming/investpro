@@ -222,6 +222,31 @@ describe("OrderLists", () => {
     expect(ipc.listOrders).toHaveBeenCalledWith({ status: "open" });
   });
 
+  it("keeps list_orders' local UNKNOWN rows out of the open list and Cancel all count", async () => {
+    vi.mocked(ipc.listOrders).mockResolvedValue({
+      items: [order({ id: "ip-u", client_order_id: "ip-u", status: "UNKNOWN" }), order()],
+    });
+    renderLists();
+    expect(await screen.findByText("BUY 200 AAPL LMT 48.00")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Cancel all/ })).toHaveTextContent("Cancel all (1)");
+    expect(screen.queryByText("UNKNOWN")).not.toBeInTheDocument();
+  });
+
+  it("shows list_orders' UNKNOWN rows in All orders", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.listOrders).mockImplementation((filter) =>
+      Promise.resolve(
+        filter.status === "all"
+          ? { items: [order({ id: "ip-u", client_order_id: "ip-u", status: "UNKNOWN" })] }
+          : { items: [] },
+      ),
+    );
+    renderLists();
+    await user.click(screen.getByRole("tab", { name: "All orders" }));
+    const table = await screen.findByRole("table", { name: "All orders" });
+    expect(within(table).getByText("UNKNOWN")).toBeInTheDocument();
+  });
+
   it("shows UNKNOWN rows with the footnote, hides found ones, and keeps unknown statuses", async () => {
     renderLists();
     await emit(

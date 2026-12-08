@@ -59,11 +59,17 @@ async function applyOrderUpdate(queryClient: QueryClient, payload: OrderUpdate):
   }
 }
 
-/** Open orders of the selected account (event-fed; `list_orders` open as a fallback). */
+/**
+ * Open orders of the selected account (event-fed; `list_orders` open as a fallback). The
+ * fallback drops `list_orders`' local UNKNOWN rows: unknown outcomes come from
+ * `order-update.unknown` (with their checking / not found state), and they must never be
+ * counted by Cancel all or get Replace / Cancel buttons.
+ */
 export function useOpenOrders(accountId: number | undefined) {
   return useQuery({
     queryKey: openOrdersKey(accountId),
-    queryFn: async (): Promise<Order[]> => (await listOrders({ status: "open" })).items,
+    queryFn: async (): Promise<Order[]> =>
+      (await listOrders({ status: "open" })).items.filter((o) => o.status !== "UNKNOWN"),
     enabled: accountId !== undefined,
     staleTime: Infinity,
   });
