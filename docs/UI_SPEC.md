@@ -368,6 +368,13 @@ show in a loss callout under the button with a "Dismiss" button.
   (opens the chart window, §5.9), "Option chain", "Research".
 - Tabs below: Overview (fundamentals summary), News, Events.
 
+  **As built (P6-01, P6-02)** — `src/features/research/InstrumentTabs.tsx`: a card under
+  the buttons with tabs (`role="tablist"` "Instrument details"; ←/→/Home/End) Overview /
+  News / Events, keyed by the instrument's UUID (also when the URL id is a ticker or OSI
+  symbol). Overview = the first eight fundamentals figures (as the Research Fundamentals
+  tab, no description) + link "All research: statements, analysts, transcripts" →
+  `/research/:id`. News and Events are the same components as the Research tabs.
+
 ### 5.6 Watchlists, Screeners, Options chain, Research, Alerts
 Not drawn on the canvas; build them from the same components:
 - **Watchlists**: left list of watchlists (create / delete; the API has no rename), right table: SYMBOL,
@@ -433,6 +440,61 @@ Not drawn on the canvas; build them from the same components:
   Held contracts show an "Instruction…" button (§5.7).
 - **Research**: tabs Fundamentals, Income statement, Balance sheet, Cash flow, Analysts,
   Transcripts, Events, News. Statements as right-aligned mono tables by period.
+
+  **As built (P6-01, P6-02)** — `src/features/research/`:
+  - Routes: `/research` (side nav "Research"): title "Research", a card "Search for a
+    symbol to see its fundamentals, financial statements, analyst views, earnings calls,
+    events and news." + a search box (label "Search symbols for research", no ⌘K) whose
+    result opens `/research/:id`. `/research/:id` (the instrument page's "Research"
+    button): the id may be a UUID, ticker or OSI symbol, resolved with `get_instrument`;
+    research always uses the UUID. Header: h1 "{SYMBOL} research" (symbol mono,
+    `white-space: pre`), name, link "Instrument page". The selected tab is in the URL
+    (`?tab=income|balance|cashflow|analysts|transcripts|events|news`; none = Fundamentals).
+  - Tabs in one card (`role="tablist"` "Research", same look/keys as the order lists);
+    only the open tab is mounted, so each loads when first opened (cached 10 min; news
+    2 min). Every tab: skeleton rows while loading, `EmptyState`, `ErrorState` with
+    request ID + Retry; a failed "load more" shows an ErrorState whose Retry refetches
+    that page.
+  - **Fundamentals**: `<dl>` grid (4 columns): Market cap (compact, "$2.80T"), P/E
+    ("30.50"), EPS (TTM), Dividend yield (API ratio → "0.50%", unsigned), Beta, 52-week
+    range ("$165.00 – $230.00"), Previous close, Avg. volume (30 days) ("76.00M"),
+    Sector, Industry, Listed, Reporting currency; then the description (max 72ch). Money
+    uses "$" for USD, otherwise "230.00 EUR". Empty: "ClearStreet has no fundamentals for
+    this instrument." Logos are not shown (CSP `img-src 'self'`).
+  - **Income statement / Balance sheet / Cash flow**: line "Amounts in {currency} ·
+    newest period first · from company filings", then a DataTable (caption "{Statement}
+    by period, amounts in {currency}"): first column LINE ITEM, then one numeric
+    (right-aligned, mono) column per period, header "Q1 2025" / "FY 2025" / "TTM 2025"
+    (tooltip "Filed {date}"). Rows in statement order (labels in `statements.ts`), totals
+    and subtotals semibold; rows with no value in any loaded period are hidden; line
+    items the app doesn't know are added at the end with a humanised label. Values:
+    USD money compact from a million ("$94.93B", "−$2.60B"), below as `fmtMoney`; EPS as
+    money; share counts compact without "$"; missing "—". 8 periods per page; "Show older
+    periods" adds the next 8 columns. Empty: "ClearStreet has no {statement} data for
+    this instrument."
+  - **Analysts**: "Consensus" + rating badge (Strong buy / Buy gain, Hold neutral, Sell /
+    Strong sell loss) + "as of {date} · {n} analysts"; "Price target" Low / Average /
+    High; "Recommendations" list (`aria-label` "Analyst recommendations") with a bar
+    (`--accent` on `--s2`) and count per category. Empty: "No analyst coverage for this
+    instrument."
+  - **Transcripts**: `<details>` per call, newest open, summary "Q3 2025 earnings call
+    {date}"; text as plain pre-wrapped text in a 480 px scroll box (focusable). "Load
+    older transcript" (one per page). Empty: "No earnings call transcripts for this
+    instrument."
+  - **Events**: sections shown only when they have rows — Earnings (DATE, TIME "Before
+    open"/"After close", EPS EST., EPS ACTUAL, EPS SURPRISE "+2.50%", REVENUE EST.,
+    REVENUE ACTUAL, REV. SURPRISE, TRANSCRIPT "Available"), Dividends (EX-DATE, AMOUNT,
+    ADJUSTED, YIELD "0.44%", FREQUENCY, RECORD, PAYMENT, DECLARED), Splits (DATE, RATIO
+    "4-for-1", TYPE), IPOs (DATE, COMPANY, EXCHANGE, PRICE RANGE, SHARES, STATUS). Empty:
+    "No corporate events in the past year or the next 60 days."
+  - **News** (also the instrument page's News tab): list (`aria-label` "News"); each
+    item: headline as a real `<button>` (accessible name "{title} ({publisher}, opens in
+    your browser)", "↗" decorative) that calls `open_news_link`, so Rust opens it in the
+    system browser (the webview never navigates); items without a safe link show the
+    headline as plain text. Meta line: publisher · local "YYYY-MM-DD HH:MM" (`<time>`) ·
+    "Press release" badge · up to 6 symbols (mono, `white-space: pre`); text excerpt
+    clamped to 2 lines. "Load more" (20 per page). A refused / failed open shows a loss
+    callout with Rust's message. Empty: "No news for this instrument yet."
 - **Alerts**: table of rules (SYMBOL, CONDITION, STATUS, LAST FIRED), "New alert" form:
   type (price above / price below / % move / position P&L), value, repeat once/every
   time. Fired alerts use the OS notification and a row highlight.

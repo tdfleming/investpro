@@ -266,8 +266,60 @@ saved screener or an Omni `open_screener` action can be forwarded unchanged.
   (`filters[].right[].value`), so the UI never sees a float there.
 
 ### `commands/research.rs`
-`get_research(instrumentId, kind: 'fundamentals'|'income'|'balance'|'cashflow'|'analysts'|'transcripts'|'events') → unknown JSON typed per kind`,
-`get_news(params: { instrumentIds?: string[]; pageToken?: string }) → { items: NewsItem[]; nextPageToken?: string }`.
+All read-only GETs through the shared client (rate limiter, GET retries, error mapping).
+Nothing here touches orders.
+
+| Command | Args | Returns | API |
+|---|---|---|---|
+| `get_research` | `instrumentId: string, kind: 'fundamentals'\|'income'\|'balance'\|'cashflow'\|'analysts'\|'transcripts'\|'events', pageToken?: string` | `{ kind, data }`, typed per kind (below) | `GET /v1/instruments/{id}/` + `fundamentals` \| `income-statements` \| `balance-sheets` \| `cash-flow-statements` \| `analyst-reporting` \| `earnings-transcripts` \| `events` |
+| `get_news` | `params: { instrumentIds?: string[]; pageToken?: string }` | `{ items: NewsItem[]; nextPageToken?: string }` | `GET /v1/news` |
+| `open_news_link` | `url: string` | `void` | none: Rust opens the URL in the system browser (`tauri-plugin-opener`, Rust API) |
+
+As built (P6-01, P6-02):
+- **`get_research` result** (`#[serde(tag = "kind", content = "data")]`):
+  `{ kind: 'fundamentals'; data: Fundamentals | null }`,
+  `{ kind: 'income'|'balance'|'cashflow'; data: { items: StatementPeriod[]; nextPageToken? } }`,
+  `{ kind: 'analysts'; data: AnalystConsensus | null }`,
+  `{ kind: 'transcripts'; data: { items: EarningsTranscript[]; nextPageToken? } }`,
+  `{ kind: 'events'; data: InstrumentEvents }`. API objects keep snake_case (spec
+  `InstrumentFundamentals`, `InstrumentAnalystConsensus`, `InstrumentEarningsTranscript`,
+  `InstrumentEventsData`); every money / ratio / per-share field is a decimal string,
+  `null` = no data; unknown enum values (`rating`, `period_type`, `report_time`,
+  `period`) arrive as `"OTHER"`. Fundamentals `average_volume` (a JSON integer in the
+  spec) is sent as a whole-number string.
+- **`StatementPeriod`** (our shape, not the spec's): `{ year, period, period_type,
+  reported_currency, filing_date, accepted_date, values: Record<string, string> }`.
+  `values` holds every other field whose value is a decimal string, keyed by the API
+  field name (`revenue`, `total_assets`…); null / missing / non-decimal fields are left
+  out. This keeps the 30–60 line items per statement typed as decimals without freezing
+  the list; the UI owns row order and labels and shows unknown keys at the end.
+- **Validation:** `instrumentId` must be a hyphenated UUID (tickers / OSI symbols are
+  refused with `validation`, `details.instrumentId`; the Research page resolves a URL
+  symbol with `get_instrument` first). Unknown `kind` → `validation` `details.kind`.
+  `pageToken` only for statements and transcripts (else `details.pageToken`), printable
+  non-space ASCII, 1–512 chars, sent exactly as received.
+- **Paging:** statements `page_size=8` (periods, newest first), transcripts
+  `page_size=1` (each is a whole call). With `pageToken`, `page_size` isn't sent (spec).
+  Events use the API's default range (today − 365 days … today + 60 days).
+- **Missing data:** fundamentals answering 404 or 400 ("not applicable", e.g. an index)
+  and analysts answering 404 become `data: null` (empty state), not errors. All other
+  errors propagate as usual.
+- **`get_news`:** `page_size=20` on the first page; `instrumentIds` (≤ 50, each a UUID)
+  are sent comma-joined as `instrument_ids` on every page (the UI resends them with
+  `pageToken`). `NewsItem` = the API's `NewsItem` (snake_case: `instruments`,
+  `news_type` (`NEWS`|`PRESS_RELEASE`|`OTHER`), `published_at`, `publisher`, `site`,
+  `text`, `title`) **minus `image_url`** (the CSP blocks remote images) and with
+  **`url: string | null`**: Rust keeps it only when it is an `http`/`https` URL with a
+  host, no user name/password, ≤ 2048 chars, normalised by the `url` crate; anything
+  else (`file:`, `javascript:`, `data:`, custom schemes, relative) becomes `null` and the
+  UI shows the headline without a button.
+- **`open_news_link`:** opens the URL only if it is exactly one `get_news` returned
+  recently (Rust keeps the last 1000 returned links in memory, oldest forgotten first)
+  **and** it still passes the http(s) check; otherwise `blocked` "That link can't be
+  opened from here. Reload the news list and try again." A browser launch failure →
+  `internal` "Couldn't open your browser. Try again." The webview has **no** opener
+  permission (capabilities unchanged apart from `allow-open-news-link`), so it can't
+  open arbitrary URLs or paths.
 
 ### `commands/omni.rs`
 | Command | Args | Returns | API |
@@ -526,7 +578,8 @@ hook in `src/lib/events.ts`).
 
 `src-tauri/capabilities/main.json` (window label `main`): core defaults, `dialog` is
 **not** granted to the webview (dialogs are raised from Rust only), `notification`
-not granted to the webview either, plus `allow-<command>` for every command above.
+not granted to the webview either, nor `opener` (news links are opened from Rust by
+`open_news_link`, P6-02), plus `allow-<command>` for every command above.
 As built (P5-04): "core defaults" is the list of `core:default`'s sets **minus
 `core:tray:default`** (`core:path`, `event`, `window`, `webview`, `app`, `image`,
 `resources`, `menu` defaults), because the `tray-icon` feature would otherwise let the
