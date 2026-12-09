@@ -183,6 +183,17 @@ Option instruction timeout: `GET …/positions/instructions` and look for our
 **instruction rejections only appear in the POST response**, so store them in SQLite the
 moment they arrive.
 
+**As built (P6-04, `safety/instruction.rs`).** A `PENDING_SEND` row is written before
+the POST (like orders, §4); at app start any left over become `UNKNOWN`
+(`db::recover_pending_instructions`). Timeout, 5xx or a 2xx response without our row →
+one list lookup by `instrument_id`; absent (or the lookup fails) → `UNKNOWN`, shown in
+the Instructions list with "Not confirmed by ClearStreet and not in its list. Check with
+ClearStreet before sending another." There is no re-send button: the user decides with
+ClearStreet. Any 4xx without our row is stored as `REJECTED` (`HTTP_{status}`, or
+`FORBIDDEN` for 403). Instructions are only offered for long option positions, and the
+quantity is limited to `min(quantity, available_quantity)` for all three types (the spec
+does not say whether `CONTRARY_EXERCISE` is limited; we chose the conservative rule).
+
 ---
 
 ## 6. Omni actions (`omni/actions.rs`)
@@ -276,6 +287,25 @@ Rust unit tests (fake `ClearStreetApi`, fake dialog that returns a scripted answ
 - Reconcile: `reconcile_found_on_second_try`, `reconcile_not_found_after_all_tries`,
   `reconcile_resumes_on_startup`
 - Every V-rule has at least one passing and one failing case.
+- Option instructions (P6-04, `safety/instruction.rs` tests):
+  `s1_instruction_goes_through_trading_with_a_guard_and_client_id`,
+  `s2_instruction_blocked_when_live_off`, `s4_instruction_dialog_copy_and_confirm`,
+  `s4_instruction_safe_button_sends_nothing`,
+  `s4_live_off_or_account_switch_during_dialog_sends_nothing`,
+  `s12_instruction_timeout_not_found_is_unknown_no_retry` (POST count == 1),
+  `s12_instruction_timeout_found_by_lookup_is_accepted`,
+  `s12_timeout_with_failed_lookup_is_unknown`,
+  `s12_change_just_before_send_is_not_sent_and_row_removed`,
+  `accepted_is_stored_with_broker_id_and_audited`,
+  `rejected_is_returned_and_stored_immediately`,
+  `quantity_above_held_is_a_validation_error`, `contrary_exercise_is_limited_to_held_too`,
+  `not_held_wrong_symbol_or_short_is_blocked`, `mapping_follows_the_spec_batch_semantics`,
+  `unknown_row_later_listed_takes_its_remote_status`; `s1_order_mutation_without_guard_is_blocked`
+  already covers the instruction path. Mock (`node --test mock/`): instruction accept,
+  reject (not listed afterwards), and timeout (stored, found by the lookup).
+- Expiry reminders (P6-05, `expiry.rs` tests): ITM call and put, exactly 2 % from the
+  strike counts as near (just beyond does not), far OTM, not expiring today, already
+  reminded today, before 09:00 New York, DST dates (EDT in summer, and the Mondays after the March and November switches).
 
 Manual live checks (the user does these, Phase 3 "done when"): 1-share limit order far
 from market → preview → confirm → appears open → replace price → cancel. Kill switch with

@@ -472,6 +472,36 @@ Not drawn on the canvas; build them from the same components:
 - Rejection (from POST response) is shown immediately in a red callout and kept in the
   "Instructions" list with status REJECTED and the reason.
 
+**As built (P6-04).**
+- Entry points: an "Instruction…" button (ghost, sm; aria-label `Instruction for {OSI}`)
+  next to the OSI symbol of held **long** contracts in the options chain, and next to the
+  symbol of long option rows in Portfolio → Positions (it doesn't open the row). Short
+  positions get no button.
+- Dialog (in-window, modal, focus trapped, Esc / "Close" close it): title "Option
+  instruction"; "Contract" = the exact OSI symbol, read-only, `font-num`, `white-space:
+  pre`, with "Held: {n} contract(s) available" (n = smaller of quantity and available
+  quantity); radio group "Instruction" (Exercise / Do not exercise / Contrary exercise,
+  default Exercise); "Quantity (contracts)" (whole numbers, default = held, hint "At most
+  {n}."); note "Nothing is sent until you confirm in the system dialog. Live trading must
+  be on."; buttons "Close" / "Review instruction…" (primary; "Waiting for confirmation…"
+  while Rust runs). Quantity errors: "Enter a quantity greater than 0.", "Options trade in
+  whole contracts.", "You hold {n} contract(s) available to instruct. Enter {n} or fewer."
+- Results: accepted → info callout "Instruction sent." with ClearStreet's status;
+  rejected → red callout "ClearStreet rejected this instruction." + description + reason
+  code + "It is kept in the Instructions list on the Orders page." (the form stays usable
+  to correct and try again); unknown → amber callout "Outcome unknown." with the
+  explanation (nothing retried). After accepted or unknown the dialog can't send again.
+  Native-dialog Cancel → "Cancelled. Nothing was sent." Rust refusals (`blocked`,
+  `api`…) show as a red callout; Rust field errors go on their field.
+- **Instructions list**: card "Option instructions" on the Orders page, right column,
+  under the order lists, with a "Refresh" button. Columns CONTRACT (exact OSI), TYPE,
+  QTY, STATUS (badge: ACCEPTED gain, SENT info, REJECTED loss, UNKNOWN live, CANCELLED
+  neutral), DETAIL (rejection description + `(REASON)`, or for UNKNOWN "Not confirmed by
+  ClearStreet and not in its list. Check with ClearStreet before sending another."),
+  UPDATED. Local REJECTED/UNKNOWN rows first, then ClearStreet's, newest first. Empty:
+  "No option instructions yet. Use Instruction… on a held contract in Portfolio or the
+  options chain." Read-only: no cancel or re-send.
+
 ### 5.8 Omni dock: canvas "Omni panel"
 - Right-side dock, 460 px, resizable 380–640 px, toggled from the top bar. Pushes the
   content area (doesn't overlay).
@@ -564,13 +594,22 @@ when the window is closed" (`trayMode`) with the hint "Prices for your alerts an
 positions keep updating in the background so alerts still fire. Closing the window turns
 live trading off. Use the tray icon to show InvestPro again or quit." Hiding the window to
 the tray switches live trading off (SAFETY.md §7; the top-bar toggle shows off through the
-usual `live-trading-changed`); showing the window again leaves it off. Expiry-day reminders join this card in P6-05. Tray menu items: "Show InvestPro",
+usual `live-trading-changed`); showing the window again leaves it off. Tray menu items: "Show InvestPro",
 "Quit"; tooltip "InvestPro". Notification title "InvestPro alert", body = the alert
 message (e.g. "AAPL is at 215.10, above 215.00."). While hidden in tray mode, if alert
 checking stops, one notification per pause (at most one per 30 min): title "InvestPro",
 body "Alerts paused: reconnect InvestPro" (key expired / revoked, locked, no key) or
 "Alerts paused: ClearStreet rate limit. InvestPro will retry." (rate limited) (IPC.md
 `trayMode`).
+
+**As built (P6-05)**: a third checkbox between the two, "Remind me on expiry day about
+held options near or in the money" (`notificationsExpiry`, default on) with the hint "From
+9:00 New York time on the day a contract you hold expires, once a day, for contracts in
+the money or within 2% of it. Only while InvestPro is running and connected."
+Notification title "InvestPro: option expiry", one per contract, body `{OSI} expires
+today ({ITM|near the money}). Review instructions.` (exact OSI). Checked from the
+portfolio poller (selected account's long option positions) with a fresh underlying
+snapshot; at most once per New York day (kv `last_expiry_reminder_date`).
 
 ---
 
@@ -647,6 +686,10 @@ preview / replace card callout, row action error, cancel-all callout), never as
 **Option instruction** — Title `{Exercise|Do not exercise|Contrary exercise} {qty}
 contract(s)?`, message: OSI symbol, quantity, `This instruction is sent to ClearStreet
 and may not be reversible.`, buttons `Cancel` / `Send instruction`.
+As built (P6-04): title e.g. `Exercise 2 contracts?` / `Do not exercise 1 contract?`;
+message `Account {Margin|Cash} ••••{last4}` blank line, `{OSI}` (exact) newline
+`Quantity {qty}` blank line, `This instruction is sent to ClearStreet and may not be
+reversible.` (the account line was added, matching the submit dialog).
 
 ---
 

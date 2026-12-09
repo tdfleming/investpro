@@ -127,6 +127,11 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
     seeded stock's price at once (Phase 5).
   - `POST /__mock/fill` body `{ "client_order_id": "...", "quantity": "..." }` → partial/
     full fill, creates an execution and updates positions.
+  - `POST /__mock/expiring-option` `{ "strike": "245.00", "type": "CALL" | "PUT",
+    "quantity": "1", "expiry"?: "YYYY-MM-DD" }` (P6-04/P6-05, `mock/expiring.mjs`) adds a
+    TSLA contract expiring today (New York date, or `expiry`) to the chain and instruments
+    and a LONG position in 19816. TSLA last is 247.50: a 245 call is ITM, a 250 call is
+    near the money (1 %), a 300 call is far OTM. 400 on bad input.
   - `POST /__mock/reset` → reseed.
   - `POST /__mock/expire-key` → every request returns 401 until reset.
 - Seed state: account `19816` (margin, `margin_type: REG_T`) with positions AAPL 120 long,
@@ -190,6 +195,22 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    `…"215.00"…` → fires again (hysteresis). With Settings → tray mode on, close the window
    → tray icon stays, another crossing still notifies; tray "Show InvestPro" restores the
    window, "Quit" exits.
+9. (Phase 6, instructions) Turn on live trading. Portfolio → the TSLA call row →
+   "Instruction…" → Exercise 1 → Review instruction… → native dialog shows the account,
+   exact OSI and quantity → Cancel → "Cancelled. Nothing was sent." Again → Send
+   instruction → "Instruction sent."; Orders page → Option instructions lists it as SENT.
+   Quantity 3 → "You hold 2 contracts available to instruct…" before any dialog.
+   `curl -X POST localhost:4011/__mock/scenario -d '{"instruction":"reject_duplicate"}'` →
+   send → red callout with the reason, row REJECTED in the list (still there after
+   Refresh). `{"instruction":"timeout"}` → after ~15 s the result comes from the lookup
+   (found → SENT); nothing is sent twice (mock log shows one POST). Live trading off →
+   "Turn on live trading to submit."
+10. (Phase 6, expiry) Settings → Notifications: expiry reminders on. `curl -X POST
+   localhost:4011/__mock/expiring-option -d '{"strike":"245.00","type":"CALL","quantity":"1"}'`
+   and the same with `"250.00"` and `"300.00"`, then restart the app after 09:00 ET (the
+   reminder runs once per New York day) → two notifications "TSLA  …C00245000 expires
+   today (ITM). Review instructions." and "… (near the money) …", none for 300. To repeat,
+   delete kv `last_expiry_reminder_date` from the app DB or wait a day.
 
 **Prod catalog check (user, once, before relying on screeners)**: check the real prod
 screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the
