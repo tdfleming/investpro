@@ -7,7 +7,7 @@ import { toAppError, type SettingsPatch } from "../../lib/types";
 export const ALERTS_LABEL = "Show a desktop notification when an alert fires";
 export const TRAY_LABEL = "Keep running in the tray when the window is closed";
 export const TRAY_HINT =
-  "Quotes and positions keep updating in the background so alerts still fire. Use the tray icon to show InvestPro again or quit.";
+  "Prices for your alerts and your positions keep updating in the background so alerts still fire. Closing the window turns live trading off. Use the tray icon to show InvestPro again or quit.";
 
 export function NotificationSettings() {
   const settings = useSettings();

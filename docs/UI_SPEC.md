@@ -557,9 +557,11 @@ folder").
 
 **As built (P5-03, P5-04)**: Notifications card with two checkboxes: "Show a desktop
 notification when an alert fires" (`notificationsAlerts`) and "Keep running in the tray
-when the window is closed" (`trayMode`) with the hint "Quotes and positions keep updating
-in the background so alerts still fire. Use the tray icon to show InvestPro again or
-quit." Expiry-day reminders join this card in P6-05. Tray menu items: "Show InvestPro",
+when the window is closed" (`trayMode`) with the hint "Prices for your alerts and your
+positions keep updating in the background so alerts still fire. Closing the window turns
+live trading off. Use the tray icon to show InvestPro again or quit." Hiding the window to
+the tray switches live trading off (SAFETY.md §7; the top-bar toggle shows off through the
+usual `live-trading-changed`); showing the window again leaves it off. Expiry-day reminders join this card in P6-05. Tray menu items: "Show InvestPro",
 "Quit"; tooltip "InvestPro". Notification title "InvestPro alert", body = the alert
 message (e.g. "AAPL is at 215.10, above 215.00.").
 

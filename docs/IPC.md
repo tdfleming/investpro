@@ -455,7 +455,9 @@ type Settings = {
 running while it is hidden (so alerts fire). While the main window is hidden (to the
 tray, or minimized) the **quote poller polls only the `"alerts"` owner's instruments**;
 the views' subscriptions stay registered but are skipped, and they poll again at once
-when the window is shown. The portfolio poller keeps running (P&L rules). On macOS
+when the window is shown. The portfolio poller keeps running (P&L rules). Hiding the
+window to the tray also switches live trading off (SAFETY.md §7; `live-trading-changed`
+is emitted); showing it again leaves it off. On macOS
 clicking the Dock icon also shows it again. Off → no icon; closing behaves as before. `update_settings` creates or removes the
 icon at once.
 

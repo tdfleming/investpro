@@ -12,6 +12,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
 
+use crate::pollers::PollerHub;
+use crate::pollers::quotes::QuoteSubscriptions;
+use crate::safety::live::LiveTrading;
 use crate::state::AppState;
 
 pub const TRAY_ID: &str = "investpro-tray";
@@ -105,8 +108,18 @@ pub fn hide_main(window: &tauri::Window) {
         tracing::warn!(error = %e, "couldn't hide the main window");
     }
     if let Some(state) = window.try_state::<AppState>() {
-        crate::pollers::quotes::set_window_hidden(&state.quotes, &state.pollers, true);
+        on_hidden_to_tray(&state.live, &state.quotes, &state.pollers);
     }
+}
+
+/// What hiding the main window to the tray does besides hiding it (SAFETY.md §7): live
+/// trading is switched off through the same path as a 401 or a lock (emits
+/// `live-trading-changed {on:false}` and audits `live_off` if it was on), and the quote
+/// poller switches to the alerts engine's instruments only. Showing the window again does
+/// **not** turn live trading back on.
+pub fn on_hidden_to_tray(live: &LiveTrading, quotes: &QuoteSubscriptions, pollers: &PollerHub) {
+    live.force_off("window hidden to the tray");
+    crate::pollers::quotes::set_window_hidden(quotes, pollers, true);
 }
 
 #[cfg(test)]
@@ -117,6 +130,35 @@ mod tests {
     fn closing_hides_only_in_tray_mode() {
         assert_eq!(close_action(true), CloseAction::HideToTray);
         assert_eq!(close_action(false), CloseAction::Close);
+    }
+
+    #[tokio::test]
+    async fn hiding_to_the_tray_turns_live_trading_off_and_showing_keeps_it_off() {
+        use crate::db::AuditAction;
+        use crate::safety::live::test_support::{live, turn_on};
+        use std::sync::Arc;
+
+        let (live, rec) = live();
+        turn_on(&live).await;
+        assert!(live.is_on());
+        let quotes = QuoteSubscriptions::new();
+        let hub = PollerHub::new(Arc::new(|_| {}));
+        hub.set_tray_mode(true);
+
+        on_hidden_to_tray(&live, &quotes, &hub);
+        assert!(!live.is_on());
+        assert_eq!(rec.emitted().last(), Some(&false), "UI told it is off");
+        assert_eq!(rec.actions().last(), Some(&AuditAction::LiveOff));
+        assert!(quotes.is_alerts_only());
+
+        crate::pollers::quotes::set_window_hidden(&quotes, &hub, false);
+        assert!(!live.is_on(), "showing the window doesn't turn it back on");
+        assert!(!quotes.is_alerts_only());
+
+        // Already off: nothing more is emitted or audited.
+        let emitted = rec.emitted().len();
+        on_hidden_to_tray(&live, &quotes, &hub);
+        assert_eq!(rec.emitted().len(), emitted);
     }
 
     #[test]

@@ -231,6 +231,10 @@ still needs `preview_replace` → `submit_replace` (native dialog), cancel still
 - `set_live_trading(false)`: store `false`, emit, audit `live_off`, invalidate nothing
   (previews just can't be submitted).
 - On 401, account switch, or `forget_key`: set to `false`.
+- When the main window is **hidden to the tray** (tray mode, closing the window): set to
+  `false` through the same force-off path (emits `live-trading-changed {on:false}`, audits
+  `live_off` if it was on; `tray::on_hidden_to_tray`). Showing the window again does **not**
+  turn it back on. (Minimizing doesn't change it.)
 - On any API key paste (`connect_account`), even of the same key for the same account:
   set to `false` (and drop preview tokens) before the pasted key is validated (user
   decision, Phase 3). Until the pasted key is accepted or rejected, turning live trading
