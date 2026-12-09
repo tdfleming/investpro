@@ -179,6 +179,12 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    again → row shows UNKNOWN · CHECKING → becomes NEW within ~30 s.
 5. SELL 100 XLE (hold −40 short already) → callout says adds a short; SELL 10 GME →
    blocked (hard to borrow). Switch to account 22070 → any short blocked (cash account).
+   (P6-03) The XLE callout reads "This opens a short of 100 shares." and "Easy to borrow ·
+   borrow rate 0.30% · Rule 201 not active." (seeded rate `0.0030`, snapshot `false`).
+   SELL 3 `TSLA  270115C00250000` (2 held) → "Can't sell TSLA  270115C00250000 to open:
+   writing options isn't supported in InvestPro."; SELL 2 → a plain CLOSE. The Rust side of
+   this step runs over HTTP with `cargo test mock_smoke -- --ignored` while `pnpm mock` is
+   up (set `INVESTPRO_SMOKE_MOCK_URL=http://127.0.0.1:<port>` to use another local port).
 6. Cancel all → dialog lists open orders → all CANCELED.
 7. `curl -X POST localhost:4011/__mock/expire-key` → 401 banner, pollers stop, live
    trading turns off.

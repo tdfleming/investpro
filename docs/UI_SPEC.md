@@ -275,6 +275,16 @@ Order ticket fields, in order:
    Blocked short (red callout, Preview disabled): "Can't short {SYM}: {reason}." Reasons:
    "it's hard to borrow (locates aren't supported)", "it isn't shortable", "short selling
    is prohibited for it", "this is a cash account".
+   **As built (P6-03):** more reasons: "its shortability is unknown" (`unknown_shortability`)
+   and "short selling is turned off in this build" (`shorts_disabled`, only if
+   `SHORTS_ENABLED` is ever false again). Writing an option (an option SELL beyond what is
+   held long, `option_writing`, user decision 2026-12-09) reads "Can't sell {OSI} to open:
+   writing options isn't supported in InvestPro." In every blocked sentence the symbol is
+   mono with `white-space: pre` (OSI padding kept). The borrow rate is Rust's percent string
+   formatted like the instrument page's borrow line (`fmtPrice`: "0.3" → "0.30%",
+   "3.7012" → "3.7012%"); with no rate the "· borrow rate {r}%" part is left out
+   ("Easy to borrow · Rule 201 …"). Adding to an existing short uses the same "This opens a
+   short of {N} shares." title (no split line, since nothing is closed).
 10. Estimate block: "Estimated cost" (buy) / "Estimated proceeds" (sell), "Buying power
     after"; note "Assumes a full fill at the limit price. Not a guarantee of fill or
     final cost." (market orders: "…at the current price.")
@@ -514,7 +524,9 @@ Not drawn on the canvas; build them from the same components:
   On|Off" + "Turn off Omni access" (or "Review and enable…" when off).
 - SUGGESTED ORDER: order lines come from the action; on mount the card asks Rust for the
   drafts (`omni_action_to_drafts`) and runs the read-only `validate_order` per draft for
-  the short warning ("This opens a short of n shares." / "Can't short {SYM}: {reason}.").
+  the short warning ("This opens a short of n shares." / "Can't short {SYM}: {reason}.", or
+  for option writing "Can't sell {OSI} to open: writing options isn't supported in
+  InvestPro."; the same sentence is the "Not added" reason).
   "Open in order ticket" re-validates, adds the valid drafts to the batch (badge
   "From Omni"; blocked/invalid drafts are listed as "Not added: {SYM} — {reason}") and
   navigates to `/orders`. Suggestions from thread history (not polled this session) show

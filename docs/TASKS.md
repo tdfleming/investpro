@@ -385,7 +385,7 @@ account and balance.
 - **Depends on**: P3-02
 - **Read**: SAFETY.md §1 (S-7…S-10), §3
 - **Files**: `src-tauri/src/orders/short.rs`
-- **Steps**: implement exactly; **in Phase 3 every short is blocked** with reason
+- **Steps**: implement exactly; **in Phase 3 every short is blocked** (lifted in P6-03) with reason
   `"short selling arrives in Phase 6"` behind a const `SHORTS_ENABLED = false`. The
   analysis, split and intent logic are complete and tested now; Phase 6 flips the
   flag.

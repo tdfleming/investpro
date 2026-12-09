@@ -18,7 +18,7 @@ their name, e.g. `fn s7_short_blocked_when_hard_to_borrow()`.
 | | **Known limitation (accepted by the user):** `tauri-plugin-dialog` 2.8 (rfd 0.17) can't choose the keyboard default or the Escape button, so the safe button is placed per OS (`button_slots` in `safety/dialog.rs`). **macOS:** Enter = first slot = the safe button; Escape works only on a button titled exactly "Cancel" (so it works for the submit dialog, whose safe label is "Cancel"; for other dialogs Escape does nothing and there is no close button). **Windows:** Enter = first slot = the safe button; Escape/close returns a result that is neither label, i.e. safe. **Linux (GTK 3):** no default button is set, so Enter presses whichever button has focus (possibly the confirm button: the remaining gap); Escape/close maps to the second slot, which holds the safe label. On every OS only a press of the exact confirm label confirms; anything else (Escape, close, unexpected result) is the safe outcome. Closing the gap needs an upstream plugin/rfd change or direct platform calls (a new dependency). |
 | S-5 | `submit_batch(token)` sends **exactly** the orders stored with that token at preview time: same count, same client IDs, same fields. The UI cannot pass orders to submit. |
 | S-6 | A preview token is single-use and expires 60 s after preview. Rust also drops it (`preview-invalidated`) when a newer preview replaces it (`edited`), on an account switch, when the session leaves `Connected` (401, key removed, key file locked) and on any API key paste (`expired`); a preview still in flight when that happens is not stored ("Session changed. Preview again."). A ticket/batch edit is handled in the UI only: the ticket drops the token and marks the preview expired, so Submit can't be pressed (there is no `invalidate_preview` command); the Rust token simply lives until it expires (≤ 60 s) or is replaced. That is safe because a token can only send its stored orders, and the native dialog lists exactly those orders before anything is sent. Expired/used tokens → `blocked`. |
-| S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. |
+| S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. For an **option** contract, any SELL beyond what is held long (writing) is always blocked with `option_writing` (user decision 2026-12-09; §3). |
 | S-8 | Short quantity is computed from **fresh** positions and open orders fetched inside `preview_batch` (not from the poller cache). |
 | S-9 | A SELL that partly closes a long and partly opens a short is split into two orders: `CLOSE` for the long part, `OPEN` for the short part. Both appear in the preview and the dialog. |
 | S-10 | `position_intent` is always set explicitly: BUY with no short held → `OPEN`; BUY covering a short → `CLOSE` (split if it also opens a long, same as S-9); SELL ≤ available long → `CLOSE`; short part → `OPEN`. |
@@ -106,8 +106,40 @@ in batch order and add each one's quantities to `open_sell`/`open_buy`).
 | s9_batch_drafts_accumulate | 100 | 0 | 0 | drafts SELL 60, SELL 60 | ETB | false | REG_T | draft1: SELL 60 CLOSE; draft2: SELL 40 CLOSE + SELL 20 OPEN |
 | s7_fractional_quantities | 10.5 | 0 | 0 | 12 | ETB | false | REG_T | SELL 10.5 CLOSE, SELL 1.5 OPEN |
 
+Production runs with `SHORTS_ENABLED = true` (since P6-03); the table's tests use that
+production value. The switched-off path (`shorts_disabled`) is still covered by tests that
+pass `false` explicitly (`s7_any_short_blocked_when_shorts_disabled`,
+`closing_sells_and_buys_allowed_when_shorts_disabled`,
+`s9_batch_second_draft_blocked_when_shorts_disabled`).
+
 Rule 201: read `short_sale_restricted` from a fresh snapshot. `true` and `null` both show
-the warning (UI_SPEC §5.4); neither blocks.
+the warning (UI_SPEC §5.4); neither blocks. **As built (P6-03):** `validate_order` fetches
+`GET /v1/market-data/snapshot?instrument_ids=<id>` (never the quote poller's cache) and
+the borrow rate (`GET /v1/locates/rates/{id}`) together, through the shared rate limiter,
+and **only** when the draft opens a short that is allowed: closes, buys, blocked shorts
+and options make no extra request. A failed or missing snapshot (or a snapshot for another
+instrument) → `rule201: null`; a failed borrow-rate fetch or a 404 → no `borrowRate`.
+Neither ever blocks or turns into an error. `preview_batch` doesn't fetch them:
+`PreviewResult` carries no short analysis, and ClearStreet applies Rule 201 itself.
+
+### Options: writing is blocked (user decision 2026-12-09)
+
+The same §3 split runs for option contracts (instrument `instrument_type == OPTION`, or an
+OSI-shaped symbol). If `short_qty > 0`, the draft is blocked with `option_writing`
+("Can't sell {OSI} to open: writing options isn't supported in InvestPro."), whatever the
+instrument's shortability, the account type or `SHORTS_ENABLED`. A split case (hold 1,
+sell 3) is blocked **as a whole**; no partial CLOSE order is created. A SELL within the
+long is a plain `CLOSE` and its `ValidationResult.short` is `null`. BUYs are unaffected
+(covering a short option position is a `CLOSE`). Tests (`orders/short.rs`, and the flow in
+`safety/preview.rs`):
+
+| Test | Case | Expected |
+|---|---|---|
+| s7_option_sell_within_long_closes | hold 3, SELL 1 (and SELL 3) | 1 order SELL CLOSE, `short: null` |
+| s7_option_sell_beyond_long_blocked_option_writing | hold 0 / short 2 / long 2 with 2 working, SELL 1 | blocked `option_writing` (also with shorts off) |
+| s7_option_split_blocked_as_a_whole | hold 1, SELL 3; batch SELL 1 + SELL 1 | blocked `option_writing`; batch: first CLOSE, second blocked |
+| s10_option_buy_covering_short_option_is_fine | short 2, BUY 2; no position, BUY 5 | BUY 2 CLOSE; BUY 5 OPEN, not blocked |
+| s7_option_writing_blocked_closing_sells_and_buys_allowed | validate + preview, FakeApi | blocked before any preview request; close and cover work |
 
 ---
 

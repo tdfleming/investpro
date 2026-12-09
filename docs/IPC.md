@@ -91,11 +91,14 @@ type ShortAnalysis = {
   closeQty: string;         // qty that closes the long
   allowed: boolean;
   blockReason?: 'hard_to_borrow' | 'not_shortable' | 'short_prohibited' | 'cash_account' | 'unknown_shortability'
-             | 'shorts_disabled';   // SHORTS_ENABLED = false (until Phase 6): "short selling arrives in Phase 6"
+             | 'shorts_disabled'    // SHORTS_ENABLED = false (true since P6-03): "short selling is turned off in this build"
+             | 'option_writing';    // option SELL beyond the long: "Can't sell {OSI} to open: writing options isn't supported in InvestPro."
   shortableAttribute?: 'EASY_TO_BORROW' | 'HARD_TO_BORROW' | 'NOT_SHORTABLE' | null;
-  rule201: boolean | null;  // snapshot short_sale_restricted
-  borrowRate?: string;      // from /locates/rates, percent string
+  rule201: boolean | null;  // fresh snapshot short_sale_restricted; null = unknown (also fetch failed / not fetched)
+  borrowRate?: string;      // from /locates/rates, percent string ("0.3" = 0.3 %); absent = no rate
 };
+// rule201 / borrowRate are fetched only for an allowed short (allowed && shortQty > 0);
+// otherwise rule201 is null and borrowRate absent (SAFETY.md §3).
 
 // One API order Rust will actually send (after splitting).
 type PlannedOrder = {
@@ -111,7 +114,9 @@ type ValidationResult = {
   ok: boolean;
   fieldErrors: Record<string, string>;  // keys are OrderDraft field names
   planned: PlannedOrder[];              // 1 or 2 entries when ok
-  short: ShortAnalysis | null;          // null for BUY / non-equity
+  short: ShortAnalysis | null;          // null for BUY and for an option SELL that only closes;
+                                        // an option SELL that would open (write) gets an analysis
+                                        // with allowed:false, blockReason:'option_writing'
 };
 
 type PreviewEntry =
@@ -180,14 +185,14 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `get_option_expiries` | `underlyingId: string` | `string[]` (dates) | `GET /v1/instruments/options/contracts` (distinct `expiry`) |
 | `get_option_chain` | `underlyingId: string, expiry: string` | `{ contracts: OptionsContract[]; snapshots: MarketDataSnapshot[] }` | contracts + snapshot with `underlying_instrument_id`+`expiry` |
 | `get_market_status` | — | `MarketHoursDetail` | `GET /v1/calendars/market-hours` |
-| `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}` |
+| `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}`. Returns a **percent** string: the spec gives `rate` as a fraction ("0.037012" = 3.7012 %), so Rust multiplies by 100 (Decimal, normalised → "3.7012"). `null` on 404 (no cached rate). |
 | `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. Owner `"alerts"` is reserved: the alerts engine sets it from Rust. While the main window is hidden in tray mode only `"alerts"` is polled (see `trayMode`). |
 
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `list_orders` | `filter: { status?: 'open'\|'today'\|'all'; pageToken?: string }` | `{ items: Order[]; nextPageToken?: string }` | `open` = statuses PENDING_NEW, QUEUED, PENDING_TRIGGER, NEW, PARTIALLY_FILLED, PENDING_CANCEL, PENDING_REPLACE; `today` = `from` New York midnight; missing = `all`. One page of 100. Read-only (service `fetch_orders_page` in `pollers/orders.rs`, shared with the orders poller). For `open` and `all`, the **first** page (no `pageToken`) starts with the account's local `unknown_orders` rows in state `checking`/`not_found`, newest first, as `Order`s built from the stored request: `status: 'UNKNOWN'` (local only; an API value `UNKNOWN` still reads as `OTHER`), `id` = the client ID, nothing filled, `venue: ''`. Rows ClearStreet already lists by client ID aren't repeated. `today` and later pages are ClearStreet's only; page tokens are unaffected. The UI's open-list fallback drops these rows (unknown state comes from `order-update.unknown`); "All orders" shows them. |
-| `validate_order` | `draft: OrderDraft` | `ValidationResult` | Pure + reads cached positions/open orders/instrument. Called on every ticket change (debounce 250 ms). Never errors for bad input; returns `ok:false`. |
+| `validate_order` | `draft: OrderDraft` | `ValidationResult` | Pure + reads cached positions/open orders/instrument. Called on every ticket change (debounce 250 ms). Never errors for bad input; returns `ok:false`. For an allowed short only, also fetches a fresh snapshot (Rule 201) and the borrow rate (SAFETY.md §3); their failure never blocks. |
 | `preview_batch` | `drafts: OrderDraft[]` (1–50) | `PreviewResult` | Refreshes positions + open orders first, re-validates (SAFETY.md §2), splits, assigns client IDs, calls `POST …/orders/preview`, stores the batch under a token. Field errors → `validation` with `details` keyed `"<draftId>.<field>"`; blocked short → `blocked`. Only one token is live: a new preview invalidates the previous one (`preview-invalidated {reason:'edited'}`); the UI drops its token on any ticket edit. |
 | `submit_batch` | `token: string` | `SubmitResult` | Gate: live trading on → token valid & unexpired → native dialog → `POST …/orders` with exactly the stored orders. `cancelled_by_user` if the safe button is pressed. |
 | `preview_replace` | `orderId: string, changes: { quantity?; limitPrice?; stopPrice?; trailingOffset?; trailingOffsetType?; limitOffset? }` | `{ token: string; expiresAt: string; before: string; after: string }` | Reads the order fresh (GET), validates against the order type (field errors → `validation` with `details` keyed by the `changes` field names; nothing changed → `validation` `details.changes`; closed / pending-cancel / pending-replace → `blocked`). Sends only the fields that differ. One live token at a time, 60 s, single use, dropped on account switch. Sends nothing. |
