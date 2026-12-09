@@ -22,7 +22,7 @@ import { toggledInput } from "./schema";
 
 export const NO_ALERTS_TEXT = "No alerts yet. Get notified when a price or P&L crosses a line.";
 export const RUNS_WHILE_OPEN_TEXT =
-  "Alerts are checked while InvestPro is running. Turn on tray mode in Settings to keep them running after you close the window.";
+  "Alerts are checked while InvestPro is running and its window is open. With tray mode off they pause while the window is minimized or hidden; turn on tray mode in Settings to keep them running in the background.";
 
 type FormState = { mode: "closed" } | { mode: "new" } | { mode: "edit"; rule: AlertRule };
 
@@ -37,7 +37,12 @@ export function AlertsPage() {
   const fired = useAlertHighlights((s) => s.fired);
   const [form, setForm] = useState<FormState>({ mode: "closed" });
 
-  const rowError = save.error ?? del.error;
+  // Delete asks in a native dialog (Rust); "Keep alert" rejects with cancelled_by_user,
+  // which isn't an error to show.
+  const rowError = [save.error, del.error]
+    .filter((e) => e !== null)
+    .map(toAppError)
+    .find((e) => e.kind !== "cancelled_by_user");
 
   const columns: DataTableColumn<AlertRule>[] = [
     {
@@ -172,7 +177,7 @@ export function AlertsPage() {
 
       {rowError && (
         <p role="alert" className="text-[13px] font-medium text-loss-text">
-          {toAppError(rowError).message}
+          {rowError.message}
         </p>
       )}
 

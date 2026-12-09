@@ -53,6 +53,16 @@ describe("alert value rules (mirror src-tauri/src/alerts.rs validate_input)", ()
       issues(values({ kind: "position_pnl_above", instrumentId: "", symbol: "", value: "100" })),
     ).toEqual({});
   });
+
+  it("instrument ids must be UUIDs (mirrors Rust is_uuid)", () => {
+    expect(issues(values({ instrumentId: "AAPL" }))).toEqual({ instrumentId: MSG.instrument });
+    expect(issues(values({ instrumentId: AAPL_ID.split("-").join("") }))).toEqual({
+      instrumentId: MSG.instrument,
+    });
+    expect(
+      issues(values({ kind: "position_pnl_above", instrumentId: "x", symbol: "X", value: "1" })),
+    ).toEqual({ instrumentId: MSG.instrument });
+  });
 });
 
 describe("toAlertInput", () => {
@@ -79,8 +89,12 @@ describe("toAlertInput", () => {
       kind: "position_pnl_below",
       value: "-500",
       repeat: "once",
-      enabled: true,
     });
+  });
+
+  it("an edit leaves enabled to Rust (keeps the current state)", () => {
+    expect(toAlertInput(values(), "id-1")).not.toHaveProperty("enabled");
+    expect(toAlertInput(values())).toHaveProperty("enabled", true);
   });
 
   it("toggledInput flips enabled and keeps everything else", () => {

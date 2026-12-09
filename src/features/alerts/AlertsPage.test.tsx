@@ -161,6 +161,8 @@ describe("AlertsPage", () => {
     await user.click(within(form).getByRole("button", { name: "Save alert" }));
     expect(await within(form).findByText("Use at most 4 decimal places.")).toBeInTheDocument();
     expect(m.save).toHaveBeenCalledWith(expect.objectContaining({ id: "r1" }));
+    // An edit leaves `enabled` to Rust (a rule that fired meanwhile stays off).
+    expect(m.save.mock.calls[0][0]).not.toHaveProperty("enabled");
   });
 
   it("lists rules with OSI symbols exact; turn off and delete", async () => {
@@ -208,6 +210,14 @@ describe("AlertsPage", () => {
       }),
     );
     await waitFor(() => expect(m.del).toHaveBeenCalledWith("r2"));
+
+    // "Keep alert" in Rust's native dialog: nothing to report.
+    m.del.mockRejectedValueOnce({ kind: "cancelled_by_user", message: "Cancelled." });
+    await user.click(
+      screen.getAllByRole("button", { name: "Delete alert: AAPL Price above 215.00" })[0],
+    );
+    await waitFor(() => expect(m.del).toHaveBeenCalledWith("r1"));
+    expect(screen.queryByText("Cancelled.")).not.toBeInTheDocument();
   });
 
   it("alert-fired: announces, highlights the row, refetches", async () => {

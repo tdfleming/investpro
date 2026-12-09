@@ -137,8 +137,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Set once the reconciler exists (it needs the HTTP client, which needs the session).
     let reconciler_cell: Arc<OnceLock<Arc<Reconciler>>> = Arc::new(OnceLock::new());
     let emit_reconciler = reconciler_cell.clone();
+    // Set once the alerts engine exists. P&L rules follow the selected account: every
+    // session change disarms them and drops in-flight results (alerts.rs).
+    let alerts_cell: Arc<OnceLock<Arc<alerts::AlertService>>> = Arc::new(OnceLock::new());
+    let emit_alerts = alerts_cell.clone();
     let emit: Emitter = Arc::new(move |state| {
         session::apply_state_effects(state, &emit_pollers, &emit_live);
+        if let Some(alerts) = emit_alerts.get() {
+            alerts.observe_session(state);
+        }
         emit_previews.observe_session(state);
         emit_replaces.observe_session(state);
         emit_omni.observe_session(state);
@@ -261,7 +268,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
         quotes.clone(),
         pollers.clone(),
-    )?);
+    ));
+    let _ = alerts_cell.set(alerts.clone());
 
     let portfolio_handle = handle.clone();
     let portfolio_session = session.clone();
@@ -367,11 +375,13 @@ pub fn run() {
                     api.prevent_close();
                     tray::hide_main(window);
                 }
-                tauri::WindowEvent::Focused(true) => state.pollers.set_window_hidden(false),
+                tauri::WindowEvent::Focused(true) => {
+                    pollers::quotes::set_window_hidden(&state.quotes, &state.pollers, false)
+                }
                 tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_) => {
                     let hidden = !window.is_visible().unwrap_or(true)
                         || window.is_minimized().unwrap_or(false);
-                    state.pollers.set_window_hidden(hidden);
+                    pollers::quotes::set_window_hidden(&state.quotes, &state.pollers, hidden);
                 }
                 tauri::WindowEvent::Destroyed => state.pollers.pause_all(),
                 _ => {}

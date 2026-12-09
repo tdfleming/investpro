@@ -3,7 +3,8 @@
 //! With `settings.trayMode` on, the app shows a tray / menu-bar icon (menu "Show
 //! InvestPro" / "Quit") and closing the main window only hides it: the quotes and
 //! portfolio pollers keep running (the poller hub ignores "window hidden" in tray mode),
-//! so alerts still fire. With it off there is no icon and closing the window behaves as
+//! so alerts still fire. While hidden the quote poller fetches only the alerts engine's
+//! instruments (`pollers::quotes::set_window_hidden`); the views poll again on show. With it off there is no icon and closing the window behaves as
 //! before. The icon is created and removed from Rust only; the webview gets no tray
 //! permission.
 
@@ -94,7 +95,7 @@ pub fn show_main(app: &AppHandle) {
         }
     }
     if let Some(state) = app.try_state::<AppState>() {
-        state.pollers.set_window_hidden(false);
+        crate::pollers::quotes::set_window_hidden(&state.quotes, &state.pollers, false);
     }
 }
 
@@ -104,7 +105,7 @@ pub fn hide_main(window: &tauri::Window) {
         tracing::warn!(error = %e, "couldn't hide the main window");
     }
     if let Some(state) = window.try_state::<AppState>() {
-        state.pollers.set_window_hidden(true);
+        crate::pollers::quotes::set_window_hidden(&state.quotes, &state.pollers, true);
     }
 }
 

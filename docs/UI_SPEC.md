@@ -438,19 +438,28 @@ Not drawn on the canvas; build them from the same components:
   time. Fired alerts use the OS notification and a row highlight.
 
   **As built (P5-03)** — `src/features/alerts/`: a muted line under the title: "Alerts are
-  checked while InvestPro is running. Turn on tray mode in Settings to keep them running
-  after you close the window." Table (caption "Alert rules", comfortable density):
+  checked while InvestPro is running and its window is open. With tray mode off they pause
+  while the window is minimized or hidden; turn on tray mode in Settings to keep them
+  running in the background." Table (caption "Alert rules", comfortable density):
   SYMBOL (mono, `white-space: pre`; "Portfolio" for a portfolio P&L rule), CONDITION
   ("Price above 215.00 · Once", "Moves 5% from previous close · Every time",
   "P&L below −$500.00 · Once"), STATUS badge (On `gain`, Off `neutral`, Fired `info` = a
   `once` rule that fired and turned itself off), LAST FIRED ("Dec 8 14:02:31 · 215.10" or
   "—"), then row buttons "Edit", "Turn off"/"Turn on", "Delete" (aria-labels name the rule,
-  e.g. "Delete alert: AAPL Price above 215.00"; delete has no confirm). Empty: "No alerts
+  e.g. "Delete alert: AAPL Price above 215.00"). Delete raises a native confirm from Rust:
+  title "Delete alert “AAPL Price above 215.00”?", body "You won't be notified for it any
+  more. Deleting it can't be undone.", buttons "Keep alert" (safe; shows nothing) / "Delete
+  alert". Empty: "No alerts
   yet. Get notified when a price or P&L crosses a line." + "New alert". The form (Card
   "New alert" / "Edit alert"): Type select (5 kinds: the two P&L directions are separate),
   Symbol search (price / % kinds) or Position select ("Whole portfolio" + held positions,
   P&L kinds), value (label "Price" / "Move (%)" / "P&L ($)", negative allowed only for
-  P&L), Repeat segmented Once / Every time, "Save alert" / "Cancel". On `alert-fired` the
+  P&L), Repeat segmented Once / Every time, "Save alert" / "Cancel". Value hints: price
+  kinds "Compared with the last ClearStreet trade price, or the quote midpoint when
+  there's no trade."; P&L kinds "Unrealized P&L of the account selected at the top of the
+  window; switching accounts switches what this alert checks. Use a negative number for a
+  loss." (P&L rules follow the selected account, IPC.md). The form doesn't change a rule's
+  on/off state on an edit. On `alert-fired` the
   message is announced in the polite live region and the row gets `--live-soft` for 10 s.
 
 ### 5.7 Option instruction (dialog in the main window, then native confirm)

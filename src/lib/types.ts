@@ -311,7 +311,8 @@ export type AlertRuleInput = {
   kind: AlertKind;
   value: string;
   repeat: AlertRepeat;
-  enabled: boolean;
+  /** Omitted: a new rule is on; an edit keeps the rule's current state (IPC.md). */
+  enabled?: boolean;
 };
 
 /** IPC.md `alert-fired`. */

@@ -6,6 +6,7 @@
 //! per poll. With nothing subscribed it makes no API call at all.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,6 +56,24 @@ pub type MarketDataEmitter = Arc<dyn Fn(&MarketDataEvent) + Send + Sync>;
 #[derive(Debug, Default)]
 pub struct QuoteSubscriptions {
     owners: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// True while the main window is hidden (tray mode): only the alerts engine's ids are
+    /// polled; the views' subscriptions stay registered but are skipped until it is shown.
+    alerts_only: AtomicBool,
+}
+
+/// What one poll fetches: the views' ids, and the alerts engine's ids that no view also
+/// holds. They are fetched in separate chunks so a bad alert id can't break the quotes on
+/// every screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PollPlan {
+    pub views: Vec<String>,
+    pub alerts: Vec<String>,
+}
+
+impl PollPlan {
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty() && self.alerts.is_empty()
+    }
 }
 
 impl QuoteSubscriptions {
@@ -92,6 +111,44 @@ impl QuoteSubscriptions {
     /// Owners that currently hold at least one id.
     pub fn owners(&self) -> Vec<String> {
         self.lock().keys().cloned().collect()
+    }
+
+    /// Hidden-to-tray mode on/off. Returns true when it changed.
+    pub fn set_alerts_only(&self, on: bool) -> bool {
+        self.alerts_only.swap(on, Ordering::SeqCst) != on
+    }
+
+    pub fn is_alerts_only(&self) -> bool {
+        self.alerts_only.load(Ordering::SeqCst)
+    }
+
+    /// The ids the next poll fetches (see [`PollPlan`]). While alerts-only, the views'
+    /// ids are skipped.
+    pub fn plan(&self) -> PollPlan {
+        let alerts_only = self.is_alerts_only();
+        let owners = self.lock();
+        let views: BTreeSet<&String> = if alerts_only {
+            BTreeSet::new()
+        } else {
+            owners
+                .iter()
+                .filter(|(owner, _)| owner.as_str() != crate::alerts::QUOTE_OWNER)
+                .flat_map(|(_, ids)| ids)
+                .collect()
+        };
+        let alerts: Vec<String> = owners
+            .get(crate::alerts::QUOTE_OWNER)
+            .map(|ids| {
+                ids.iter()
+                    .filter(|id| !views.contains(id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        PollPlan {
+            views: views.into_iter().cloned().collect(),
+            alerts,
+        }
     }
 }
 
@@ -148,18 +205,35 @@ pub async fn fetch_snapshots(
     Ok(out)
 }
 
-/// One poll: snapshots for the union of all subscriptions, emitted as `market-data`.
-/// Does nothing (no API call, no event) when nobody is subscribed.
+/// One poll: snapshots for the [`PollPlan`], emitted as `market-data`. Does nothing (no
+/// API call, no event) when nothing is to be polled.
+///
+/// The views' ids are fetched first; a failure there fails the poll (back-off). The alerts
+/// engine's own ids are fetched in their own chunks afterwards: if that fails while views
+/// were polled, the views' quotes are still emitted and the failure is only logged (so one
+/// bad or unknown alert id can't stop the quotes on every screen). Nothing is retried.
 pub async fn poll_once(
     api: &dyn ClearStreetApi,
     subs: &QuoteSubscriptions,
     emit: &MarketDataEmitter,
 ) -> Result<(), AppError> {
-    let ids = subs.union();
-    if ids.is_empty() {
+    let plan = subs.plan();
+    if plan.is_empty() {
         return Ok(());
     }
-    let snapshots = fetch_snapshots(api, &ids).await?;
+    let mut snapshots = fetch_snapshots(api, &plan.views).await?;
+    match fetch_snapshots(api, &plan.alerts).await {
+        Ok(more) => snapshots.extend(more),
+        Err(e) if !plan.views.is_empty() => {
+            tracing::warn!(
+                error = %e.message,
+                request_id = ?e.request_id,
+                ids = plan.alerts.len(),
+                "couldn't fetch quotes for alert rules; skipped this poll"
+            );
+        }
+        Err(e) => return Err(e),
+    }
     emit(&MarketDataEvent {
         at: Utc::now().to_rfc3339(),
         snapshots,
@@ -181,6 +255,16 @@ pub fn register_quote_poller(
         Box::pin(async move { poll_once(api.as_ref(), &subs, &emit).await })
     });
     hub.register(PollerKind::Quotes, QUOTE_INTERVALS, run_once);
+}
+
+/// The main window was hidden or shown. While hidden (in tray mode; with tray mode off
+/// the poller is paused anyway) only the alerts engine's ids are polled; on show the
+/// views' ids poll again at once.
+pub fn set_window_hidden(subs: &QuoteSubscriptions, hub: &PollerHub, hidden: bool) {
+    hub.set_window_hidden(hidden);
+    if subs.set_alerts_only(hidden) && !hidden {
+        hub.trigger(PollerKind::Quotes);
+    }
 }
 
 /// Service behind `set_quote_subscriptions`: validate, update the registry, and poll at
@@ -227,6 +311,8 @@ mod tests {
     struct FakeSnapshotApi {
         calls: Mutex<Vec<Vec<String>>>,
         fail: AtomicBool,
+        /// A call naming any of these ids is refused with a 400 (like an unknown id).
+        bad: Mutex<Vec<String>>,
     }
 
     impl FakeSnapshotApi {
@@ -234,6 +320,7 @@ mod tests {
             Self {
                 calls: Mutex::new(vec![]),
                 fail: AtomicBool::new(false),
+                bad: Mutex::new(vec![]),
             }
         }
 
@@ -269,6 +356,10 @@ mod tests {
             self.calls.lock().expect("lock").push(requested.clone());
             if self.fail.load(Ordering::SeqCst) {
                 return Err(AppError::network("offline"));
+            }
+            let bad = self.bad.lock().expect("lock").clone();
+            if requested.iter().any(|id| bad.contains(id)) {
+                return Err(AppError::api("Invalid instrument id").with_http_status(400));
             }
             let template = example_snapshot();
             let data: Vec<Value> = requested
@@ -586,6 +677,104 @@ mod tests {
         // Recovered: back to every 3 s.
         advance(Duration::from_secs(3)).await;
         assert_eq!(event_count(&h), 2);
+    }
+
+    // ---- alerts owner and tray mode ----
+
+    const ALERTS: &str = crate::alerts::QUOTE_OWNER;
+
+    #[test]
+    fn plan_keeps_alert_only_ids_apart_and_skips_views_while_alerts_only() {
+        let subs = QuoteSubscriptions::new();
+        subs.set("watchlist:1", ids(&["A", "B"]));
+        subs.set(ALERTS, ids(&["B", "C"]));
+        assert_eq!(
+            subs.plan(),
+            PollPlan {
+                views: ids(&["A", "B"]),
+                alerts: ids(&["C"]),
+            },
+            "B is fetched with the views, C on its own"
+        );
+
+        assert!(subs.set_alerts_only(true));
+        assert!(!subs.set_alerts_only(true), "no change");
+        assert_eq!(
+            subs.plan(),
+            PollPlan {
+                views: vec![],
+                alerts: ids(&["B", "C"]),
+            }
+        );
+        assert_eq!(
+            subs.owners(),
+            ids(&[ALERTS, "watchlist:1"]),
+            "views stay registered"
+        );
+
+        assert!(subs.set_alerts_only(false));
+        assert_eq!(subs.plan().views, ids(&["A", "B"]));
+    }
+
+    #[tokio::test]
+    async fn a_bad_alert_id_does_not_break_the_views_quotes() {
+        let api = FakeSnapshotApi::new();
+        api.bad.lock().expect("lock").push("BAD".into());
+        let subs = QuoteSubscriptions::new();
+        subs.set("watchlist:1", ids(&["A"]));
+        subs.set(ALERTS, ids(&["BAD"]));
+        let events = Arc::new(Mutex::new(Vec::<MarketDataEvent>::new()));
+        let seen = events.clone();
+        let emit: MarketDataEmitter = Arc::new(move |e| seen.lock().expect("lock").push(e.clone()));
+
+        poll_once(&api, &subs, &emit)
+            .await
+            .expect("views still polled");
+        assert_eq!(
+            api.calls(),
+            vec![ids(&["A"]), ids(&["BAD"])],
+            "separate chunks, once each"
+        );
+        let events = events.lock().expect("lock").clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].snapshots.len(), 1);
+        assert_eq!(events[0].snapshots[0].instrument_id, "A");
+
+        // Only the alerts owner left: its failure is the poll's failure (back-off).
+        subs.set("watchlist:1", vec![]);
+        let err = poll_once(&api, &subs, &emit).await.expect_err("fails");
+        assert_eq!(err.kind, ErrorKind::Api);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hidden_to_tray_polls_only_alert_ids_and_showing_resumes_views_at_once() {
+        let h = harness(false);
+        h.hub.set_tray_mode(true);
+        h.subs.set("watchlist:1", ids(&["A"]));
+        h.subs.set(ALERTS, ids(&["C"]));
+        advance(Duration::ZERO).await;
+        assert_eq!(h.api.calls(), vec![ids(&["A"]), ids(&["C"])]);
+
+        set_window_hidden(&h.subs, &h.hub, true);
+        assert_eq!(
+            h.hub.is_paused(PollerKind::Quotes),
+            Some(false),
+            "tray mode keeps polling"
+        );
+        advance(Duration::from_secs(60)).await;
+        assert_eq!(
+            h.api.calls().last(),
+            Some(&ids(&["C"])),
+            "only the alert id"
+        );
+        assert_eq!(h.api.calls().len(), 3);
+
+        // Shown again: the views poll at once, no 60 s wait.
+        set_window_hidden(&h.subs, &h.hub, false);
+        advance(Duration::ZERO).await;
+        let calls = h.api.calls();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(calls[3..], [ids(&["A"]), ids(&["C"])]);
     }
 
     #[test]

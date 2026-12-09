@@ -12,6 +12,12 @@
 //! Firing = persist last-fired (`mark_alert_fired`), then the `alert-fired` event and an OS
 //! notification (both done by the [`AlertDeliver`] callback wired in `lib.rs`).
 //!
+//! Alert rules are **not** tied to an account. P&L rules follow the selected account:
+//! on every session change (account switch, lock, 401, reconnect) every P&L rule is
+//! disarmed and the first position poll after it is skipped, so coming back to an account
+//! where a rule's condition already holds doesn't fire it. Nothing is evaluated while the
+//! session isn't `Connected` (an in-flight poll that lands after a lock is dropped).
+//!
 //! Alerts only ever **notify**. Nothing here can place, cancel or change an order: the
 //! engine has no API client at all.
 //!
@@ -30,6 +36,8 @@ use crate::error::AppError;
 use crate::orders::draft::{parse_decimal, significant_decimals};
 use crate::pollers::quotes::QuoteSubscriptions;
 use crate::pollers::{PollerHub, PollerKind};
+use crate::safety::dialog::ConfirmDialog;
+use crate::session::SessionState;
 
 /// Quote-subscription owner for the instruments that enabled alert rules watch.
 pub const QUOTE_OWNER: &str = "alerts";
@@ -37,8 +45,14 @@ pub const QUOTE_OWNER: &str = "alerts";
 /// Most rules we keep (bounds the quote subscription and the per-poll work).
 pub const MAX_ALERTS: usize = 200;
 
-/// Longest instrument id / symbol we accept (UUIDs are 36, OSI symbols 21).
+/// Longest symbol / rule id we accept (OSI symbols are 21).
 const MAX_ID_LEN: usize = 64;
+
+/// True for a hyphenated UUID (`8-4-4-4-12` hex), the only instrument id form ClearStreet
+/// uses. Anything else would be sent to the snapshot endpoint and refused.
+pub fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && uuid::Uuid::try_parse(s).is_ok()
+}
 
 /// Title of the OS notification.
 pub const NOTIFICATION_TITLE: &str = "InvestPro alert";
@@ -79,8 +93,9 @@ pub fn snapshot_change_pct(s: &MarketDataSnapshot) -> Option<Decimal> {
 }
 
 /// Unrealized P&L of the position in `instrument_id`, or of the whole portfolio (sum of
-/// every position's `unrealized_pnl`) when `None`. `None` when there is nothing to compare
-/// (no such position, or no position reports a P&L).
+/// every position's `unrealized_pnl`) when `None`. `None` when there is nothing to compare:
+/// no such position, no positions, or (portfolio) **any** position without a P&L, because
+/// a partial sum isn't the portfolio's P&L.
 pub fn position_pnl(instrument_id: Option<&str>, positions: &[Position]) -> Option<Decimal> {
     match instrument_id {
         Some(id) => positions
@@ -88,9 +103,12 @@ pub fn position_pnl(instrument_id: Option<&str>, positions: &[Position]) -> Opti
             .find(|p| p.instrument_id == id)
             .and_then(|p| p.unrealized_pnl),
         None => {
-            let mut values = positions.iter().filter_map(|p| p.unrealized_pnl).peekable();
-            values.peek()?;
-            values.try_fold(Decimal::ZERO, |acc, v| acc.checked_add(v))
+            if positions.is_empty() {
+                return None;
+            }
+            positions
+                .iter()
+                .try_fold(Decimal::ZERO, |acc, p| acc.checked_add(p.unrealized_pnl?))
         }
     }
 }
@@ -188,6 +206,8 @@ struct Tracked {
 #[derive(Default)]
 pub struct AlertEngine {
     rules: BTreeMap<String, Tracked>,
+    /// Set by [`AlertEngine::reset_for_session_change`]: the next position poll is skipped.
+    skip_next_positions: bool,
 }
 
 impl AlertEngine {
@@ -232,6 +252,24 @@ impl AlertEngine {
         self.rules.remove(id);
     }
 
+    /// The rule's in-memory `enabled` (updated the moment a `once` rule fires, before the
+    /// database is), if the engine has it.
+    pub fn enabled_of(&self, id: &str) -> Option<bool> {
+        self.rules.get(id).map(|t| t.rule.enabled)
+    }
+
+    /// Session changed (account switch, lock, 401, reconnect): P&L rules follow the
+    /// selected account, so they all start disarmed and the next position poll is skipped
+    /// (it may still describe the previous account). Price rules are unaffected.
+    pub fn reset_for_session_change(&mut self) {
+        for t in self.rules.values_mut() {
+            if !is_market_kind(t.rule.kind) {
+                t.armed = false;
+            }
+        }
+        self.skip_next_positions = true;
+    }
+
     pub fn len(&self) -> usize {
         self.rules.len()
     }
@@ -240,13 +278,15 @@ impl AlertEngine {
         self.rules.is_empty()
     }
 
-    /// Instrument ids watched by enabled price / % move rules (sorted, unique).
+    /// Instrument ids watched by enabled price / % move rules (sorted, unique). Ids that
+    /// aren't UUIDs (rows saved before that was checked) are left out.
     pub fn quote_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
             .rules
             .values()
             .filter(|t| t.rule.enabled && is_market_kind(t.rule.kind))
             .filter_map(|t| t.rule.instrument_id.clone())
+            .filter(|id| is_uuid(id))
             .collect();
         ids.sort();
         ids.dedup();
@@ -307,8 +347,12 @@ impl AlertEngine {
         })
     }
 
-    /// Checks position P&L rules against one `position-update` poll.
+    /// Checks position P&L rules against one `position-update` poll (skipped once after a
+    /// session change, see [`AlertEngine::reset_for_session_change`]).
     pub fn observe_positions(&mut self, positions: &[Position], now: DateTime<Utc>) -> Vec<Firing> {
+        if std::mem::take(&mut self.skip_next_positions) {
+            return Vec::new();
+        }
         self.observe(false, now, |rule| {
             position_pnl(rule.instrument_id.as_deref(), positions)
         })
@@ -359,12 +403,10 @@ impl From<&AlertRule> for AlertRuleDto {
     }
 }
 
-fn default_enabled() -> bool {
-    true
-}
-
 /// `save_alert` input. No `id` creates a rule; an `id` replaces that rule's definition
-/// (its last-fired data and creation time are kept).
+/// (its last-fired data and creation time are kept). `enabled` omitted: a new rule is on;
+/// an edit keeps the rule's current state (so editing a `once` rule that fired while the
+/// form was open doesn't turn it back on).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlertRuleInput {
@@ -377,8 +419,8 @@ pub struct AlertRuleInput {
     pub kind: String,
     pub value: String,
     pub repeat: String,
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
+    #[serde(default)]
+    pub enabled: Option<bool>,
 }
 
 /// Payload of the `alert-fired` event (docs/IPC.md § Events).
@@ -467,7 +509,7 @@ pub fn validate_input(input: &AlertRuleInput) -> Result<ValidInput, AppError> {
     let mut symbol = None;
     match &instrument_id {
         Some(id) => {
-            if !valid_text(id) {
+            if !is_uuid(id) {
                 details.insert("instrumentId".to_string(), msg::INSTRUMENT.to_string());
             }
             match &input.symbol {
@@ -512,65 +554,157 @@ pub type AlertDeliver = Arc<dyn Fn(&AlertFiredEvent) + Send + Sync>;
 
 pub struct AlertService {
     db: Arc<Db>,
-    engine: Mutex<AlertEngine>,
+    engine: Mutex<EngineState>,
     deliver: AlertDeliver,
     subs: Arc<QuoteSubscriptions>,
     hub: Arc<PollerHub>,
 }
 
+/// The engine plus what the service knows about the session, under one lock so a session
+/// change and a poll result can't interleave.
+struct EngineState {
+    engine: AlertEngine,
+    /// Rules are evaluated only while the session is `Connected`.
+    connected: bool,
+    /// True when the rules couldn't be read at startup; the next list/save/delete retries.
+    unloaded: bool,
+}
+
+/// Dialog copy for deleting an alert rule: (title, message, safe, confirm).
+pub fn delete_dialog_copy(rule: &AlertRule) -> (String, String, String, String) {
+    (
+        format!("Delete alert \u{201c}{}\u{201d}?", describe_rule(rule)),
+        "You won't be notified for it any more. Deleting it can't be undone.".to_string(),
+        "Keep alert".to_string(),
+        "Delete alert".to_string(),
+    )
+}
+
+/// "AAPL Price above 215.00" (the Alerts table's SYMBOL + CONDITION words; symbols exact).
+pub fn describe_rule(rule: &AlertRule) -> String {
+    let who = match (&rule.symbol, &rule.instrument_id) {
+        (Some(s), _) if !s.trim().is_empty() => s.as_str(),
+        (_, Some(id)) => id.as_str(),
+        _ => "Portfolio",
+    };
+    let v = &rule.value;
+    match rule.kind {
+        AlertKind::PriceAbove => format!("{who} Price above {v}"),
+        AlertKind::PriceBelow => format!("{who} Price below {v}"),
+        AlertKind::PctMove => format!("{who} Moves {v}% from previous close"),
+        AlertKind::PositionPnlAbove => format!("{who} P&L above {v}"),
+        AlertKind::PositionPnlBelow => format!("{who} P&L below {v}"),
+    }
+}
+
 impl AlertService {
     /// Loads the stored rules (blocking DB read: call from setup or a blocking task) and
-    /// subscribes their instruments to the quote poller.
+    /// subscribes their instruments to the quote poller. Never fails: if the rules can't
+    /// be read, the error is logged, the service starts with no rules, and the next
+    /// `list_alerts` / `save_alert` / `delete_alert` tries again (the Alerts screen shows
+    /// the error with Retry meanwhile). The app starts either way.
     pub fn load(
         db: Arc<Db>,
         deliver: AlertDeliver,
         subs: Arc<QuoteSubscriptions>,
         hub: Arc<PollerHub>,
-    ) -> Result<Self, AppError> {
-        let rules = db::list_alerts(&db)?;
+    ) -> Self {
+        let (rules, unloaded) = match db::list_alerts(&db) {
+            Ok(rules) => (rules, false),
+            Err(e) => {
+                tracing::error!(error = %e.message, "couldn't load alert rules; starting with none");
+                (Vec::new(), true)
+            }
+        };
         let service = Self {
             db,
-            engine: Mutex::new(AlertEngine::new(rules)),
+            engine: Mutex::new(EngineState {
+                engine: AlertEngine::new(rules),
+                connected: false,
+                unloaded,
+            }),
             deliver,
             subs,
             hub,
         };
         service.sync_subscriptions();
-        Ok(service)
+        service
     }
 
-    fn engine(&self) -> MutexGuard<'_, AlertEngine> {
+    fn state(&self) -> MutexGuard<'_, EngineState> {
         // Holds only plain data; a poisoned lock still has consistent rules.
         self.engine.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Retries reading the rules if startup couldn't (blocking).
+    fn ensure_loaded(&self) -> Result<(), AppError> {
+        if !self.state().unloaded {
+            return Ok(());
+        }
+        let rules = db::list_alerts(&self.db)?;
+        {
+            let mut st = self.state();
+            if st.unloaded {
+                let mut engine = AlertEngine::new(rules);
+                engine.reset_for_session_change();
+                st.engine = engine;
+                st.unloaded = false;
+            }
+        }
+        self.sync_subscriptions();
+        Ok(())
     }
 
     /// Points the `"alerts"` quote subscription at the enabled market rules' instruments;
     /// polls at once when one is new.
     fn sync_subscriptions(&self) {
-        let ids = self.engine().quote_ids();
+        let ids = self.state().engine.quote_ids();
         if self.subs.set(QUOTE_OWNER, ids) {
             self.hub.trigger(PollerKind::Quotes);
         }
     }
 
+    /// Every session state change (wired into the session emitter in `lib.rs`): records
+    /// whether rules may be evaluated, disarms P&L rules and skips the next position poll
+    /// (P&L rules follow the selected account).
+    pub fn observe_session(&self, state: &SessionState) {
+        let mut st = self.state();
+        st.connected = matches!(state, SessionState::Connected { .. });
+        st.engine.reset_for_session_change();
+    }
+
     /// Called with every `market-data` poll. Returns the task delivering any fires (tests
-    /// await it; the poller ignores it).
+    /// await it; the poller ignores it). Nothing is evaluated unless connected.
     pub fn on_market_data(
         &self,
         snapshots: &[MarketDataSnapshot],
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let firings = self.engine().observe_snapshots(snapshots, Utc::now());
+        let firings = {
+            let mut st = self.state();
+            if !st.connected {
+                return None;
+            }
+            st.engine.observe_snapshots(snapshots, Utc::now())
+        };
         self.dispatch(firings)
     }
 
-    /// Called with every `position-update` poll.
+    /// Called with every `position-update` poll (the selected account's). Nothing is
+    /// evaluated unless connected.
     pub fn on_positions(&self, positions: &[Position]) -> Option<tokio::task::JoinHandle<()>> {
-        let firings = self.engine().observe_positions(positions, Utc::now());
+        let firings = {
+            let mut st = self.state();
+            if !st.connected {
+                return None;
+            }
+            st.engine.observe_positions(positions, Utc::now())
+        };
         self.dispatch(firings)
     }
 
-    /// Persists each fire, then delivers it (so a UI refetch after the event sees it).
-    /// SQLite is blocking IO: done on a blocking thread, never on the async runtime.
+    /// Persists each fire, then delivers it (so a UI refetch after the event sees it). A
+    /// rule deleted meanwhile (no row to record the fire on) is not delivered. SQLite is
+    /// blocking IO: done on a blocking thread, never on the async runtime.
     fn dispatch(&self, firings: Vec<Firing>) -> Option<tokio::task::JoinHandle<()>> {
         if firings.is_empty() {
             return None;
@@ -583,9 +717,15 @@ impl AlertService {
         let work = move || {
             for f in firings {
                 let at = db::ts(f.at);
-                if let Err(e) = db::mark_alert_fired(&db, &f.alert_id, &at, &f.observed.to_string())
-                {
-                    tracing::error!(alert_id = %f.alert_id, error = %e.message, "couldn't record alert fire");
+                match db::mark_alert_fired(&db, &f.alert_id, &at, &f.observed.to_string()) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::info!(alert_id = %f.alert_id, "alert deleted before its fire was recorded; not delivered");
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::error!(alert_id = %f.alert_id, error = %e.message, "couldn't record alert fire");
+                    }
                 }
                 tracing::info!(alert_id = %f.alert_id, "alert fired");
                 deliver(&AlertFiredEvent {
@@ -606,37 +746,56 @@ impl AlertService {
 
     /// `list_alerts` (blocking).
     pub fn list(&self) -> Result<Vec<AlertRuleDto>, AppError> {
+        self.ensure_loaded()?;
         Ok(db::list_alerts(&self.db)?
             .iter()
             .map(AlertRuleDto::from)
             .collect())
     }
 
-    /// `save_alert` (blocking).
+    /// `save_alert` (blocking). An edit writes only the user-editable columns, so a fire
+    /// recorded while the form was open keeps its `last_fired_at` / `last_value`.
     pub fn save(
         &self,
         input: &AlertRuleInput,
         now: DateTime<Utc>,
     ) -> Result<AlertRuleDto, AppError> {
         let valid = validate_input(input)?;
+        self.ensure_loaded()?;
+        let not_found = || {
+            let mut details = BTreeMap::new();
+            details.insert("id".to_string(), msg::NOT_FOUND.to_string());
+            AppError::validation(details)
+        };
         let existing = db::list_alerts(&self.db)?;
         let rule = match &input.id {
             Some(id) => {
                 let Some(old) = existing.into_iter().find(|r| &r.id == id) else {
-                    let mut details = BTreeMap::new();
-                    details.insert("id".to_string(), msg::NOT_FOUND.to_string());
-                    return Err(AppError::validation(details));
+                    return Err(not_found());
                 };
-                AlertRule {
+                // Omitted → keep the current state; the engine's is the freshest (a `once`
+                // rule that just fired is off there before the database is updated).
+                let enabled = input
+                    .enabled
+                    .unwrap_or_else(|| self.state().engine.enabled_of(id).unwrap_or(old.enabled));
+                let edited = AlertRule {
                     instrument_id: valid.instrument_id,
                     symbol: valid.symbol,
                     kind: valid.kind,
                     value: valid.value,
                     repeat: valid.repeat,
-                    enabled: input.enabled,
+                    enabled,
                     updated_at: now,
                     ..old
+                };
+                if !db::update_alert_definition(&self.db, &edited)? {
+                    return Err(not_found());
                 }
+                // Re-read: the last-fired columns may have changed since `old` was read.
+                db::list_alerts(&self.db)?
+                    .into_iter()
+                    .find(|r| &r.id == id)
+                    .ok_or_else(not_found)?
             }
             None => {
                 if existing.len() >= MAX_ALERTS {
@@ -644,32 +803,43 @@ impl AlertService {
                     details.insert("kind".to_string(), msg::TOO_MANY.to_string());
                     return Err(AppError::validation(details));
                 }
-                AlertRule {
+                let rule = AlertRule {
                     id: uuid::Uuid::now_v7().to_string(),
                     instrument_id: valid.instrument_id,
                     symbol: valid.symbol,
                     kind: valid.kind,
                     value: valid.value,
                     repeat: valid.repeat,
-                    enabled: input.enabled,
+                    enabled: input.enabled.unwrap_or(true),
                     last_fired_at: None,
                     last_value: None,
                     created_at: now,
                     updated_at: now,
-                }
+                };
+                db::upsert_alert(&self.db, &rule)?;
+                rule
             }
         };
-        db::upsert_alert(&self.db, &rule)?;
         let dto = AlertRuleDto::from(&rule);
-        self.engine().upsert(rule);
+        self.state().engine.upsert(rule);
         self.sync_subscriptions();
         Ok(dto)
     }
 
-    /// `delete_alert` (blocking). Deleting an unknown id is not an error.
-    pub fn delete(&self, id: &str) -> Result<(), AppError> {
-        db::delete_alert(&self.db, id)?;
-        self.engine().remove(id);
+    /// `delete_alert` (blocking: the native dialog blocks this thread). Asks for
+    /// confirmation (safe button → `cancelled_by_user`, nothing deleted), then deletes.
+    /// Deleting an unknown id is not an error and shows no dialog.
+    pub fn delete(&self, id: &str, dialog: &dyn ConfirmDialog) -> Result<(), AppError> {
+        self.ensure_loaded()?;
+        let rule = db::list_alerts(&self.db)?.into_iter().find(|r| r.id == id);
+        if let Some(rule) = rule {
+            let (title, message, safe, confirm) = delete_dialog_copy(&rule);
+            if !dialog.confirm(&title, &message, &safe, &confirm) {
+                return Err(AppError::cancelled_by_user());
+            }
+            db::delete_alert(&self.db, id)?;
+        }
+        self.state().engine.remove(id);
         self.sync_subscriptions();
         Ok(())
     }
@@ -1012,6 +1182,87 @@ mod tests {
             position_pnl(None, &[pos(AAPL, Some("10.50")), pos("x", Some("-0.25"))]),
             Some(d("10.25"))
         );
+        // One position without a P&L makes the portfolio total unknown, not partial.
+        assert_eq!(
+            position_pnl(None, &[pos(AAPL, Some("10.50")), pos("x", None)]),
+            None
+        );
+    }
+
+    #[test]
+    fn session_change_disarms_pnl_rules_and_skips_the_next_position_poll() {
+        let mut e = AlertEngine::new(vec![
+            rule(
+                "pf-above",
+                AlertKind::PositionPnlAbove,
+                "100",
+                AlertRepeat::EveryTime,
+            ),
+            rule(
+                "price",
+                AlertKind::PriceAbove,
+                "215",
+                AlertRepeat::EveryTime,
+            ),
+        ]);
+        let fired = |e: &mut AlertEngine, pnl: &str, i| {
+            e.observe_positions(&[pos(AAPL, Some(pnl))], t(i))
+                .into_iter()
+                .map(|f| f.alert_id)
+                .collect::<Vec<_>>()
+        };
+        // Account A: below, then above → fires.
+        assert!(fired(&mut e, "50", 0).is_empty());
+        assert_eq!(fired(&mut e, "150", 1), ["pf-above"]);
+        // Switch to B (the rule is false there), then back to A where it is still true.
+        e.reset_for_session_change();
+        assert!(
+            fired(&mut e, "10", 2).is_empty(),
+            "first poll after a switch is skipped"
+        );
+        e.reset_for_session_change();
+        assert!(fired(&mut e, "150", 3).is_empty(), "skipped");
+        assert!(
+            fired(&mut e, "150", 4).is_empty(),
+            "disarmed: no fire just for coming back"
+        );
+        assert!(fired(&mut e, "90", 5).is_empty());
+        assert_eq!(
+            fired(&mut e, "120", 6),
+            ["pf-above"],
+            "a real crossing still fires"
+        );
+
+        // Price rules keep their arming across a session change.
+        e.reset_for_session_change();
+        assert_eq!(prices(&mut e, &["216"]), [true]);
+    }
+
+    #[test]
+    fn instrument_ids_must_be_uuids() {
+        let mut bad = input("price_above", "1");
+        bad.instrument_id = Some("AAPL".into());
+        assert_eq!(
+            field_error(&bad, "instrumentId").as_deref(),
+            Some(msg::INSTRUMENT)
+        );
+        bad.instrument_id = Some(AAPL.replace('-', ""));
+        assert_eq!(
+            field_error(&bad, "instrumentId").as_deref(),
+            Some(msg::INSTRUMENT),
+            "only the hyphenated form"
+        );
+        assert!(is_uuid(AAPL));
+        assert!(!is_uuid("{a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8}"));
+
+        // A stored rule from before the check: never sent to the snapshot endpoint.
+        let mut legacy = rule("old", AlertKind::PriceAbove, "1", AlertRepeat::Once);
+        legacy.instrument_id = Some("AAPL".into());
+        let e = AlertEngine::new(vec![
+            legacy,
+            rule("ok", AlertKind::PriceBelow, "1", AlertRepeat::Once),
+        ]);
+        assert_eq!(e.quote_ids(), vec![AAPL.to_string()]);
     }
 
     #[test]
@@ -1082,7 +1333,7 @@ mod tests {
             kind: kind.into(),
             value: value.into(),
             repeat: "once".into(),
-            enabled: true,
+            enabled: Some(true),
         }
     }
 
@@ -1178,9 +1429,22 @@ mod tests {
         let subs = Arc::new(QuoteSubscriptions::new());
         let emit: HealthEmitter = Arc::new(|_| {});
         let hub = Arc::new(PollerHub::new_paused(emit));
-        let svc = AlertService::load(db, deliver, subs.clone(), hub).expect("load");
+        let svc = AlertService::load(db, deliver, subs.clone(), hub);
+        svc.observe_session(&connected(19816));
         (svc, delivered, subs)
     }
+
+    fn connected(account: i64) -> SessionState {
+        SessionState::Connected {
+            host: "api.clearstreet.com".into(),
+            build: "mock".into(),
+            account_ids: vec![19816, 20001],
+            selected_account_id: account,
+            key_expires_at: None,
+        }
+    }
+
+    use crate::safety::dialog::fake::FakeDialog;
 
     #[tokio::test]
     async fn service_saves_subscribes_fires_persists_and_delivers() {
@@ -1228,9 +1492,25 @@ mod tests {
         assert_eq!(re.last_value.as_deref(), Some("215.25"));
         assert_eq!(subs.union(), vec![AAPL.to_string()]);
 
-        svc.delete(&saved.id).expect("delete");
+        // Delete asks first: the safe button keeps it.
+        let keep = FakeDialog::answers([false]);
+        let err = svc.delete(&saved.id, &keep).expect_err("kept");
+        assert_eq!(err.kind, crate::error::ErrorKind::CancelledByUser);
+        assert_eq!(svc.list().expect("list").len(), 1);
+        assert_eq!(
+            keep.shown.lock().expect("lock")[0].0,
+            "Delete alert \u{201c}AAPL Price above 215.00\u{201d}?"
+        );
+
+        let yes = FakeDialog::answers([true]);
+        svc.delete(&saved.id, &yes).expect("delete");
         assert!(svc.list().expect("list").is_empty());
         assert!(subs.owners().is_empty());
+
+        // An unknown id: no dialog, no error.
+        let none = FakeDialog::answers([]);
+        svc.delete("0190-gone", &none).expect("unknown id");
+        assert!(none.shown.lock().expect("lock").is_empty());
     }
 
     #[tokio::test]
@@ -1278,5 +1558,123 @@ mod tests {
         let events = delivered.lock().expect("lock").clone();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].message, "AAPL is at 214.32, above 214.00.");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_evaluated_unless_connected() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let (svc, delivered, _) = service(db);
+        svc.save(&input("price_above", "215"), t(0)).expect("save");
+        svc.observe_session(&SessionState::Locked);
+        // A poll that was in flight when the app locked lands now: dropped.
+        assert!(
+            svc.on_market_data(&[snap(AAPL, Some("216"), None)])
+                .is_none()
+        );
+        assert!(svc.on_positions(&[pos(AAPL, Some("1"))]).is_none());
+        assert!(delivered.lock().expect("lock").is_empty());
+
+        svc.observe_session(&connected(19816));
+        svc.on_market_data(&[snap(AAPL, Some("216"), None)])
+            .expect("fires once connected")
+            .await
+            .expect("join");
+        assert_eq!(delivered.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pnl_rule_does_not_fire_on_returning_to_an_account() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let (svc, delivered, _) = service(db);
+        let mut pf = input("position_pnl_above", "100");
+        pf.instrument_id = None;
+        pf.symbol = None;
+        pf.repeat = "every_time".into();
+        svc.save(&pf, t(0)).expect("save");
+        // `service()` connected the session, so the first poll is skipped.
+        assert!(svc.on_positions(&[pos(AAPL, Some("150"))]).is_none());
+        assert!(svc.on_positions(&[pos(AAPL, Some("50"))]).is_none());
+        svc.on_positions(&[pos(AAPL, Some("150"))])
+            .expect("fires in A")
+            .await
+            .expect("join");
+        // Switch to B and back to A, where it is still above.
+        svc.observe_session(&connected(20001));
+        assert!(svc.on_positions(&[pos(AAPL, Some("0"))]).is_none());
+        svc.observe_session(&connected(19816));
+        assert!(svc.on_positions(&[pos(AAPL, Some("150"))]).is_none());
+        assert!(svc.on_positions(&[pos(AAPL, Some("150"))]).is_none());
+        assert_eq!(delivered.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_edit_keeps_a_fire_recorded_meanwhile_and_does_not_reenable_a_fired_once_rule() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let (svc, _, subs) = service(db);
+        let saved = svc.save(&input("price_above", "215"), t(0)).expect("save");
+        // The form is opened here; the rule fires meanwhile.
+        svc.on_market_data(&[snap(AAPL, Some("216"), None)])
+            .expect("fires")
+            .await
+            .expect("join");
+        // The form saves a new threshold without touching `enabled`.
+        let mut edit = input("price_above", "220");
+        edit.id = Some(saved.id.clone());
+        edit.enabled = None;
+        let edited = svc.save(&edit, t(5)).expect("edit");
+        assert_eq!(edited.value, "220");
+        assert!(!edited.enabled, "still off: it fired after the form loaded");
+        assert_eq!(edited.last_value.as_deref(), Some("216"), "fire kept");
+        assert!(edited.last_fired_at.is_some());
+        assert!(subs.owners().is_empty());
+
+        // Turning it on explicitly does re-enable it.
+        edit.enabled = Some(true);
+        assert!(svc.save(&edit, t(6)).expect("turn on").enabled);
+    }
+
+    #[tokio::test]
+    async fn a_rule_deleted_before_its_fire_is_recorded_is_not_delivered() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let delivered = Arc::new(Mutex::new(Vec::<AlertFiredEvent>::new()));
+        let sink = delivered.clone();
+        let deliver: AlertDeliver = Arc::new(move |e| sink.lock().expect("lock").push(e.clone()));
+        let hub = Arc::new(PollerHub::new_paused(Arc::new(|_| {})));
+        let svc = AlertService::load(
+            db.clone(),
+            deliver,
+            Arc::new(QuoteSubscriptions::new()),
+            hub,
+        );
+        svc.observe_session(&connected(19816));
+        let saved = svc.save(&input("price_above", "215"), t(0)).expect("save");
+        // Evaluate in the engine, then delete the row before the blocking task records it.
+        let firings = svc
+            .state()
+            .engine
+            .observe_snapshots(&[snap(AAPL, Some("216"), None)], t(1));
+        assert_eq!(firings.len(), 1);
+        db::delete_alert(&db, &saved.id).expect("delete");
+        svc.dispatch(firings).expect("task").await.expect("join");
+        assert!(delivered.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn startup_survives_unreadable_rules_and_retries_on_list() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        {
+            let (svc, _, _) = service(db.clone());
+            svc.save(&input("price_above", "215"), t(0)).expect("save");
+        }
+        db.execute_batch_for_test("ALTER TABLE alert_rules RENAME TO alert_rules_away")
+            .expect("hide table");
+        let (svc, _, subs) = service(db.clone());
+        assert!(subs.owners().is_empty(), "started with no rules");
+        assert!(svc.list().is_err(), "the Alerts screen shows the error");
+
+        db.execute_batch_for_test("ALTER TABLE alert_rules_away RENAME TO alert_rules")
+            .expect("restore table");
+        assert_eq!(svc.list().expect("retry works").len(), 1);
+        assert_eq!(subs.union(), vec![AAPL.to_string()], "rules active again");
     }
 }

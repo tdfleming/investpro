@@ -17,6 +17,13 @@ export const MSG = {
   instrument: "Choose a symbol.",
 } as const;
 
+/** A hyphenated UUID: the only instrument id form ClearStreet uses (Rust `is_uuid`). */
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+export function isUuid(s: string): boolean {
+  return UUID_RE.test(s);
+}
+
 export const ALERT_KINDS = [
   "price_above",
   "price_below",
@@ -101,12 +108,17 @@ export const alertFormSchema = z
   .superRefine((v, ctx) => {
     const err = valueError(v.kind, v.value);
     if (err) ctx.addIssue({ code: "custom", path: ["value"], message: err });
-    if (isMarketKind(v.kind) && v.instrumentId.trim() === "") {
+    const blank = v.instrumentId.trim() === "";
+    if ((isMarketKind(v.kind) && blank) || (!blank && !isUuid(v.instrumentId))) {
       ctx.addIssue({ code: "custom", path: ["instrumentId"], message: MSG.instrument });
     }
   });
 
-/** Form values → `save_alert` input. Symbols are passed exactly as chosen. */
+/**
+ * Form values → `save_alert` input. Symbols are passed exactly as chosen. An edit (`id`
+ * given) leaves `enabled` out so Rust keeps the rule's current state: a `once` rule that
+ * fired while the form was open stays off.
+ */
 export function toAlertInput(values: AlertFormValues, id?: string): AlertRuleInput {
   const hasInstrument = values.instrumentId.trim() !== "";
   return {
@@ -115,11 +127,11 @@ export function toAlertInput(values: AlertFormValues, id?: string): AlertRuleInp
     kind: values.kind,
     value: values.value.trim(),
     repeat: values.repeat,
-    enabled: values.enabled,
+    ...(id === undefined ? { enabled: values.enabled } : {}),
   };
 }
 
-/** Re-saves `rule` with `enabled` flipped (the Enable / Disable row action). */
+/** Re-saves `rule` with `enabled` flipped (the Turn on / Turn off row action). */
 export function toggledInput(rule: AlertRule): AlertRuleInput {
-  return toAlertInput({ ...formFromRule(rule), enabled: !rule.enabled }, rule.id);
+  return { ...toAlertInput(formFromRule(rule), rule.id), enabled: !rule.enabled };
 }

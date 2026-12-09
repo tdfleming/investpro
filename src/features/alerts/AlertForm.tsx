@@ -25,6 +25,8 @@ import {
 } from "./schema";
 
 export const PORTFOLIO_OPTION = "Whole portfolio";
+export const PNL_HINT =
+  "Unrealized P&L of the account selected at the top of the window; switching accounts switches what this alert checks. Use a negative number for a loss.";
 
 const KIND_OPTIONS = ALERT_KINDS.map((k) => ({ value: k, label: KIND_LABEL[k] }));
 
@@ -42,8 +44,9 @@ function valueLabel(kind: AlertKind): string {
 function valueHint(kind: AlertKind): string {
   if (kind === "pct_move")
     return "Fires when the move from the previous close reaches this, up or down.";
-  if (isMarketKind(kind)) return "Compared with the last ClearStreet trade price.";
-  return "Unrealized P&L. Use a negative number for a loss.";
+  if (isMarketKind(kind))
+    return "Compared with the last ClearStreet trade price, or the quote midpoint when there's no trade.";
+  return PNL_HINT;
 }
 
 export type AlertFormProps = {

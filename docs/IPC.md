@@ -180,7 +180,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `get_option_chain` | `underlyingId: string, expiry: string` | `{ contracts: OptionsContract[]; snapshots: MarketDataSnapshot[] }` | contracts + snapshot with `underlying_instrument_id`+`expiry` |
 | `get_market_status` | — | `MarketHoursDetail` | `GET /v1/calendars/market-hours` |
 | `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}` |
-| `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. Owner `"alerts"` is reserved: the alerts engine sets it from Rust. |
+| `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. Owner `"alerts"` is reserved: the alerts engine sets it from Rust. While the main window is hidden in tray mode only `"alerts"` is polled (see `trayMode`). |
 
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
@@ -341,7 +341,7 @@ As built (Phase 4):
 
 ### `commands/alerts.rs`
 `list_alerts() → AlertRule[]`, `save_alert(rule: AlertRuleInput) → AlertRule`,
-`delete_alert(id) → void`. Types in `DB_SCHEMA.md` (`alert_rules`).
+`delete_alert(id) → void` (native confirm). Types in `DB_SCHEMA.md` (`alert_rules`).
 
 As built (Phase 5, P5-03):
 
@@ -362,29 +362,56 @@ type AlertRule = {
 };
 type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt, lastFired*)
   id?: string; instrumentId?: string; symbol?: string;
-  kind: AlertKind; value: string; repeat: 'once' | 'every_time'; enabled: boolean;
+  kind: AlertKind; value: string; repeat: 'once' | 'every_time';
+  enabled?: boolean;          // omitted: create → true; edit → keep the rule's current state
 };
 ```
 
+- **Alert rules are not tied to an account. P&L rules follow the selected account**: a
+  position or portfolio P&L rule always checks the account currently selected in the top
+  bar, so switching accounts switches what it watches. To avoid a fire just because of the
+  switch, on **every account switch and every `session-changed`** (lock, 401, reconnect)
+  every P&L rule is disarmed (it fires only after a poll where its condition was false)
+  and the first `position-update` after the change is not evaluated. Price / % move rules
+  keep their state.
+
 - `save_alert` validates (field errors in `details`, keys `kind`, `value`, `repeat`,
-  `instrumentId`, `symbol`, `id`): price kinds need `instrumentId` + `symbol` and a value
+  `instrumentId`, `symbol`, `id`): `instrumentId`, when given, must be a hyphenated UUID
+  ("Choose a symbol."); price kinds need `instrumentId` + `symbol` and a value
   `> 0` with ≤ 4 decimals; `pct_move` needs them too and a value `> 0` with ≤ 2 decimals
   ("5" = 5 %); P&L kinds take any sign, ≤ 2 decimals, and `instrumentId` is optional
   (blank = portfolio). An unknown `id` → `validation` (`details.id` "This alert no longer
-  exists."). At most 200 rules. Enable/disable is a `save_alert` with `enabled` flipped.
-  `delete_alert` of an unknown id succeeds.
+  exists."). At most 200 rules. Enable/disable is a `save_alert` with `enabled` given.
+  An edit writes only the editable columns (`instrumentId`, `symbol`, `kind`, `value`,
+  `repeat`, `enabled`), never `lastFiredAt` / `lastValue`, so a fire recorded while the
+  form was open is kept; with `enabled` omitted a `once` rule that fired meanwhile stays
+  off (the form never sends `enabled` on an edit; the row's Turn on / Turn off does).
+- `delete_alert` reads the rule and raises the **native confirm** from Rust: title
+  "Delete alert “{SYMBOL} {CONDITION}”?" (e.g. "Delete alert “AAPL Price above 215.00”?"),
+  body "You won't be notified for it any more. Deleting it can't be undone.", buttons
+  "Keep alert" (safe → `cancelled_by_user`, nothing deleted) / "Delete alert". An unknown id
+  succeeds with no dialog.
+- If the rules can't be read at startup the app still starts (error logged, no rules
+  active); `list_alerts` / `save_alert` / `delete_alert` retry the read and return its
+  error until it works (the Alerts screen shows the error with Retry).
 - Engine (`src-tauri/src/alerts.rs`): price kinds compare the snapshot's last trade price
   (else the quote midpoint); `pct_move` compares `session.change_percent` (else computed
   from `previous_close`) by absolute value, so it fires on a move either way; P&L kinds
-  compare the position's `unrealized_pnl` (portfolio: the sum over positions) from the
-  selected account's `position-update`. "Above"/"below" include the threshold. A poll
+  compare the position's `unrealized_pnl` (portfolio: the sum over positions; if any
+  position has no `unrealized_pnl` the total is unknown and the rule isn't evaluated) from
+  the selected account's `position-update`. Rules are evaluated only while the session is
+  `connected`: a poll that lands after a lock / forget / 401 is dropped. "Above"/"below" include the threshold. A poll
   with no data for a rule changes nothing. `once` → disabled when it fires;
   `every_time` → fires again only after a poll where the condition was false. The armed
   flag is memory only: on app start a rule that has fired before starts disarmed (no
   re-fire just because the app restarted while the price is still past the line).
   Saving a rule re-arms it.
 - Enabled price / % move rules subscribe their instruments to the quote poller as owner
-  `"alerts"` (`set_quote_subscriptions` semantics, set from Rust).
+  `"alerts"` (`set_quote_subscriptions` semantics, set from Rust). The poller fetches the
+  alerts owner's ids that no view also shows in **separate chunks** after the views' ones:
+  if those fail, the views' quotes are still emitted and the failure is only logged
+  (nothing retried); if only alert ids are subscribed, the failure backs the poller off.
+- A fire whose rule was deleted meanwhile (no row to record it on) is not delivered.
 - A fire writes `last_fired_at` / `last_value` (`mark_alert_fired`), then emits
   `alert-fired` to the `main` window and, when `notificationsAlerts` is on, shows an OS
   notification titled "InvestPro alert" with the same message. `notificationsAlerts: false`
@@ -413,8 +440,11 @@ type Settings = {
 
 `trayMode` (as built, P5-04): on → a tray / menu-bar icon with "Show InvestPro" and
 "Quit"; closing the main window hides it instead of closing, and the pollers keep
-running while it is hidden (so alerts fire). On macOS clicking the Dock icon also shows it
-again. Off → no icon; closing behaves as before. `update_settings` creates or removes the
+running while it is hidden (so alerts fire). While the main window is hidden (to the
+tray, or minimized) the **quote poller polls only the `"alerts"` owner's instruments**;
+the views' subscriptions stay registered but are skipped, and they poll again at once
+when the window is shown. The portfolio poller keeps running (P&L rules). On macOS
+clicking the Dock icon also shows it again. Off → no icon; closing behaves as before. `update_settings` creates or removes the
 icon at once.
 
 ---
