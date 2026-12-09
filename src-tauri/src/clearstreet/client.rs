@@ -601,6 +601,7 @@ mod tests {
             (Method::PATCH, "/v1/accounts/1/orders/abc"),
             (Method::DELETE, "/v1/accounts/1/orders/abc"),
             (Method::POST, "/v1/accounts/1/positions/instructions"),
+            (Method::DELETE, "/v1/accounts/1/positions/instructions/abc"),
         ];
         for (method, path) in cases {
             let err = c

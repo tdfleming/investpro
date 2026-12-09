@@ -82,8 +82,9 @@ fn segments(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// True for the five order-changing endpoints of SAFETY.md S-1. `POST …/orders/preview`
-/// sends nothing and is not included. `path` may carry a query string.
+/// True for the order-changing endpoints of SAFETY.md S-1 (orders and option
+/// instructions, including `DELETE …/positions/instructions/{id}`). `POST
+/// …/orders/preview` sends nothing and is not included. `path` may carry a query string.
 ///
 /// Errs on the side of "mutation": empty segments (`//`) are ignored, and each segment is
 /// percent-decoded and lower-cased before matching. `HttpClient` also runs this on the
@@ -97,6 +98,12 @@ pub fn is_order_mutation(method: &Method, path: &str) -> bool {
             *id != "preview" && (*method == Method::PATCH || *method == Method::DELETE)
         }
         ["v1", "accounts", _, "positions", "instructions"] => *method == Method::POST,
+        // `DELETE …/positions/instructions/{id}` cancels an instruction (the spec has no
+        // PATCH/PUT there; they would change one too, so they count as well).
+        ["v1", "accounts", _, "positions", "instructions", _] => matches!(
+            *method,
+            Method::DELETE | Method::PATCH | Method::PUT | Method::POST
+        ),
         _ => false,
     }
 }
@@ -152,6 +159,25 @@ mod tests {
         assert!(is_order_mutation(
             &Method::POST,
             "/v1/accounts/19816/positions/instructions"
+        ));
+        for method in [Method::DELETE, Method::PATCH, Method::PUT] {
+            assert!(
+                is_order_mutation(&method, "/v1/accounts/19816/positions/instructions/abc-1"),
+                "{method}"
+            );
+        }
+        assert!(is_order_mutation(
+            &Method::DELETE,
+            "/V1/accounts/19816//positions/Instructions/%61bc?x=1"
+        ));
+        // Reading instructions is not a mutation.
+        assert!(!is_order_mutation(
+            &Method::GET,
+            "/v1/accounts/19816/positions/instructions"
+        ));
+        assert!(!is_order_mutation(
+            &Method::GET,
+            "/v1/accounts/19816/positions/instructions/abc-1"
         ));
     }
 
