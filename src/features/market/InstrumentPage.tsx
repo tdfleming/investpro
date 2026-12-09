@@ -1,15 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorState, Skeleton } from "../../components";
-import { getInstrument } from "../../lib/ipc";
+import { exchangeName } from "../../lib/exchanges";
+import { getBorrowRate, getInstrument } from "../../lib/ipc";
 import { toAppError, type Instrument, type Side } from "../../lib/types";
 import { useTicketStore } from "../orders/useTicketStore";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
-import { instrumentBadges } from "./instrument";
+import { borrowLine, instrumentBadges, showsBorrowLine } from "./instrument";
 import { OpenChartButton } from "./OpenChartButton";
 import { QuoteBlock } from "./QuoteBlock";
 
 export const instrumentKey = (id: string) => ["instrument", id] as const;
+export const borrowRateKey = (id: string) => ["borrow-rate", id] as const;
 
 /**
  * Instrument page (`/instrument/:id`, UI_SPEC §5.5): header (symbol, name, exchange,
@@ -70,6 +72,28 @@ function HeaderSkeleton() {
   );
 }
 
+/**
+ * "Easy to borrow · borrow rate 0.25%" under the badges, for shortable stocks only. The
+ * rate comes from `get_borrow_rate` (a percent string, never parsed); while it loads, or
+ * when there is none or the call fails, the rate part is left out.
+ */
+function BorrowLine({ inst }: { inst: Instrument }) {
+  const shown = showsBorrowLine(inst);
+  const rate = useQuery({
+    queryKey: borrowRateKey(inst.id),
+    queryFn: () => getBorrowRate(inst.id),
+    enabled: shown,
+    staleTime: 5 * 60_000,
+  });
+  const text = borrowLine(inst, rate.data);
+  if (!text) return null;
+  return (
+    <p data-testid="borrow-line" className="text-[13px] text-text-2">
+      {text}
+    </p>
+  );
+}
+
 /** UI_SPEC §5.5 header: symbol (mono 22/600), name, exchange, badges. */
 export function InstrumentHeader({ inst }: { inst: Instrument }) {
   const badges = instrumentBadges(inst);
@@ -83,9 +107,9 @@ export function InstrumentHeader({ inst }: { inst: Instrument }) {
           {inst.symbol}
         </h1>
         {inst.name && <span className="text-[14px] text-text-2">{inst.name}</span>}
-        <span className="text-[13px] text-muted">
+        <span className="text-[13px] text-muted" title={inst.venue}>
           <span className="sr-only">Exchange: </span>
-          {inst.venue}
+          {exchangeName(inst.venue)}
         </span>
       </div>
       {badges.length > 0 && (
@@ -97,6 +121,7 @@ export function InstrumentHeader({ inst }: { inst: Instrument }) {
           ))}
         </ul>
       )}
+      <BorrowLine inst={inst} />
     </header>
   );
 }

@@ -209,12 +209,14 @@ pub fn navigation_allowed(url: &url::Url) -> bool {
 /// common exchange names are both accepted, case-insensitively.
 ///
 /// The Nasdaq market-tier MICs (`XNGS`, `XNMS`, `XNCM`) map to `NASDAQ` like `XNAS`: the
-/// API spec's own `Instrument.venue` example is `XNMS`.
+/// API spec's own `Instrument.venue` example is `XNMS`. `XASE` (NYSE American, formerly
+/// AMEX) uses TradingView's `AMEX` prefix, as NYSE Arca does.
 pub fn tv_prefix(exchange: &str) -> Option<&'static str> {
     match exchange.trim().to_ascii_uppercase().as_str() {
         "XNAS" | "XNGS" | "XNMS" | "XNCM" | "NASDAQ" => Some("NASDAQ"),
         "XNYS" | "NYSE" => Some("NYSE"),
         "ARCX" | "NYSE ARCA" | "NYSEARCA" | "ARCA" => Some("AMEX"),
+        "XASE" | "AMEX" | "NYSE AMERICAN" => Some("AMEX"),
         "BATS" | "CBOE BZX" | "BZX" => Some("BATS"),
         _ => None,
     }
@@ -467,13 +469,16 @@ mod tests {
             ("NYSE", "NYSE"),
             ("ARCX", "AMEX"),
             ("NYSE Arca", "AMEX"),
+            ("XASE", "AMEX"),
+            ("AMEX", "AMEX"),
+            ("NYSE American", "AMEX"),
             ("BATS", "BATS"),
             ("Cboe BZX", "BATS"),
         ] {
             assert_eq!(tv_prefix(venue), Some(prefix), "{venue}");
         }
-        // XASE (NYSE American) and BATO (Cboe options) aren't in the TASKS.md list.
-        for unknown in ["", "XLON", "BATO", "OTC", "XASE", "NASDAQ:"] {
+        // BATO (Cboe options) isn't a stock listing venue; options chart their underlying.
+        for unknown in ["", "XLON", "BATO", "OTC", "NASDAQ:"] {
             assert_eq!(tv_prefix(unknown), None, "{unknown:?}");
         }
     }

@@ -274,6 +274,8 @@ export type Settings = {
   trayMode: boolean;
   omniDockWidth: number;
   selectedAccountId?: number;
+  /** Watchlist shown in the dashboard right rail; first watchlist when absent or deleted. */
+  railWatchlistId?: string;
 };
 
 export type SettingsPatch = Partial<Settings>;

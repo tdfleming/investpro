@@ -1,6 +1,10 @@
 // Display helpers shared by the search box and the instrument page.
 import type { BadgeTone } from "../../components";
+import { fmtPrice } from "../../lib/format";
 import type { Instrument, SecurityType } from "../../lib/types";
+
+/** What the formatters return for an unparseable value. */
+const DASH = "—";
 
 const TYPE_LABEL: Record<SecurityType, string> = {
   COMMON_STOCK: "Stock",
@@ -35,6 +39,31 @@ export function instrumentBadges(inst: Instrument): InstrumentBadge[] {
   if (inst.is_marginable) badges.push({ label: "MARGINABLE", tone: "outline" });
   if (inst.is_fractionable) badges.push({ label: "FRACTIONABLE", tone: "outline" });
   return badges;
+}
+
+/**
+ * Whether the instrument page shows a borrow line: a stock ClearStreet marks easy or hard
+ * to borrow that isn't short-prohibited. Unknown shortability (`null`) shows nothing.
+ */
+export function showsBorrowLine(inst: Instrument): boolean {
+  return (
+    inst.instrument_type !== "OPTION" &&
+    !inst.is_short_prohibited &&
+    (inst.shortable_attribute === "EASY_TO_BORROW" || inst.shortable_attribute === "HARD_TO_BORROW")
+  );
+}
+
+/**
+ * Borrow line (UI_SPEC §6 short callout wording): "Easy to borrow · borrow rate 0.25%".
+ * `rate` is the percent string from `get_borrow_rate` ("0.25" means 0.25%), formatted as a
+ * string and never parsed to a number. No rate (or an unparseable one) omits the rate part.
+ * Returns null when the instrument gets no borrow line.
+ */
+export function borrowLine(inst: Instrument, rate: string | null | undefined): string | null {
+  if (!showsBorrowLine(inst)) return null;
+  const label = inst.shortable_attribute === "EASY_TO_BORROW" ? "Easy to borrow" : "Hard to borrow";
+  const formatted = rate ? fmtPrice(rate) : DASH;
+  return formatted === DASH ? label : `${label} · borrow rate ${formatted}%`;
 }
 
 /** Path of the instrument page for an id (UUID, ticker or OSI symbol, kept exact). */
