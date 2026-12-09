@@ -127,6 +127,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     })));
 
+    // "Alerts paused" (tray mode): one OS notification per pause episode while the window
+    // is hidden and alert checking stops (session or 429). Respects notificationsAlerts.
+    let pause_handle = handle.clone();
+    let pause_settings = settings.clone();
+    let alert_pause = Arc::new(alerts::AlertsPauseNotifier::new(Arc::new(move || {
+        if !pause_settings.get().notifications_alerts {
+            return;
+        }
+        use tauri_plugin_notification::NotificationExt as _;
+        if let Err(e) = pause_handle
+            .notification()
+            .builder()
+            .title(alerts::PAUSED_TITLE)
+            .body(alerts::PAUSED_MESSAGE)
+            .show()
+        {
+            tracing::warn!(error = %e, "couldn't show the alerts-paused notification");
+        }
+    })));
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
@@ -141,11 +161,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // session change disarms them and drops in-flight results (alerts.rs).
     let alerts_cell: Arc<OnceLock<Arc<alerts::AlertService>>> = Arc::new(OnceLock::new());
     let emit_alerts = alerts_cell.clone();
+    let emit_pause = alert_pause.clone();
     let emit: Emitter = Arc::new(move |state| {
         session::apply_state_effects(state, &emit_pollers, &emit_live);
         if let Some(alerts) = emit_alerts.get() {
             alerts.observe_session(state);
         }
+        emit_pause.observe_session(state, emit_pollers.runs_hidden());
         emit_previews.observe_session(state);
         emit_replaces.observe_session(state);
         emit_omni.observe_session(state);
@@ -222,7 +244,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = reconciler_cell.set(reconciler.clone());
 
     let rl_handle = handle.clone();
+    let rl_pause = alert_pause.clone();
+    let rl_pollers = pollers.clone();
     api.set_on_rate_limited(Arc::new(move |pause| {
+        rl_pause.paused(alerts::PauseReason::RateLimited, rl_pollers.runs_hidden());
         let event = session::rate_limited_event(chrono::Utc::now(), pause);
         if let Err(e) = rl_handle.emit("rate-limited", event) {
             tracing::warn!(error = %e, "couldn't emit rate-limited");
@@ -274,11 +299,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let portfolio_handle = handle.clone();
     let portfolio_session = session.clone();
     let portfolio_alerts = alerts.clone();
+    let portfolio_pause = alert_pause.clone();
     pollers::portfolio::register_portfolio_poller(
         &pollers,
         api.clone(),
         Arc::new(move || portfolio_session.selected_account_id()),
         Arc::new(move |update| {
+            portfolio_pause.poll_succeeded();
             portfolio_alerts.on_positions(&update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
@@ -303,11 +330,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let quotes_handle = handle.clone();
     let quotes_alerts = alerts.clone();
+    let quotes_pause = alert_pause.clone();
     pollers::quotes::register_quote_poller(
         &pollers,
         api.clone(),
         quotes.clone(),
         Arc::new(move |event| {
+            quotes_pause.poll_succeeded();
             quotes_alerts.on_market_data(&event.snapshots);
             if let Err(e) = quotes_handle.emit("market-data", event) {
                 tracing::warn!(error = %e, "couldn't emit market-data");
@@ -337,6 +366,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         quotes,
         omni,
         alerts,
+        alert_pause,
         uses_key_file,
     });
     Ok(())

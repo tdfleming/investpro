@@ -563,7 +563,9 @@ live trading off. Use the tray icon to show InvestPro again or quit." Hiding the
 the tray switches live trading off (SAFETY.md §7; the top-bar toggle shows off through the
 usual `live-trading-changed`); showing the window again leaves it off. Expiry-day reminders join this card in P6-05. Tray menu items: "Show InvestPro",
 "Quit"; tooltip "InvestPro". Notification title "InvestPro alert", body = the alert
-message (e.g. "AAPL is at 215.10, above 215.00.").
+message (e.g. "AAPL is at 215.10, above 215.00."). While hidden in tray mode, if alert
+checking stops (key expired / revoked, locked, no key, rate limited) one notification per
+pause: title "InvestPro", body "Alerts paused: reconnect InvestPro" (IPC.md `trayMode`).
 
 ---
 

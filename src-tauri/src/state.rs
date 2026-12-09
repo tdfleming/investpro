@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::alerts::AlertService;
+use crate::alerts::{AlertService, AlertsPauseNotifier};
 use crate::clearstreet::HttpClient;
 use crate::db::Db;
 use crate::omni::poller::OmniPoller;
@@ -40,6 +40,8 @@ pub struct AppState {
     pub omni: Arc<OmniPoller>,
     /// Client-side alert rules engine (P5-03).
     pub alerts: Arc<AlertService>,
+    /// One "Alerts paused" OS notification per pause episode while hidden in tray mode.
+    pub alert_pause: Arc<AlertsPauseNotifier>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

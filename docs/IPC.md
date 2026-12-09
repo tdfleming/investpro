@@ -457,7 +457,13 @@ tray, or minimized) the **quote poller polls only the `"alerts"` owner's instrum
 the views' subscriptions stay registered but are skipped, and they poll again at once
 when the window is shown. The portfolio poller keeps running (P&L rules). Hiding the
 window to the tray also switches live trading off (SAFETY.md §7; `live-trading-changed`
-is emitted); showing it again leaves it off. On macOS
+is emitted); showing it again leaves it off. While hidden in tray mode, when alert
+checking stops because the session leaves `connected` (401 / expired, locked, needs
+passphrase, no key) or the client backs off after a 429, Rust sends **one** OS
+notification (title "InvestPro", body "Alerts paused: reconnect InvestPro"; only when
+`notificationsAlerts` is on) per pause episode; hiding the window while already paused
+sends it too. The episode ends when polling resumes (`connected` again; for a 429, the
+next successful quote / portfolio poll). On macOS
 clicking the Dock icon also shows it again. Off → no icon; closing behaves as before. `update_settings` creates or removes the
 icon at once.
 
