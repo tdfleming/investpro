@@ -35,6 +35,9 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   - `GME` — `HARD_TO_BORROW`, `short_sale_restricted: true`
   - `NOSH` — `NOT_SHORTABLE`, `short_sale_restricted: null`
   - `PROH` — `EASY_TO_BORROW` with `is_short_prohibited: true`
+- **Borrow rates** (`/v1/locates/rates/{id or symbol}`, a decimal fraction as in the spec):
+  `AAPL` `0.0025`, `XLE` `0.0030`, `TSLA` `0.0040`, `GME` `0.4500`; other seeded instruments
+  answer 404 ("no rate cached"); unknown ones go to Prism.
 - **TSLA option chain** (served at `/v1/instruments/options/contracts` and chain-mode
   `/v1/market-data/snapshot?underlying_instrument_id=…&expiry=…`): expiries `2027-01-15` and
   `2027-02-19`, strikes 230–270, calls and puts, each with a snapshot (quote, last, delta, OI).

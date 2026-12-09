@@ -1968,4 +1968,110 @@ mod tests {
         );
         assert!(store.begin_submit(&second, ACCOUNT).is_ok());
     }
+
+    /// TESTING.md §6 step 5 over HTTP against the local mock (`pnpm mock`, port 4011), with
+    /// the real client and rate limiter. Ignored by default (needs the mock running):
+    /// `cargo test mock_smoke -- --ignored`. Only GETs and `POST …/orders/preview` (which
+    /// sends nothing); never compiled into a prod-feature build, never pointed elsewhere.
+    #[cfg(not(feature = "prod"))]
+    #[tokio::test]
+    #[ignore = "needs `pnpm mock` on localhost:4011"]
+    async fn mock_smoke_step5_shorts_over_http() {
+        use crate::clearstreet::client::HttpClient;
+        use crate::clearstreet::rate_limit::RateLimiter;
+        use crate::orders::BlockReason;
+        use secrecy::SecretString;
+
+        assert_eq!(crate::config::BASE_URL, "http://localhost:4011");
+        // Another local mock port may be given (e.g. when 4011 is taken), but only a
+        // loopback http:// URL: this test never talks to anything else.
+        let base = std::env::var("INVESTPRO_SMOKE_MOCK_URL")
+            .unwrap_or_else(|_| crate::config::BASE_URL.to_string());
+        assert!(
+            base.starts_with("http://localhost:") || base.starts_with("http://127.0.0.1:"),
+            "local mock only: {base}"
+        );
+        let api = HttpClient::new(
+            &base,
+            Arc::new(|| Some(SecretString::from("mock-key".to_string()))),
+            Arc::new(RateLimiter::default()),
+        )
+        .expect("client");
+        const MARGIN: i64 = 19816;
+        const CASH: i64 = 22070;
+        let validate = |account: i64, d: OrderDraft| {
+            let api = &api;
+            async move {
+                validate_order(api, &ContextCache::new(), account, &d, Utc::now())
+                    .await
+                    .expect("validate")
+            }
+        };
+
+        // SELL 100 XLE while short 40: adds a short of 100, allowed, with Rule 201 (seeded
+        // false) and the borrow rate (0.0030 → 0.3 %).
+        let v = validate(MARGIN, draft("d1", "XLE", Side::Sell, "100")).await;
+        let s = v.short.clone().expect("analysis");
+        assert!(v.ok && s.allowed, "{v:?}");
+        assert_eq!((s.short_qty, s.close_qty), (dec!(100), dec!(0)));
+        assert_eq!(s.rule201, Some(false));
+        assert_eq!(s.borrow_rate, Some(dec!(0.3)));
+        let (store, _) = store();
+        let deps = PreviewDeps {
+            api: &api,
+            store: &store,
+            db: None,
+        };
+        let res = preview_batch(
+            &deps,
+            MARGIN,
+            &[draft("d1", "XLE", Side::Sell, "100")],
+            Utc::now(),
+        )
+        .await
+        .expect("preview");
+        assert_eq!(res.entries.len(), 1);
+        let batch = store.begin_submit(&res.token, MARGIN).expect("stored");
+        assert_eq!(
+            batch.orders[0].request.position_intent,
+            Some(PositionIntent::Open)
+        );
+        store.cancel_submit(&res.token);
+
+        // SELL 10 GME: hard to borrow → blocked, in validate and in preview.
+        let v = validate(MARGIN, draft("d2", "GME", Side::Sell, "10")).await;
+        assert_eq!(
+            v.short.expect("analysis").block_reason,
+            Some(BlockReason::HardToBorrow)
+        );
+        let err = preview_batch(
+            &deps,
+            MARGIN,
+            &[draft("d2", "GME", Side::Sell, "10")],
+            Utc::now(),
+        )
+        .await
+        .expect_err("blocked");
+        assert_eq!(
+            err.message,
+            "Can't short GME: it's hard to borrow (locates aren't supported)."
+        );
+
+        // Account 22070 (cash): any short blocked.
+        let v = validate(CASH, draft("d3", "XLE", Side::Sell, "1")).await;
+        assert_eq!(
+            v.short.expect("analysis").block_reason,
+            Some(BlockReason::CashAccount)
+        );
+
+        // Selling the seeded option contract beyond the 2 held long is writing.
+        let osi = "TSLA  270115C00250000";
+        let v = validate(MARGIN, draft("d4", osi, Side::Sell, "3")).await;
+        assert_eq!(
+            v.short.expect("analysis").block_reason,
+            Some(BlockReason::OptionWriting)
+        );
+        let v = validate(MARGIN, draft("d5", osi, Side::Sell, "2")).await;
+        assert!(v.ok && v.short.is_none(), "{v:?}");
+    }
 }

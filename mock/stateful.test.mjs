@@ -1534,3 +1534,72 @@ describe("moving prices for alerts (P5-03)", () => {
     assert.match(bad.json.error.message, /prices must be one of static, ramp_up, ramp_down/);
   });
 });
+
+describe("short selling data (P6-03, TESTING.md §6 step 5)", () => {
+  it("serves cached borrow rates as fractions, by id or symbol; 404 when none is cached", async () => {
+    const { handler } = createMockHandler({
+      proxy: () => assert.fail("seeded instruments are not proxied"),
+    });
+    const xle = await invoke(handler, {
+      url: `/v1/locates/rates/${INSTRUMENT_IDS.XLE}`,
+      headers: AUTH,
+    });
+    assert.equal(xle.status, 200);
+    assert.equal(xle.json.data.instrument_id, INSTRUMENT_IDS.XLE);
+    assert.equal(xle.json.data.rate, "0.0030");
+
+    const bySymbol = await invoke(handler, { url: "/v1/locates/rates/GME", headers: AUTH });
+    assert.equal(bySymbol.status, 200);
+    assert.equal(bySymbol.json.data.instrument_id, INSTRUMENT_IDS.GME);
+
+    const none = await invoke(handler, {
+      url: `/v1/locates/rates/${INSTRUMENT_IDS.NOSH}`,
+      headers: AUTH,
+    });
+    assert.equal(none.status, 404);
+    assert.equal(none.json.error.code, 404);
+  });
+
+  it("proxies borrow rates of unknown instruments to Prism", async () => {
+    let proxied = 0;
+    const { handler } = createMockHandler({
+      proxy: (_req, res) => {
+        proxied += 1;
+        res.writeHead(200);
+        res.end("{}");
+      },
+    });
+    await invoke(handler, { url: "/v1/locates/rates/NOPE", headers: AUTH });
+    assert.equal(proxied, 1);
+  });
+
+  it("seeds the smoke-test facts: XLE short, Rule 201 per snapshot, 22070 cash", async () => {
+    const { handler } = createMockHandler();
+    const snaps = await invoke(handler, {
+      url: `/v1/market-data/snapshot?instrument_ids=${INSTRUMENT_IDS.XLE},${INSTRUMENT_IDS.GME},${INSTRUMENT_IDS.NOSH}`,
+      headers: AUTH,
+    });
+    const rule201 = Object.fromEntries(
+      snaps.json.data.map((s) => [s.symbol, s.short_sale_restricted]),
+    );
+    assert.deepEqual(rule201, { XLE: false, GME: true, NOSH: null });
+
+    const xle = await invoke(handler, {
+      url: `/v1/instruments/${INSTRUMENT_IDS.XLE}`,
+      headers: AUTH,
+    });
+    assert.equal(xle.json.data.shortable_attribute, "EASY_TO_BORROW");
+    assert.equal(xle.json.data.is_short_prohibited, false);
+
+    const positions = await invoke(handler, {
+      url: "/v1/accounts/19816/positions",
+      headers: AUTH,
+    });
+    const xlePos = positions.json.data.find((p) => p.symbol === "XLE");
+    assert.equal(xlePos.position_type, "SHORT");
+    assert.equal(xlePos.quantity, "-40");
+
+    const cash = await invoke(handler, { url: "/v1/accounts/22070/balances", headers: AUTH });
+    assert.equal(cash.json.data.margin_type, "NONE");
+  });
+});

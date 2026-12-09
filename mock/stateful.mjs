@@ -594,6 +594,26 @@ export function createMockHandler({
       return false;
     }
 
+    // GET /v1/locates/rates/{instrument_id} (seeded instruments: their cached rate, or 404
+    // "no rate cached" like the real API; unknown instruments go to Prism)
+    if (
+      method === "GET" &&
+      segs.length === 4 &&
+      segs[0] === "v1" &&
+      segs[1] === "locates" &&
+      segs[2] === "rates"
+    ) {
+      const inst = findInstrument(segs[3]);
+      if (!inst) return false;
+      const rate = state.borrowRates[inst.id];
+      if (rate) {
+        sendJson(res, 200, envelope(rate));
+      } else {
+        sendApiError(res, 404, `No locate rate cached for ${inst.symbol}`);
+      }
+      return true;
+    }
+
     // GET /v1/market-data/snapshot (seeded IDs and seeded chains; anything else goes to Prism)
     if (
       method === "GET" &&
