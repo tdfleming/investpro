@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod chart;
 pub mod clearstreet;
 pub mod commands;
@@ -16,6 +17,7 @@ pub mod settings;
 pub mod state;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod tray;
 
 use std::sync::{Arc, OnceLock};
 
@@ -231,13 +233,45 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
+
+    // Alerts engine (P5-03): checks rules on every quote / portfolio poll. Fires are sent
+    // to the main window as `alert-fired` plus an OS notification (if the setting is on).
+    // It only notifies: it has no API client and never touches an order.
+    let alert_handle = handle.clone();
+    let alert_settings = settings.clone();
+    let alerts = Arc::new(alerts::AlertService::load(
+        db.clone(),
+        Arc::new(move |event| {
+            if alert_settings.get().notifications_alerts {
+                use tauri_plugin_notification::NotificationExt as _;
+                if let Err(e) = alert_handle
+                    .notification()
+                    .builder()
+                    .title(alerts::NOTIFICATION_TITLE)
+                    .body(&event.message)
+                    .show()
+                {
+                    tracing::warn!(error = %e, "couldn't show alert notification");
+                }
+            }
+            if let Err(e) = alert_handle.emit_to("main", "alert-fired", event) {
+                tracing::warn!(error = %e, "couldn't emit alert-fired");
+            }
+        }),
+        quotes.clone(),
+        pollers.clone(),
+    )?);
+
     let portfolio_handle = handle.clone();
     let portfolio_session = session.clone();
+    let portfolio_alerts = alerts.clone();
     pollers::portfolio::register_portfolio_poller(
         &pollers,
         api.clone(),
         Arc::new(move || portfolio_session.selected_account_id()),
         Arc::new(move |update| {
+            portfolio_alerts.on_positions(&update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }
@@ -259,13 +293,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
-    let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
     let quotes_handle = handle.clone();
+    let quotes_alerts = alerts.clone();
     pollers::quotes::register_quote_poller(
         &pollers,
         api.clone(),
         quotes.clone(),
         Arc::new(move |event| {
+            quotes_alerts.on_market_data(&event.snapshots);
             if let Err(e) = quotes_handle.emit("market-data", event) {
                 tracing::warn!(error = %e, "couldn't emit market-data");
             }
@@ -273,6 +308,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     pollers::omni::register_omni_poller(&pollers, api.clone(), omni.clone());
+
+    // Tray mode (P5-04): the icon exists only while the setting is on.
+    if let Err(e) = tray::sync(&handle, settings.get().tray_mode) {
+        tracing::warn!(error = %e, "couldn't create the tray icon");
+    }
 
     app.manage(AppState {
         session,
@@ -288,6 +328,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         pollers,
         quotes,
         omni,
+        alerts,
         uses_key_file,
     });
     Ok(())
@@ -315,6 +356,14 @@ pub fn run() {
                 return;
             };
             match event {
+                // Tray mode (P5-04): closing hides the window; pollers keep running.
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if tray::close_action(state.settings.get().tray_mode)
+                        == tray::CloseAction::HideToTray =>
+                {
+                    api.prevent_close();
+                    tray::hide_main(window);
+                }
                 tauri::WindowEvent::Focused(true) => state.pollers.set_window_hidden(false),
                 tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_) => {
                     let hidden = !window.is_visible().unwrap_or(true)
@@ -379,9 +428,20 @@ pub fn run() {
             commands::omni::omni_cancel,
             commands::omni::omni_feedback,
             commands::omni::omni_action_to_drafts,
+            commands::alerts::list_alerts,
+            commands::alerts::save_alert,
+            commands::alerts::delete_alert,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _event| {
+            // macOS: clicking the Dock icon while the window is hidden to the tray brings
+            // it back (P5-04).
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show_main(_app);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -453,9 +513,25 @@ mod capability_tests {
     fn main_window_gets_no_plugin_permissions() {
         let main = capability(include_str!("../capabilities/main.json"));
         assert_eq!(main["windows"], serde_json::json!(["main"]));
-        for p in permissions(&main) {
+        // `core:default` minus `core:tray:default`: the tray icon (P5-04) is built from
+        // Rust only, so the webview can't add or remove tray icons.
+        const CORE: &[&str] = &[
+            "core:path:default",
+            "core:event:default",
+            "core:window:default",
+            "core:webview:default",
+            "core:app:default",
+            "core:image:default",
+            "core:resources:default",
+            "core:menu:default",
+        ];
+        let perms = permissions(&main);
+        for core in CORE {
+            assert!(perms.iter().any(|p| p == core), "missing {core}");
+        }
+        for p in perms {
             assert!(
-                p == "core:default" || p.starts_with("allow-"),
+                CORE.contains(&p.as_str()) || p.starts_with("allow-"),
                 "unexpected permission {p}"
             );
         }

@@ -46,6 +46,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub async fn update_settings(
     patch: SettingsPatch,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Settings, AppError> {
     let settings = state.settings.clone();
@@ -54,6 +55,15 @@ pub async fn update_settings(
         .await
         .map_err(|e| AppError::internal(format!("Background task failed: {e}")))??;
     state.pollers.set_tray_mode(updated.tray_mode);
+    // Tray icon on/off (P5-04). Building it waits for the main thread: keep that off the
+    // async runtime. A failure leaves the setting saved and is only logged.
+    let tray_mode = updated.tray_mode;
+    let synced = tokio::task::spawn_blocking(move || crate::tray::sync(&app, tray_mode)).await;
+    match synced {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "couldn't update the tray icon"),
+        Err(e) => tracing::warn!(error = %e, "tray icon task failed"),
+    }
     Ok(updated)
 }
 
