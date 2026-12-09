@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { snapshotKey } from "../../lib/events";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
+import type { Settings } from "../../lib/types";
 import { flushQuoteSubscriptions } from "../../lib/useQuotes";
 import {
   AAPL_ID,
@@ -23,8 +24,26 @@ vi.mock("../../lib/ipc", () => ({
   getExecutions: vi.fn(() => Promise.resolve({ items: [] })),
   listWatchlists: vi.fn(),
   getWatchlist: vi.fn(),
+  getSettings: vi.fn(),
+  updateSettings: vi.fn(),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
 }));
+
+const SETTINGS: Settings = {
+  density: "compact",
+  defaultOrderType: "LIMIT",
+  defaultTif: "DAY",
+  notificationsAlerts: true,
+  notificationsExpiry: true,
+  trayMode: false,
+  omniDockWidth: 460,
+};
+
+/** getWatchlist answering per id from ENTRIES. */
+function detailsById(id: string) {
+  const entry = ENTRIES.find((w) => w.id === id) ?? ENTRIES[0];
+  return Promise.resolve(detail({ ...entry }));
+}
 
 function renderRail() {
   const client = createQueryClient();
@@ -46,7 +65,60 @@ describe("RightRail watchlist", () => {
   beforeEach(() => {
     vi.mocked(ipc.listWatchlists).mockReset();
     vi.mocked(ipc.getWatchlist).mockReset();
+    vi.mocked(ipc.getSettings).mockReset().mockResolvedValue(SETTINGS);
+    vi.mocked(ipc.updateSettings)
+      .mockReset()
+      .mockImplementation((patch) => Promise.resolve({ ...SETTINGS, ...patch }));
     vi.mocked(ipc.setQuoteSubscriptions).mockClear();
+  });
+
+  it("opens on the saved watchlist and saves a new choice", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.listWatchlists).mockResolvedValue(ENTRIES);
+    vi.mocked(ipc.getWatchlist).mockImplementation(detailsById);
+    vi.mocked(ipc.getSettings).mockResolvedValue({ ...SETTINGS, railWatchlistId: "w2" });
+    renderRail();
+
+    expect(await screen.findByRole("list", { name: "Watchlist Energy" })).toBeInTheDocument();
+    const select = screen.getByRole("combobox", { name: "Choose watchlist" });
+    expect(select).toHaveValue("w2");
+    expect(ipc.getWatchlist).not.toHaveBeenCalledWith("w1");
+
+    await user.selectOptions(select, "w1");
+    expect(await screen.findByRole("list", { name: "Watchlist Tech" })).toBeInTheDocument();
+    expect(ipc.updateSettings).toHaveBeenCalledWith({ railWatchlistId: "w1" });
+    expect(screen.getByRole("link", { name: "View all" })).toHaveAttribute(
+      "href",
+      "/watchlists/w1",
+    );
+  });
+
+  it("falls back to the first watchlist when the saved one was deleted", async () => {
+    vi.mocked(ipc.listWatchlists).mockResolvedValue(ENTRIES);
+    vi.mocked(ipc.getWatchlist).mockImplementation(detailsById);
+    vi.mocked(ipc.getSettings).mockResolvedValue({ ...SETTINGS, railWatchlistId: "gone" });
+    renderRail();
+    expect(await screen.findByRole("list", { name: "Watchlist Tech" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Choose watchlist" })).toHaveValue("w1");
+    expect(ipc.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the first watchlist when settings can't be read", async () => {
+    vi.mocked(ipc.listWatchlists).mockResolvedValue(ENTRIES);
+    vi.mocked(ipc.getWatchlist).mockImplementation(detailsById);
+    vi.mocked(ipc.getSettings).mockRejectedValue({ kind: "internal", message: "nope" });
+    renderRail();
+    expect(await screen.findByRole("list", { name: "Watchlist Tech" })).toBeInTheDocument();
+  });
+
+  it("shows no picker and reads no settings with a single watchlist", async () => {
+    vi.mocked(ipc.listWatchlists).mockResolvedValue([ENTRIES[0]]);
+    vi.mocked(ipc.getWatchlist).mockImplementation(detailsById);
+    renderRail();
+    expect(await screen.findByRole("list", { name: "Watchlist Tech" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.getByText("Tech")).toBeInTheDocument();
+    expect(ipc.getSettings).not.toHaveBeenCalled();
   });
 
   it("shows a skeleton while loading", () => {

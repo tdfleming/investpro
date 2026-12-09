@@ -47,6 +47,10 @@ pub struct Settings {
     pub omni_dock_width: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_account_id: Option<i64>,
+    /// Watchlist id shown in the dashboard right rail. The UI falls back to the first
+    /// watchlist when it's absent or the list was deleted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rail_watchlist_id: Option<String>,
 }
 
 impl Default for Settings {
@@ -60,6 +64,7 @@ impl Default for Settings {
             tray_mode: false,
             omni_dock_width: OMNI_DOCK_DEFAULT,
             selected_account_id: None,
+            rail_watchlist_id: None,
         }
     }
 }
@@ -77,6 +82,7 @@ pub struct SettingsPatch {
     pub tray_mode: Option<bool>,
     pub omni_dock_width: Option<u32>,
     pub selected_account_id: Option<i64>,
+    pub rail_watchlist_id: Option<String>,
 }
 
 // Field keys, shared by load and save so they can't drift.
@@ -88,6 +94,14 @@ const K_EXPIRY: &str = "notificationsExpiry";
 const K_TRAY: &str = "trayMode";
 const K_DOCK: &str = "omniDockWidth";
 const K_ACCOUNT: &str = "selectedAccountId";
+const K_RAIL_WATCHLIST: &str = "railWatchlistId";
+
+/// Longest watchlist id we store (ClearStreet ids are UUIDs, 36 characters).
+const MAX_WATCHLIST_ID_LEN: usize = 128;
+
+fn is_valid_watchlist_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= MAX_WATCHLIST_ID_LEN && !id.chars().any(char::is_control)
+}
 
 fn is_valid_order_type(t: OrderType) -> bool {
     !matches!(t, OrderType::Other)
@@ -131,6 +145,9 @@ pub fn from_stored(map: &Map<String, Value>) -> Settings {
         omni_dock_width: field(map, K_DOCK, |w| is_valid_dock_width(*w))
             .unwrap_or(d.omni_dock_width),
         selected_account_id: field(map, K_ACCOUNT, |id: &i64| *id > 0),
+        rail_watchlist_id: field(map, K_RAIL_WATCHLIST, |id: &String| {
+            is_valid_watchlist_id(id)
+        }),
     }
 }
 
@@ -147,6 +164,10 @@ fn to_stored(s: &Settings) -> Vec<(&'static str, Option<Value>)> {
         (K_TRAY, Some(Value::Bool(s.tray_mode))),
         (K_DOCK, Some(Value::from(s.omni_dock_width))),
         (K_ACCOUNT, s.selected_account_id.map(Value::from)),
+        (
+            K_RAIL_WATCHLIST,
+            s.rail_watchlist_id.clone().map(Value::from),
+        ),
     ]
 }
 
@@ -174,6 +195,16 @@ pub fn apply_patch(current: &Settings, patch: &SettingsPatch) -> Result<Settings
     }
     if patch.selected_account_id.is_some_and(|id| id <= 0) {
         errors.insert(K_ACCOUNT.to_string(), "Invalid account.".to_string());
+    }
+    if patch
+        .rail_watchlist_id
+        .as_deref()
+        .is_some_and(|id| !is_valid_watchlist_id(id))
+    {
+        errors.insert(
+            K_RAIL_WATCHLIST.to_string(),
+            "Invalid watchlist.".to_string(),
+        );
     }
     if !errors.is_empty() {
         return Err(AppError::validation(errors));
@@ -203,6 +234,9 @@ pub fn apply_patch(current: &Settings, patch: &SettingsPatch) -> Result<Settings
     }
     if let Some(v) = patch.selected_account_id {
         next.selected_account_id = Some(v);
+    }
+    if let Some(v) = &patch.rail_watchlist_id {
+        next.rail_watchlist_id = Some(v.clone());
     }
     Ok(next)
 }
@@ -285,7 +319,7 @@ impl SettingsService {
     }
 }
 
-const ALL_KEYS: [&str; 8] = [
+const ALL_KEYS: [&str; 9] = [
     K_DENSITY,
     K_ORDER_TYPE,
     K_TIF,
@@ -294,6 +328,7 @@ const ALL_KEYS: [&str; 8] = [
     K_TRAY,
     K_DOCK,
     K_ACCOUNT,
+    K_RAIL_WATCHLIST,
 ];
 
 #[cfg(test)]
@@ -472,6 +507,53 @@ pub(crate) mod tests {
         }
         assert_eq!(svc.get(), Settings::default(), "nothing applied");
         assert!(backend.saved().is_empty(), "nothing saved");
+    }
+
+    #[test]
+    fn rail_watchlist_id_round_trips_and_validates() {
+        let backend = Arc::new(MemBackend::default());
+        let svc = SettingsService::load(backend.clone());
+        assert!(
+            serde_json::to_value(svc.get())
+                .unwrap()
+                .get("railWatchlistId")
+                .is_none(),
+            "absent by default"
+        );
+
+        let out = svc
+            .update(&patch(json!({ "railWatchlistId": "w-2" })))
+            .unwrap();
+        assert_eq!(out.rail_watchlist_id.as_deref(), Some("w-2"));
+        assert_eq!(
+            serde_json::to_value(&out).unwrap()["railWatchlistId"],
+            "w-2"
+        );
+        assert_eq!(backend.saved()["railWatchlistId"], "w-2");
+        let reloaded =
+            SettingsService::load(Arc::new(MemBackend::with(Value::Object(backend.saved()))));
+        assert_eq!(reloaded.get().rail_watchlist_id.as_deref(), Some("w-2"));
+
+        // Another update leaves it alone.
+        let out = svc.update(&patch(json!({ "trayMode": true }))).unwrap();
+        assert_eq!(out.rail_watchlist_id.as_deref(), Some("w-2"));
+
+        for bad in [
+            json!(""),
+            json!("   "),
+            json!("a\nb"),
+            json!("x".repeat(129)),
+        ] {
+            let err = svc
+                .update(&patch(json!({ "railWatchlistId": bad })))
+                .unwrap_err();
+            assert!(err.details.unwrap().contains_key(K_RAIL_WATCHLIST));
+        }
+
+        // A bad stored value falls back to none.
+        let s = SettingsService::load(Arc::new(MemBackend::with(json!({ "railWatchlistId": 7 }))))
+            .get();
+        assert_eq!(s.rail_watchlist_id, None);
     }
 
     #[test]

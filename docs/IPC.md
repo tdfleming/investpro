@@ -258,6 +258,7 @@ type Settings = {
   trayMode: boolean;
   omniDockWidth: number;
   selectedAccountId?: number;
+  railWatchlistId?: string;  // dashboard right-rail watchlist; UI falls back to the first if absent/deleted
 };
 ```
 `liveTrading` is deliberately **not** in Settings.

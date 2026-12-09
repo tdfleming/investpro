@@ -1,10 +1,17 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { Button, EmptyState, ErrorState, Price, Qty, Skeleton } from "../../components";
+import { Button, EmptyState, ErrorState, Price, Qty, Select, Skeleton } from "../../components";
+import { exchangeName } from "../../lib/exchanges";
 import { fmtTime } from "../../lib/format";
 import { getExecutions } from "../../lib/ipc";
-import { toAppError, type Execution, type WatchlistDetail } from "../../lib/types";
+import { useSettings, useUpdateSettings } from "../../lib/settings";
+import {
+  toAppError,
+  type Execution,
+  type WatchlistDetail,
+  type WatchlistEntry,
+} from "../../lib/types";
 import { useWatchlist, useWatchlists, watchlistPath } from "../watchlists/queries";
 import { PctChange, PriceOrDash, SymbolCell, useWatchlistRows } from "../watchlists/WatchlistTable";
 
@@ -53,31 +60,92 @@ function RailLoading({ testId }: { testId: string }) {
   );
 }
 
-/** First watchlist with live quotes: symbol, last, % change (UI_SPEC §5.3). */
+/**
+ * The watchlist the rail shows: `preferred` (the saved `railWatchlistId`) when it still
+ * exists, otherwise the first one (e.g. the saved list was deleted). Undefined when there
+ * are no watchlists.
+ */
+export function railWatchlistId(
+  lists: readonly WatchlistEntry[],
+  preferred: string | undefined,
+): string | undefined {
+  const match = preferred === undefined ? undefined : lists.find((w) => w.id === preferred);
+  return (match ?? lists[0])?.id;
+}
+
+/**
+ * The chosen watchlist (default: the first) with live quotes: symbol, last, % change
+ * (UI_SPEC §5.3). With more than one watchlist a select switches it; the choice is saved
+ * as `railWatchlistId` in settings.
+ */
 function WatchlistSection({ enabled }: { enabled: boolean }) {
   const lists = useWatchlists(enabled);
-  const first = lists.data?.[0];
+  const entries = lists.data ?? [];
+  // A saved choice only matters when there is more than one list to choose from.
+  const choosable = entries.length > 1;
+  const settings = useSettings(enabled && choosable);
+  const saveSettings = useUpdateSettings();
+  // This session's pick, shown at once even if saving it fails.
+  const [picked, setPicked] = useState<string | undefined>(undefined);
+  const preferred = picked ?? settings.data?.railWatchlistId;
+  const selectedId = railWatchlistId(entries, preferred);
+
+  function choose(id: string) {
+    setPicked(id);
+    // A failed save only means the choice isn't remembered next launch; the rail still
+    // shows it now, so there is nothing to surface.
+    saveSettings.mutate({ railWatchlistId: id });
+  }
+
+  const picker = choosable ? (
+    <Select
+      aria-label="Choose watchlist"
+      options={entries.map((w) => ({ value: w.id, label: w.name }))}
+      value={selectedId}
+      onChange={(e) => choose(e.target.value)}
+      className="min-w-0 flex-1"
+    />
+  ) : undefined;
 
   let body;
-  if (lists.isPending) {
+  if (lists.isPending || (choosable && settings.isPending && picked === undefined)) {
     body = <RailLoading testId="rail-watchlist-loading" />;
   } else if (lists.isError) {
     body = <ErrorState error={toAppError(lists.error)} onRetry={() => void lists.refetch()} />;
-  } else if (!first) {
+  } else if (selectedId === undefined) {
     body = <EmptyState className="py-6" text={NO_WATCHLIST_TEXT} action={<GoToWatchlists />} />;
   } else {
-    body = <FirstWatchlist id={first.id} enabled={enabled} />;
+    body = <ChosenWatchlist id={selectedId} enabled={enabled} picker={picker} />;
   }
   return <RailSection title="Watchlist">{body}</RailSection>;
 }
 
-function FirstWatchlist({ id, enabled }: { id: string; enabled: boolean }) {
+function ChosenWatchlist({
+  id,
+  enabled,
+  picker,
+}: {
+  id: string;
+  enabled: boolean;
+  picker: ReactNode;
+}) {
   const detail = useWatchlist(id, enabled);
-  if (detail.isPending) return <RailLoading testId="rail-watchlist-loading" />;
-  if (detail.isError) {
-    return <ErrorState error={toAppError(detail.error)} onRetry={() => void detail.refetch()} />;
-  }
-  return <RailWatchlist detail={detail.data} />;
+  let body;
+  if (detail.isPending) body = <RailLoading testId="rail-watchlist-loading" />;
+  else if (detail.isError) {
+    body = <ErrorState error={toAppError(detail.error)} onRetry={() => void detail.refetch()} />;
+  } else body = <RailWatchlist detail={detail.data} />;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center justify-between gap-2 text-[13px]">
+        {picker ?? <span className="min-w-0 truncate text-text-2">{detail.data?.name ?? ""}</span>}
+        <Link to={watchlistPath(id)} className="shrink-0 text-accent-text hover:underline">
+          View all
+        </Link>
+      </div>
+      {body}
+    </div>
+  );
 }
 
 function RailWatchlist({ detail }: { detail: WatchlistDetail }) {
@@ -85,12 +153,6 @@ function RailWatchlist({ detail }: { detail: WatchlistDetail }) {
   const rows = useWatchlistRows(`dashboard-watchlist:${detail.id}`, items);
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-2 text-[13px]">
-        <span className="min-w-0 truncate text-text-2">{detail.name}</span>
-        <Link to={watchlistPath(detail.id)} className="shrink-0 text-accent-text hover:underline">
-          View all
-        </Link>
-      </div>
       {rows.length === 0 ? (
         <EmptyState className="py-6" text={noSymbolsInText(detail.name)} />
       ) : (
@@ -122,7 +184,9 @@ export function noSymbolsInText(name: string): string {
 }
 
 function FillRow({ e }: { e: Execution }) {
-  const meta = [fmtTime(e.transaction_time), e.venue].filter(Boolean).join(" · ");
+  const meta = [fmtTime(e.transaction_time), e.venue && exchangeName(e.venue)]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <li className="flex flex-col gap-0.5 border-b border-line-soft py-2 last:border-b-0">
       <div className="flex items-baseline gap-2 text-[13px]">
@@ -179,7 +243,8 @@ function RecentFills({ accountId, enabled }: { accountId: number | undefined; en
 export type RightRailProps = { accountId: number | undefined; enabled: boolean };
 
 /**
- * Dashboard right rail (UI_SPEC §4, §5.3): first watchlist + last 5 executions.
+ * Dashboard right rail (UI_SPEC §4, §5.3): chosen watchlist (default first) + last 5
+ * executions.
  * A full-height side column (320 px, `--bg-side`, left border) at xl+; below xl it
  * stacks under the page content with a top border.
  */

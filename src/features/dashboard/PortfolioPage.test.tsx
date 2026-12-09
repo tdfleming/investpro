@@ -36,6 +36,8 @@ vi.mock("../../lib/ipc", () => ({
   getExecutions: vi.fn(),
   listWatchlists: vi.fn(() => Promise.resolve([])),
   getWatchlist: vi.fn(),
+  getSettings: vi.fn(),
+  updateSettings: vi.fn(),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
 }));
 

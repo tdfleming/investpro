@@ -236,7 +236,9 @@ visible).
 - Positions table columns: SYMBOL (+ kind: Stock/ETF/Call/Put in `--muted`), QTY
   (negative = short, coloured `--live`), AVG COST, LAST, MKT VALUE, DAY P&L, UNREALISED.
   Zebra rows. Row click → `/instrument/:id`. Option rows show the full OSI symbol.
-- Right rail: first watchlist (6–10 rows: symbol, last, % change) and "Recent fills"
+- Right rail: chosen watchlist (6–10 rows: symbol, last, % change; with more than one
+  watchlist a "Choose watchlist" select switches it, saved as `railWatchlistId` in
+  settings; first watchlist by default or when the saved one is gone) and "Recent fills"
   (last 5 executions: side coloured, qty, symbol, price; meta line time · strategy ·
   client ID).
 - Data: `get_balances`, `get_positions`, `get_portfolio_history`, events
