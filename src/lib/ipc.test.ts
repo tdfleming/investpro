@@ -271,3 +271,28 @@ describe("omni wrappers", () => {
     ]);
   });
 });
+
+describe("screener wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and argument keys", async () => {
+    invoke.mockResolvedValue({});
+    const filters = [
+      { left: { name: "market_cap" }, op: { name: "GREATER_OR_EQUAL" }, right: [{ value: "1" }] },
+    ];
+    await ipc.getScreenerCatalog();
+    await ipc.runScreener({ filters, page_token: "t" });
+    await ipc.listSavedScreeners();
+    await ipc.saveScreener({ name: "A", filters });
+    await ipc.updateSavedScreener("s-1", { name: "B" });
+    await ipc.deleteSavedScreener("s-1");
+    expect(invoke.mock.calls).toEqual([
+      ["get_screener_catalog"],
+      ["run_screener", { req: { filters, page_token: "t" } }],
+      ["list_saved_screeners"],
+      ["save_screener", { req: { name: "A", filters } }],
+      ["update_saved_screener", { id: "s-1", req: { name: "B" } }],
+      ["delete_saved_screener", { id: "s-1" }],
+    ]);
+  });
+});

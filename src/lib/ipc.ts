@@ -36,6 +36,12 @@ import type {
   ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
+  CreateScreenerRequest,
+  PatchScreenerRequest,
+  ScreenerCatalog,
+  ScreenerEntry,
+  ScreenerPage,
+  ScreenerSearchRequest,
 } from "./types";
 
 export type BuildInfo = {
@@ -173,6 +179,23 @@ export const addWatchlistItem = (watchlistId: string, instrumentIdOrSymbol: stri
   invoke<void>("add_watchlist_item", { watchlistId, instrumentIdOrSymbol });
 export const removeWatchlistItem = (watchlistId: string, itemId: string) =>
   invoke<void>("remove_watchlist_item", { watchlistId, itemId });
+
+// commands/screeners.rs (read-only searches and saved-screener CRUD; nothing touches orders)
+/** The field catalog; Rust caches it for 24 h. */
+export const getScreenerCatalog = () => invoke<ScreenerCatalog>("get_screener_catalog");
+/**
+ * One page of results. Rust checks the request against the catalog first and rejects with
+ * `validation` (details keyed `filters.<i>`, `sorts.<i>`, `columns.<i>`, `pageSize`).
+ */
+export const runScreener = (req: ScreenerSearchRequest) =>
+  invoke<ScreenerPage>("run_screener", { req });
+export const listSavedScreeners = () => invoke<ScreenerEntry[]>("list_saved_screeners");
+export const saveScreener = (req: CreateScreenerRequest) =>
+  invoke<ScreenerEntry>("save_screener", { req });
+export const updateSavedScreener = (id: string, req: PatchScreenerRequest) =>
+  invoke<ScreenerEntry>("update_saved_screener", { id, req });
+/** Rust raises a native confirm first; the safe button rejects with `cancelled_by_user`. */
+export const deleteSavedScreener = (id: string) => invoke<void>("delete_saved_screener", { id });
 
 // commands/omni.rs (nothing here sends, cancels or changes an order: SAFETY.md S-13).
 // `accountId` is the account the UI believes is selected; Rust refuses (validation)

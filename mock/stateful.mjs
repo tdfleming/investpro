@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { OMNI_SCENARIOS, createOmniRoutes } from "./omni.mjs";
 import { createOrderRoutes } from "./orders.mjs";
+import { createScreenerRoutes } from "./screeners.mjs";
 import { createSeedState } from "./seed.mjs";
 
 const DEFAULT_PORT = 4011;
@@ -176,6 +177,15 @@ export function createMockHandler({
   const omniRoutes = createOmniRoutes({
     getState: () => state,
     getScenario: () => scenario,
+    envelope,
+    sendJson,
+    sendApiError,
+    readJsonBody,
+  });
+
+  // Screener catalog/search and saved screeners (Phase 5): ./screeners.mjs.
+  const screenerRoutes = createScreenerRoutes({
+    getState: () => state,
     envelope,
     sendJson,
     sendApiError,
@@ -658,6 +668,10 @@ export function createMockHandler({
     const segs = pathname.split("/").filter(Boolean);
     if (segs[0] === "v1" && segs[1] === "watchlists") {
       void handleWatchlists(method, segs, req, res);
+      return;
+    }
+
+    if (screenerRoutes.handle(method, segs, req, res)) {
       return;
     }
 

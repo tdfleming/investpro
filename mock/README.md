@@ -122,6 +122,7 @@ the thread. What the final answer contains depends on the message and the `omni`
 | `modify`         | `prefill_order` `MODIFY` for the account's first open order (`limit_price: "151.00"`; placeholder id when none is open).                                            |
 | `cancel`         | `prefill_order` `CANCEL` listing all of the account's open orders (placeholder id when none).                                                                       |
 | `open_chart`     | `open_chart` for the parsed symbol (else `AAPL`), `timeframe: "1D"`.                                                                                                |
+| `open_screener`  | `open_screener` with three filters (one a JSON number, one on a field the mock catalog lacks) and a market-cap sort (Phase 5; see Screeners below).                 |
 | `steered`        | First response ends `steered` with `continued_in_response_id`; that response then runs and succeeds with the `auto` answer.                                         |
 | `interrupted`    | Ends `failed` with `error.code: "execution_interrupted"` (the app shows "Omni was interrupted. Send your message again.").                                          |
 
@@ -144,6 +145,38 @@ curl -s -H "$H" http://localhost:4011/v1/omni-ai/responses/$R | jq .data.content
 curl -s -X POST http://localhost:4011/__mock/scenario -d '{"omni":"steered"}'
 curl -s -X POST http://localhost:4011/__mock/scenario -d '{"omni":"interrupted"}'
 curl -s -X POST http://localhost:4011/__mock/scenario -d '{"omni":"auto"}'
+```
+
+## Screeners (stateful, `mock/screeners.mjs`)
+
+Phase 5. The catalog is fixed; searches run over the seed's equities (AAPL, XLE, TSLA,
+GME, NOSH, PROH; never the option). Price, volume and 1-day change come from the seeded
+snapshots; sector, market cap, beta, EPS, consensus rating, next earnings date and the
+1-week/1-month changes from a small table in `screeners.mjs` (XLE has no EPS, rating or
+earnings date, to exercise `IS_NULL`). Decimals are compared as strings, never floats.
+
+| Route                                  | Behaviour                                                                                                                                                       |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/screener/catalog`             | 11 fields over 8 kinds (`STRING`, `DECIMAL`, `INTEGER`, `ANALYST_RATING`, `DATE`; `change_pct` has lookbacks 1d/1w/1m, `earnings_per_share` periods q/ttm).     |
+| `POST /v1/screener`                    | Applies `filters` (all spec operators, `CASE_INSENSITIVE`, `today` and field variables; unenabled filters skipped), `sorts`, `columns` (default set otherwise). |
+|                                        | Every row starts with the `instrument_id` column; `type` is `CURR_USD`/`PERCENT` where it applies. `page_size` (default 25) / opaque `page_token`.              |
+|                                        | Unknown field, operator not valid for the value type, wrong value count or unoffered period/lookback → 400; a non-numeric literal on a number field → 422.      |
+| `GET/POST /v1/saved-screeners`         | Seeded with one: "Over $10B" (`market_cap ≥ 10000000000`, sorted by market cap). Create needs a non-empty `name`.                                               |
+| `GET/PATCH/PUT/DELETE …/{screener_id}` | Non-UUID id → 400, unknown → 404. `PATCH`: absent/`null` unchanged, `[]` clears, `name: ""` → 400, unknown keys → 422 (spec).                                   |
+
+Saved screeners live in mock state until `/__mock/reset`. The `omni` scenario
+`open_screener` answers with an `open_screener` action (sector = Technology, market cap ≥
+10000000000 sent as a JSON **number**, and a `dividend_yield` filter the catalog doesn't
+have, so the builder shows its "ignored" notice).
+
+```bash
+H='Authorization: Bearer test'
+curl -s -H "$H" http://localhost:4011/v1/screener/catalog | jq '.data.fields.name'
+curl -s -H "$H" -X POST http://localhost:4011/v1/screener -d '{"filters":[{"left":{"name":"market_cap"},"op":{"name":"GREATER_OR_EQUAL"},"right":[{"value":"10000000000"}]}],"columns":[{"name":"symbol"},{"name":"market_cap"}]}' | jq '.data | map(.[1].value)'
+curl -s -H "$H" http://localhost:4011/v1/saved-screeners | jq '.data[].name'
+
+# Phase 5 done-when (screener half): run "Over $10B" in the app, then "Send to
+# watchlist…" → Core. AAPL, XLE and TSLA are already in Core, so 1 is added (GME), 3 skipped.
 ```
 
 ## Examples
@@ -195,7 +228,7 @@ curl -s -X POST http://localhost:4011/__mock/reset
 ### Scenarios
 
 `POST /__mock/scenario` takes any subset of
-`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true, "omni": "auto" | "modify" | "cancel" | "open_chart" | "steered" | "interrupted" }`
+`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true, "omni": "auto" | "modify" | "cancel" | "open_chart" | "open_screener" | "steered" | "interrupted" }`
 (`omni` is described under [Omni AI](#omni-ai-stateful-mockomnimjs)).
 Values persist until changed or reset. Unknown keys/values → 400 and nothing changes.
 

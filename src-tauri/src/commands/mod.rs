@@ -7,5 +7,6 @@ pub mod live;
 pub mod market;
 pub mod omni;
 pub mod orders;
+pub mod screeners;
 pub mod session;
 pub mod watchlists;

@@ -79,6 +79,9 @@ describe("parseAction", () => {
   it("narrows by key", () => {
     expect(parseAction({ open_chart: { symbol: "AAPL" } }).kind).toBe("open_chart");
     expect(parseAction({ open_screener: { filters: [] } }).kind).toBe("open_screener");
+    expect(parseAction({ open_screener: {} }).kind).toBe("unsupported");
+    expect(parseAction({ open_screener: { filters: "x" } }).kind).toBe("unsupported");
+    expect(parseAction({ open_screener: null }).kind).toBe("unsupported");
     expect(parseAction({ prefill_order: { action_type: "CANCEL", orders: [] } }).kind).toBe(
       "prefill_order",
     );

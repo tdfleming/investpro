@@ -1084,6 +1084,18 @@ describe("omni (P4)", () => {
     assert.deepEqual(actionOf(done), { open_chart: { symbol: "TSLA", timeframe: "1D" } });
   });
 
+  it("open_screener scenario returns an open_screener action (Phase 5)", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    await setScenario(handler, { omni: "open_screener" });
+    const sent = await send(handler, "show me big tech");
+    await poll(handler, sent.response_id);
+    const done = (await poll(handler, sent.response_id)).json.data;
+    const action = actionOf(done).open_screener;
+    assert.equal(action.filters.length, 3);
+    assert.equal(action.filters[1].right[0].value, 10000000000);
+    assert.deepEqual(action.sorts, [{ direction: "DESC", field: { name: "market_cap" } }]);
+  });
+
   it("steered scenario continues in another response that succeeds", async () => {
     const { handler } = createMockHandler(noOmniProxy);
     await setScenario(handler, { omni: "steered" });
@@ -1161,5 +1173,256 @@ describe("omni (P4)", () => {
     assert.deepEqual(getState().omni.threads, []);
     assert.equal(getState().omni.entitlements[19816], false);
     assert.equal(getScenario().omni, "auto");
+  });
+});
+
+describe("screeners (P5-01, P5-02)", () => {
+  const authed = (method, url, body) => {
+    const req = body === undefined ? withBody(method, url, "") : withBody(method, url, body);
+    req.headers = AUTH;
+    return req;
+  };
+  const noProxy = () => assert.fail("screener routes must not be proxied");
+  const symbols = (res) =>
+    res.json.data.map((row) => row.find((c) => c.field.name === "symbol").value);
+
+  it("serves a catalog whose struct-of-arrays line up", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const res = await invokeReq(handler, authed("GET", "/v1/screener/catalog"));
+    assert.equal(res.status, 200);
+    const { fields, kinds, operators_by_value_type: ops } = res.json.data;
+    assert.equal(fields.name.length, fields.display_name.length);
+    assert.equal(fields.name.length, fields.kind.length);
+    assert.ok(fields.kind.every((k) => k < kinds.length));
+    assert.ok(fields.name.includes("market_cap"));
+    assert.deepEqual(ops.ANALYST_RATING, ["EQUAL", "ONE_OF", "IS_NULL", "IS_NOT_NULL"]);
+  });
+
+  it("filters, sorts and prepends instrument_id; numbers stay strings", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const res = await invokeReq(
+      handler,
+      authed("POST", "/v1/screener", {
+        filters: [
+          {
+            left: { name: "market_cap" },
+            op: { name: "GREATER_OR_EQUAL" },
+            right: [{ value: "10000000000" }],
+          },
+        ],
+        sorts: [{ field: { name: "market_cap" }, direction: "DESC" }],
+        columns: [
+          { name: "symbol" },
+          { name: "market_cap" },
+          { name: "change_pct", lookback: "ONE_WEEK" },
+        ],
+      }),
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(symbols(res), ["AAPL", "TSLA", "XLE", "GME"]);
+    const first = res.json.data[0];
+    assert.deepEqual(first[0], {
+      field: { name: "instrument_id" },
+      name: "Instrument ID",
+      value: INSTRUMENT_IDS.AAPL,
+    });
+    assert.equal(first[2].type, "CURR_USD");
+    assert.equal(first[2].value, "3150000000000");
+    assert.equal(first[3].name, "Change (Lookback) % (1w)");
+    assert.equal(first[3].field.lookback, "ONE_WEEK");
+    assert.equal(res.json.metadata.total_items, 4);
+    assert.equal(res.json.metadata.next_page_token, null);
+  });
+
+  it("never includes options and supports text, ONE_OF, BETWEEN and IS_NULL", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const run = (filters) =>
+      invokeReq(
+        handler,
+        authed("POST", "/v1/screener", {
+          filters,
+          sorts: [{ field: { name: "symbol" }, direction: "ASC" }],
+        }),
+      );
+    assert.ok(!symbols(await run([])).includes(TSLA_CALL_OSI));
+    assert.deepEqual(
+      symbols(
+        await run([
+          {
+            left: { name: "symbol" },
+            op: { name: "BEGINS_WITH", args: ["CASE_INSENSITIVE"] },
+            right: [{ value: "t" }],
+          },
+        ]),
+      ),
+      ["TSLA"],
+    );
+    assert.deepEqual(
+      symbols(
+        await run([
+          {
+            left: { name: "consensus_rating" },
+            op: { name: "ONE_OF" },
+            right: [{ value: "BUY" }, { value: "STRONG_BUY" }],
+          },
+        ]),
+      ),
+      ["AAPL", "TSLA"],
+    );
+    assert.deepEqual(
+      symbols(
+        await run([
+          {
+            left: { name: "price" },
+            op: { name: "BETWEEN" },
+            right: [{ value: "1" }, { value: "100" }],
+          },
+        ]),
+      ),
+      ["GME", "NOSH", "PROH", "XLE"],
+    );
+    assert.deepEqual(
+      symbols(await run([{ left: { name: "consensus_rating" }, op: { name: "IS_NULL" } }])),
+      ["XLE"],
+    );
+    // Unenabled filters are skipped.
+    assert.equal(symbols(await run([{ left: { name: "sector" } }])).length, 6);
+  });
+
+  it("pages with page_size and an opaque page_token", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const sorts = [{ field: { name: "symbol" }, direction: "ASC" }];
+    const p1 = await invokeReq(handler, authed("POST", "/v1/screener", { page_size: 4, sorts }));
+    assert.deepEqual(symbols(p1), ["AAPL", "GME", "NOSH", "PROH"]);
+    assert.equal(p1.json.metadata.total_items, 6);
+    const token = p1.json.metadata.next_page_token;
+    assert.ok(token);
+    const p2 = await invokeReq(
+      handler,
+      authed("POST", "/v1/screener", { page_token: token, sorts }),
+    );
+    assert.deepEqual(symbols(p2), ["TSLA", "XLE"]);
+    assert.equal(p2.json.metadata.next_page_token, null);
+  });
+
+  it("refuses unknown fields, wrong value counts and bad literals", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const run = (f) => invokeReq(handler, authed("POST", "/v1/screener", { filters: [f] }));
+    const status = async (f) => (await run(f)).status;
+    assert.equal(
+      await status({ left: { name: "nope" }, op: { name: "EQUAL" }, right: [{ value: "1" }] }),
+      400,
+    );
+    assert.equal(
+      await status({ left: { name: "price" }, op: { name: "BETWEEN" }, right: [{ value: "1" }] }),
+      400,
+    );
+    assert.equal(
+      await status({
+        left: { name: "symbol" },
+        op: { name: "GREATER_THAN" },
+        right: [{ value: "A" }],
+      }),
+      400,
+    );
+    assert.equal(
+      await status({ left: { name: "price" }, op: { name: "EQUAL" }, right: [{ value: "abc" }] }),
+      422,
+    );
+    assert.equal(
+      await status({
+        left: { name: "earnings_per_share", period: "ANNUAL" },
+        op: { name: "EQUAL" },
+        right: [{ value: "1" }],
+      }),
+      400,
+    );
+  });
+
+  it("saved screener CRUD persists until reset", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const list = await invokeReq(handler, authed("GET", "/v1/saved-screeners"));
+    assert.equal(list.status, 200);
+    assert.deepEqual(
+      list.json.data.map((s) => s.name),
+      ["Over $10B"],
+    );
+
+    const created = await invokeReq(
+      handler,
+      authed("POST", "/v1/saved-screeners", {
+        name: "Cheap",
+        filters: [{ left: { name: "price" }, op: { name: "LESS_THAN" }, right: [{ value: "50" }] }],
+        columns: [{ name: "symbol" }],
+      }),
+    );
+    assert.equal(created.status, 200);
+    const id = created.json.data.id;
+    assert.equal(created.json.data.shared, false);
+    assert.deepEqual(created.json.data.columns, [{ name: "symbol" }]);
+
+    const patched = await invokeReq(
+      handler,
+      authed("PATCH", `/v1/saved-screeners/${id}`, { name: "Cheap stocks", columns: [] }),
+    );
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.data.name, "Cheap stocks");
+    assert.equal(patched.json.data.columns, undefined);
+    assert.equal(patched.json.data.filters.length, 1, "absent = unchanged");
+
+    const patchStatus = async (body) =>
+      (await invokeReq(handler, authed("PATCH", `/v1/saved-screeners/${id}`, body))).status;
+    assert.equal(await patchStatus({ name: "" }), 400);
+    assert.equal(await patchStatus({ column: [] }), 422);
+    assert.equal((await invokeReq(handler, authed("GET", "/v1/saved-screeners/123"))).status, 400);
+    assert.equal(
+      (
+        await invokeReq(
+          handler,
+          authed("GET", "/v1/saved-screeners/00000000-0000-4000-8000-000000000000"),
+        )
+      ).status,
+      404,
+    );
+
+    assert.equal(
+      (await invokeReq(handler, authed("DELETE", `/v1/saved-screeners/${id}`))).status,
+      200,
+    );
+    assert.equal(
+      (await invokeReq(handler, authed("GET", `/v1/saved-screeners/${id}`))).status,
+      404,
+    );
+
+    await invokeReq(handler, authed("POST", "/v1/saved-screeners", { name: "Temp", filters: [] }));
+    await invoke(handler, { method: "POST", url: "/__mock/reset" });
+    const after = await invokeReq(handler, authed("GET", "/v1/saved-screeners"));
+    assert.deepEqual(
+      after.json.data.map((s) => s.name),
+      ["Over $10B"],
+    );
+  });
+
+  it("Phase 5 done-when: a saved screener's results land in a watchlist (duplicates skipped)", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const [saved] = (await invokeReq(handler, authed("GET", "/v1/saved-screeners"))).json.data;
+    const results = await invokeReq(
+      handler,
+      authed("POST", "/v1/screener", { filters: saved.filters, sorts: saved.sorts }),
+    );
+    const ids = results.json.data.map((row) => row[0].value);
+    assert.equal(ids.length, 4);
+    const statuses = [];
+    for (const id of ids) {
+      const r = await invokeReq(
+        handler,
+        authed("POST", `/v1/watchlists/${WATCHLIST_IDS.CORE}/items`, { instrument_id: id }),
+      );
+      statuses.push(r.status);
+    }
+    // Core already holds AAPL, XLE and TSLA: only GME is new.
+    assert.deepEqual(statuses, [409, 409, 409, 200]);
+    const detail = await invokeReq(handler, authed("GET", `/v1/watchlists/${WATCHLIST_IDS.CORE}`));
+    assert.ok(detail.json.data.items.some((it) => it.instrument?.symbol === "GME"));
   });
 });
