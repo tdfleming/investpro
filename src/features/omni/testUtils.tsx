@@ -82,7 +82,12 @@ export function order(overrides: Partial<Order> = {}): Order {
 
 function LocationProbe() {
   const loc = useLocation();
-  return <span data-testid="location">{loc.pathname}</span>;
+  return (
+    <>
+      <span data-testid="location">{loc.pathname}</span>
+      <span data-testid="location-state">{JSON.stringify(loc.state ?? null)}</span>
+    </>
+  );
 }
 
 export function renderWithProviders(ui: ReactNode, client: QueryClient = createQueryClient()) {

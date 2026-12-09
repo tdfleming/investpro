@@ -77,6 +77,24 @@ describe("src/features/omni imports", () => {
     for (const mod of ordersImports) expect(allowed).toContain(mod);
   });
 
+  it("reaches the screener only through its IPC-free hand-off (SAFETY.md §6: not run)", () => {
+    const all = Object.values(sources).join("\n");
+    const screenerImports = [...all.matchAll(/from\s*["']\.\.\/screener\/([\w]+)["']/g)].map(
+      (m) => m[1],
+    );
+    expect(screenerImports).toContain("omniHandoff");
+    for (const mod of screenerImports) expect(mod).toBe("omniHandoff");
+    const handoff = import.meta.glob("../screener/omniHandoff.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }) as Record<string, string>;
+    const src = Object.values(handoff)[0];
+    expect(src).toBeDefined();
+    expect(ipcImports(src)).toEqual([]);
+    expect(src).not.toMatch(/\binvoke\s*\(/);
+  });
+
   it("the hand-off module itself never previews or submits", () => {
     const handoff = import.meta.glob("../orders/omniHandoff.ts", {
       query: "?raw",
