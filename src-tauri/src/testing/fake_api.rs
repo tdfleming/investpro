@@ -119,8 +119,6 @@ struct State {
     lookups: usize,
     fail_from: Option<(usize, AppError)>,
     calls: Vec<RecordedCall>,
-    /// Served by `GET /v1/market-data/snapshot` (matched by `instrument_ids`).
-    snapshots: Vec<Value>,
     /// `(instrument id or symbol, LocateRate)` served by `GET /v1/locates/rates/{id}`;
     /// anything else answers 404 (no cached rate).
     borrow_rates: Vec<(String, Value)>,
@@ -265,7 +263,6 @@ impl FakeApi {
                 lookups: 0,
                 fail_from: None,
                 calls: vec![],
-                snapshots: vec![],
                 borrow_rates: vec![],
                 market_facts_error: None,
             }),
@@ -780,7 +777,11 @@ impl ClearStreetApi for FakeApi {
             ["v1", "accounts", _, "positions", "instructions"] => self.list_instructions(query),
             ["v1", "market-data", "snapshot"] => {
                 let st = self.st();
-                if let Some(e) = &st.snapshot_error {
+                if let Some(e) = st
+                    .snapshot_error
+                    .as_ref()
+                    .or(st.market_facts_error.as_ref())
+                {
                     return Err(e.clone());
                 }
                 let ids: Vec<String> = query
@@ -845,24 +846,6 @@ impl ClearStreetApi for FakeApi {
                     Some(i) => Ok(env(i, 200)),
                     None => Err(AppError::api("Instrument not found").with_http_status(404)),
                 }
-            }
-            ["v1", "market-data", "snapshot"] => {
-                let st = self.st();
-                if let Some(e) = &st.market_facts_error {
-                    return Err(e.clone());
-                }
-                let ids: Vec<String> = query
-                    .iter()
-                    .find(|(k, _)| *k == "instrument_ids")
-                    .map(|(_, v)| v.split(',').map(str::to_owned).collect())
-                    .unwrap_or_default();
-                let found: Vec<Value> = st
-                    .snapshots
-                    .iter()
-                    .filter(|s| ids.iter().any(|id| s["instrument_id"].as_str() == Some(id)))
-                    .cloned()
-                    .collect();
-                Ok(env(Value::Array(found), 200))
             }
             ["v1", "locates", "rates", seg] => {
                 let key = decode(seg);
