@@ -163,6 +163,41 @@ mod tests {
         assert_eq!(rec.emitted().len(), emitted);
     }
 
+    /// Windows/Linux: the turn-on dialog isn't modal to the main window, so the user can
+    /// close the window to the tray (live is still off, force_off "does nothing") and then
+    /// confirm. The off-epoch guard keeps live trading off.
+    #[tokio::test]
+    async fn hiding_to_the_tray_while_the_turn_on_dialog_is_open_keeps_live_off() {
+        use crate::safety::dialog::ConfirmDialog;
+        use crate::safety::live::test_support::{MARGIN, connected, live};
+        use crate::safety::live::{FORCED_OFF_MESSAGE, set_live_trading};
+        use std::sync::Arc;
+
+        struct HidesThenConfirms(Arc<LiveTrading>);
+        impl ConfirmDialog for HidesThenConfirms {
+            fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+                let quotes = QuoteSubscriptions::new();
+                let hub = PollerHub::new(Arc::new(|_| {}));
+                on_hidden_to_tray(&self.0, &quotes, &hub);
+                true
+            }
+        }
+
+        let (live, rec) = live();
+        live.observe_session(&connected(MARGIN.id));
+        let err = set_live_trading(
+            &live,
+            Arc::new(HidesThenConfirms(live.clone())),
+            Some(MARGIN),
+            true,
+        )
+        .await
+        .expect_err("hidden meanwhile");
+        assert_eq!(err.message, FORCED_OFF_MESSAGE);
+        assert!(!live.is_on());
+        assert!(rec.emitted().is_empty());
+    }
+
     #[test]
     fn menu_ids_map_to_actions() {
         assert_eq!(menu_action(MENU_SHOW), Some(MenuAction::Show));

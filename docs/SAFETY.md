@@ -234,7 +234,18 @@ still needs `preview_replace` → `submit_replace` (native dialog), cancel still
 - When the main window is **hidden to the tray** (tray mode, closing the window): set to
   `false` through the same force-off path (emits `live-trading-changed {on:false}`, audits
   `live_off` if it was on; `tray::on_hidden_to_tray`). Showing the window again does **not**
-  turn it back on. (Minimizing doesn't change it.)
+  turn it back on. **Only closing the window to the tray does this**: minimizing it, or
+  hiding it with macOS Hide (Cmd+H) while tray mode is on, leaves live trading as it was
+  (the pollers still switch to alerts-only and the "Alerts paused" notification still
+  applies, because the window isn't visible).
+- Every switch-off or force-off (user "off", 401, lock, account switch, key paste, hide to
+  the tray), **even when live trading is already off**, invalidates an open turn-on
+  dialog: confirming it afterwards is refused with `blocked` "Live trading was switched off
+  while the confirmation was open (for example, the window was hidden). Turn it on again."
+  and nothing changes (`off_epoch` in `live.rs`). On Windows/Linux the native dialog isn't
+  modal to the main window, so the window can be closed to the tray while it is open.
+  Submit and replace re-check live trading after their dialogs, so a hide during those
+  dialogs sends nothing.
 - On any API key paste (`connect_account`), even of the same key for the same account:
   set to `false` (and drop preview tokens) before the pasted key is validated (user
   decision, Phase 3). Until the pasted key is accepted or rejected, turning live trading
