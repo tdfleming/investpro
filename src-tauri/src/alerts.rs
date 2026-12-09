@@ -260,10 +260,10 @@ impl AlertEngine {
         self.rules.remove(id);
     }
 
-    /// The rule's in-memory `enabled` (updated the moment a `once` rule fires, before the
-    /// database is), if the engine has it.
-    pub fn enabled_of(&self, id: &str) -> Option<bool> {
-        self.rules.get(id).map(|t| t.rule.enabled)
+    /// The rule as the engine has it (its `enabled` and last-fired data change the moment
+    /// it fires, before the database is updated).
+    pub fn rule(&self, id: &str) -> Option<&AlertRule> {
+        self.rules.get(id).map(|t| &t.rule)
     }
 
     /// Session changed (account switch, lock, 401, reconnect): P&L rules follow the
@@ -315,10 +315,13 @@ impl AlertEngine {
                 t.armed,
                 observed.map(|o| condition_met(t.rule.kind, t.threshold, o)),
             );
+            // A last fire "in the future" (the clock was set back) counts as the gap
+            // having passed, so a clock change can't silence the rule.
             let too_soon = t.rule.repeat == AlertRepeat::EveryTime
-                && t.rule
-                    .last_fired_at
-                    .is_some_and(|last| now - last < REFIRE_GAP);
+                && t.rule.last_fired_at.is_some_and(|last| {
+                    let elapsed = now - last;
+                    elapsed >= chrono::TimeDelta::zero() && elapsed < REFIRE_GAP
+                });
             if s.fire && too_soon {
                 // Held back by the re-fire gap: stay armed for the first poll after it.
                 s = Step {
@@ -806,29 +809,48 @@ impl AlertService {
                 let Some(old) = existing.into_iter().find(|r| &r.id == id) else {
                     return Err(not_found());
                 };
-                // Omitted → keep the current state; the engine's is the freshest (a `once`
-                // rule that just fired is off there before the database is updated).
-                let enabled = input
-                    .enabled
-                    .unwrap_or_else(|| self.state().engine.enabled_of(id).unwrap_or(old.enabled));
                 let edited = AlertRule {
                     instrument_id: valid.instrument_id,
                     symbol: valid.symbol,
                     kind: valid.kind,
                     value: valid.value,
                     repeat: valid.repeat,
-                    enabled,
                     updated_at: now,
                     ..old
                 };
-                if !db::update_alert_definition(&self.db, &edited)? {
+                // `enabled` omitted → the column isn't written (a concurrent fire's
+                // disable wins in the database).
+                if !db::update_alert_definition(&self.db, &edited, input.enabled)? {
                     return Err(not_found());
                 }
                 // Re-read: the last-fired columns may have changed since `old` was read.
-                db::list_alerts(&self.db)?
+                let stored = db::list_alerts(&self.db)?
                     .into_iter()
                     .find(|r| &r.id == id)
-                    .ok_or_else(not_found)?
+                    .ok_or_else(not_found)?;
+                // Merge with the engine and upsert under one lock, so no fire can slip in
+                // between reading its state and replacing the rule. A fire changes memory
+                // before its database write, so take `enabled` (when omitted) and newer
+                // last-fired data from the engine. (SQLite stays outside the lock: the
+                // pollers take it from async code.)
+                let dto = {
+                    let mut st = self.state();
+                    let mut rule = stored;
+                    if let Some(mem) = st.engine.rule(id) {
+                        if input.enabled.is_none() {
+                            rule.enabled = mem.enabled;
+                        }
+                        if mem.last_fired_at > rule.last_fired_at {
+                            rule.last_fired_at = mem.last_fired_at;
+                            rule.last_value = mem.last_value.clone();
+                        }
+                    }
+                    let dto = AlertRuleDto::from(&rule);
+                    st.engine.upsert(rule);
+                    dto
+                };
+                self.sync_subscriptions();
+                return Ok(dto);
             }
             None => {
                 if existing.len() >= MAX_ALERTS {
@@ -1475,6 +1497,19 @@ mod tests {
     }
 
     #[test]
+    fn refire_gap_ignores_a_last_fire_in_the_future() {
+        // The clock was set back an hour after the last fire.
+        let mut fired = rule("f", AlertKind::PriceAbove, "215", AlertRepeat::EveryTime);
+        fired.last_fired_at = Some(t(3600));
+        let mut e = AlertEngine::new(vec![fired]);
+        assert_eq!(
+            prices_from(&mut e, 0, 60, &["214", "216"]),
+            [false, true],
+            "re-armed by 214, fires at once"
+        );
+    }
+
+    #[test]
     fn instrument_ids_must_be_uuids() {
         let mut bad = input("price_above", "1");
         bad.instrument_id = Some("AAPL".into());
@@ -1867,6 +1902,38 @@ mod tests {
         // Turning it on explicitly does re-enable it.
         edit.enabled = Some(true);
         assert!(svc.save(&edit, t(6)).expect("turn on").enabled);
+    }
+
+    /// The fire is evaluated (memory) but not yet written when the edit is saved: the
+    /// edit must not re-enable the once rule in memory or in the database.
+    #[tokio::test]
+    async fn an_edit_racing_an_unrecorded_fire_keeps_the_once_rule_off() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let (svc, _, subs) = service(db);
+        let saved = svc.save(&input("price_above", "215"), t(0)).expect("save");
+        let firings = svc
+            .state()
+            .engine
+            .observe_snapshots(&[snap(AAPL, Some("216"), None)], t(1));
+        assert_eq!(firings.len(), 1);
+
+        let mut edit = input("price_above", "220");
+        edit.id = Some(saved.id.clone());
+        edit.enabled = None;
+        let edited = svc.save(&edit, t(2)).expect("edit");
+        assert!(!edited.enabled, "memory's disable wins");
+        assert_eq!(
+            edited.last_value.as_deref(),
+            Some("216"),
+            "merged from memory"
+        );
+        assert!(subs.owners().is_empty(), "no quotes for an off rule");
+
+        svc.dispatch(firings).expect("task").await.expect("join");
+        let row = &svc.list().expect("list")[0];
+        assert!(!row.enabled);
+        assert_eq!(row.value, "220");
+        assert_eq!(row.last_value.as_deref(), Some("216"));
     }
 
     #[tokio::test]

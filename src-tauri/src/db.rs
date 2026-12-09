@@ -645,14 +645,20 @@ pub fn upsert_alert(db: &Db, rule: &AlertRule) -> Result<(), AppError> {
 }
 
 /// Saves an edit: only the user-editable columns (`instrument_id`, `symbol`, `kind`,
-/// `value`, `repeat`, `enabled`, `updated_at`). `last_fired_at` / `last_value` are never
-/// written here, so a fire recorded while the form was open isn't overwritten. Returns
+/// `value`, `repeat`, `updated_at`, and `enabled` when `enabled` is `Some`).
+/// `last_fired_at` / `last_value` are never written here, so a fire recorded while the
+/// form was open isn't overwritten; with `enabled: None` the column is left as it is, in
+/// one statement, so a `once` rule disabled by a concurrent fire stays disabled. Returns
 /// false when the rule no longer exists.
-pub fn update_alert_definition(db: &Db, rule: &AlertRule) -> Result<bool, AppError> {
+pub fn update_alert_definition(
+    db: &Db,
+    rule: &AlertRule,
+    enabled: Option<bool>,
+) -> Result<bool, AppError> {
     let n = db.conn()?.execute(
         "UPDATE alert_rules
             SET instrument_id = ?2, symbol = ?3, kind = ?4, value = ?5, repeat = ?6,
-                enabled = ?7, updated_at = ?8
+                enabled = COALESCE(?7, enabled), updated_at = ?8
           WHERE id = ?1",
         params![
             rule.id,
@@ -661,7 +667,7 @@ pub fn update_alert_definition(db: &Db, rule: &AlertRule) -> Result<bool, AppErr
             rule.kind.as_str(),
             rule.value,
             rule.repeat.as_str(),
-            rule.enabled,
+            enabled,
             ts(rule.updated_at),
         ],
     )?;
@@ -1075,8 +1081,21 @@ mod tests {
         edit.value = "220.00".into();
         edit.last_fired_at = None;
         edit.last_value = None;
-        assert!(update_alert_definition(&db, &edit).expect("edit"));
-        assert!(!update_alert_definition(&db, &alert("gone", AlertRepeat::Once)).expect("no row"));
+        assert!(update_alert_definition(&db, &edit, None).expect("edit"));
+        assert!(
+            !update_alert_definition(&db, &alert("gone", AlertRepeat::Once), Some(true))
+                .expect("no row")
+        );
+        // `enabled: None` leaves a once rule that fired (now off) off.
+        let mut a1 = alert("a1", AlertRepeat::Once);
+        a1.value = "1".into();
+        assert!(update_alert_definition(&db, &a1, None).expect("edit a1"));
+        assert!(
+            !list_alerts(&db)
+                .expect("list")
+                .iter()
+                .any(|r| r.id == "a1" && r.enabled)
+        );
 
         let rules = list_alerts(&db).expect("list");
         assert_eq!(rules.len(), 2);
