@@ -35,6 +35,51 @@ pub trait ClearStreetApi: Send + Sync {
         guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError>;
+
+    /// `POST …/positions/instructions` **only** (SAFETY.md §5; called only from
+    /// `safety/trading.rs`). Like [`Self::send_json`] (never retried, guard required),
+    /// except that a 5xx answer whose body parses as an envelope with a `data` array comes
+    /// back as `Ok(envelope)` (`http_status` ≥ 500): the spec puts the batch's `REJECTED`
+    /// rows there. A 5xx without such a body is still `Err` (server). Any other method or
+    /// path is refused before sending (`internal`).
+    ///
+    /// The default forwards to [`Self::send_json`] (a 5xx stays `Err`), which is the safe
+    /// reading for test doubles that don't model 5xx bodies.
+    async fn send_instruction_json(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        guard: Option<&TradingGuard<'_>>,
+        timeout: Duration,
+    ) -> Result<Envelope<Value>, AppError> {
+        self.send_json(Method::POST, path, body, guard, timeout)
+            .await
+    }
+}
+
+/// True for `POST /v1/accounts/{id}/positions/instructions` (same matching rules as
+/// [`is_order_mutation`]): the only request [`ClearStreetApi::send_instruction_json`]
+/// sends.
+pub fn is_instruction_submit(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && matches!(
+            segments(path)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["v1", "accounts", _, "positions", "instructions"]
+        )
+}
+
+/// Path segments for matching: query/fragment dropped, empty segments ignored, each
+/// percent-decoded and lower-cased.
+fn segments(path: &str) -> Vec<String> {
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| percent_decode(s).to_ascii_lowercase())
+        .collect()
 }
 
 /// True for the five order-changing endpoints of SAFETY.md S-1. `POST …/orders/preview`
@@ -44,12 +89,7 @@ pub trait ClearStreetApi: Send + Sync {
 /// percent-decoded and lower-cased before matching. `HttpClient` also runs this on the
 /// joined, dot-segment-normalised URL path.
 pub fn is_order_mutation(method: &Method, path: &str) -> bool {
-    let path = path.split(['?', '#']).next().unwrap_or(path);
-    let decoded: Vec<String> = path
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(|s| percent_decode(s).to_ascii_lowercase())
-        .collect();
+    let decoded = segments(path);
     let segs: Vec<&str> = decoded.iter().map(String::as_str).collect();
     match segs.as_slice() {
         ["v1", "accounts", _, "orders"] => *method == Method::POST || *method == Method::DELETE,

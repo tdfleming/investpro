@@ -79,8 +79,12 @@ pub enum InstructionBehaviour {
     },
     /// Transport timeout. `stored`: ClearStreet accepted it anyway (the list shows it).
     Timeout { stored: bool },
-    /// A full HTTP answer the client passes through (`Ok(envelope)`).
+    /// A full HTTP answer the client passes through (`Ok(envelope)`). A 5xx is only
+    /// passed through by `send_instruction_json` when it has a `data` array (like the
+    /// real client); otherwise it is `Err` (server).
     Reply(u16, Value),
+    /// A 5xx whose body isn't JSON: `Err` (server) on every path.
+    ServerUnparseable(u16),
     /// The client returns this error (401, 403, 429, 5xx…).
     Err(AppError),
 }
@@ -513,7 +517,26 @@ impl FakeApi {
         })
     }
 
-    fn submit_instructions(&self, body: &Value) -> Result<Envelope<Value>, AppError> {
+    /// `keep_5xx`: called through `send_instruction_json`, which passes a 5xx with a
+    /// `data` array through as `Ok`; through `send_json` every 5xx is `Err` (server).
+    fn submit_instructions(
+        &self,
+        body: &Value,
+        keep_5xx: bool,
+    ) -> Result<Envelope<Value>, AppError> {
+        match self.instruction_answer(body)? {
+            env if env.http_status >= 500 => {
+                if keep_5xx && env.data.as_ref().is_some_and(Value::is_array) {
+                    Ok(env)
+                } else {
+                    Err(AppError::server().with_http_status(env.http_status))
+                }
+            }
+            env => Ok(env),
+        }
+    }
+
+    fn instruction_answer(&self, body: &Value) -> Result<Envelope<Value>, AppError> {
         let mut st = self.st();
         let behaviour = st
             .instruction_submits
@@ -567,6 +590,9 @@ impl FakeApi {
                 let mut e: Envelope<Value> = serde_json::from_value(reply).expect("envelope");
                 e.http_status = status;
                 Ok(e)
+            }
+            InstructionBehaviour::ServerUnparseable(status) => {
+                Err(AppError::server().with_http_status(status))
             }
             InstructionBehaviour::Err(e) => Err(e),
         }
@@ -904,11 +930,42 @@ impl ClearStreetApi for FakeApi {
             };
         }
         if method == Method::POST && path.ends_with("/positions/instructions") {
-            return self.submit_instructions(&body);
+            return self.submit_instructions(&body, false);
         }
         if method == Method::PATCH || method == Method::DELETE {
             return self.mutate(&method, path, &body);
         }
         panic!("FakeApi: unexpected {method} {path}");
+    }
+
+    async fn send_instruction_json(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        guard: Option<&TradingGuard<'_>>,
+        timeout: Duration,
+    ) -> Result<Envelope<Value>, AppError> {
+        assert!(
+            crate::clearstreet::api::is_instruction_submit(&Method::POST, path),
+            "send_instruction_json used for {path}"
+        );
+        if let Some(guard) = guard {
+            if let Some(f) = &self.before_guarded_send {
+                f();
+            }
+            guard.precheck()?;
+        }
+        self.st().calls.push(RecordedCall {
+            method: Method::POST,
+            path: path.to_string(),
+            query: vec![],
+            body: body.clone(),
+            guarded: guard.is_some(),
+            timeout: Some(timeout),
+        });
+        if guard.is_none() {
+            return Err(AppError::blocked("no guard"));
+        }
+        self.submit_instructions(&body.unwrap_or(Value::Null), true)
     }
 }

@@ -234,9 +234,12 @@ timeout):
 5. Live trading and the selected account are checked again (account changed → `blocked`
    "The account changed while you were confirming. Nothing was sent."), a `PENDING_SEND`
    row is written to `option_instructions`, then exactly one POST.
-6. Result: our row `SENT`/`ACCEPTED`… → `accepted`; our row `REJECTED`, or any 4xx →
-   `rejected` (stored at once; 403 is stored as reason `FORBIDDEN`); timeout / 5xx / no
-   row for our id → one `GET …/positions/instructions?instrument_id=…` looks for our
+6. Result: our row `SENT`/`ACCEPTED`… → `accepted`; our row `REJECTED` (in a 2xx, 4xx
+   **or 5xx** answer: the spec puts the batch's rejected rows in a 5xx's `data` too), or a
+   400 / 403 / 404 / 409 / 422 without our row → `rejected` (stored at once; 403 is
+   stored as reason `FORBIDDEN`); timeout / a 5xx without our `REJECTED` row (or with an
+   unreadable body) / any other status without our row (e.g. 408) / a 2xx without our
+   row → one `GET …/positions/instructions?instrument_id=…` looks for our
    `client_instruction_id`: found → its status, absent or failed → `unknown` (row
    `UNKNOWN`). Never retried. If the request never left (guard refused just before
    sending) the `PENDING_SEND` row is deleted and the refusal is returned. Every attempt

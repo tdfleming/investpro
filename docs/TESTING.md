@@ -34,6 +34,10 @@ pub trait ClearStreetApi: Send + Sync {
 // send_json: Ok(envelope) whenever ClearStreet answered with 2xx or a 4xx other than
 // 401/403/429 (envelope.error + envelope.http_status tell which); Err for 401, 403, 429,
 // 5xx, transport errors and Blocked (no TradingGuard). Never retried.
+// send_instruction_json(path, body, guard, timeout): POST …/positions/instructions only
+// (anything else is refused before sending); like send_json, except a 5xx whose body is an
+// envelope with a `data` array comes back as Ok (the spec's REJECTED rows). Default impl
+// forwards to send_json. Called only from safety/trading.rs.
 // Typed helpers (get_positions, preview_orders, …) are free functions taking &dyn ClearStreetApi.
 
 // src-tauri/src/safety/dialog.rs

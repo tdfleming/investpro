@@ -237,12 +237,19 @@ moment they arrive.
 
 **As built (P6-04, `safety/instruction.rs`).** A `PENDING_SEND` row is written before
 the POST (like orders, §4); at app start any left over become `UNKNOWN`
-(`db::recover_pending_instructions`). Timeout, 5xx or a 2xx response without our row →
-one list lookup by `instrument_id`; absent (or the lookup fails) → `UNKNOWN`, shown in
-the Instructions list with "Not confirmed by ClearStreet and not in its list. Check with
-ClearStreet before sending another." There is no re-send button: the user decides with
-ClearStreet. Any 4xx without our row is stored as `REJECTED` (`HTTP_{status}`, or
-`FORBIDDEN` for 403). Instructions are only offered for long option positions, and the
+(`db::recover_pending_instructions`). Our row `REJECTED` in the answer → stored as
+`REJECTED` at once, whatever the status: the spec's 5xx answers carry the batch's
+`REJECTED` rows in `data` too, so the instruction POST (and only it:
+`ClearStreetApi::send_instruction_json`, used only by `safety/trading.rs`
+`submit_instructions`; order endpoints keep 5xx → error) reads a 5xx body. Timeout, a 5xx
+without our `REJECTED` row (another row, no row, or a body that isn't an envelope), a
+2xx without our row, or any status other than 400/403/404/409/422 without our row (e.g.
+408) → one list lookup by `instrument_id`; absent (or the lookup fails) → `UNKNOWN`,
+shown in the Instructions list with "Not confirmed by ClearStreet and not in its list.
+Check with ClearStreet before sending another." There is no re-send button: the user
+decides with ClearStreet. A 400, 403, 404, 409 or 422 without our row is stored as
+`REJECTED` (`HTTP_{status}`, or `FORBIDDEN` for 403). Still exactly one POST, never
+retried. Instructions are only offered for long option positions, and the
 quantity is limited to `min(quantity, available_quantity)` for all three types (the spec
 does not say whether `CONTRARY_EXERCISE` is limited; we chose the conservative rule).
 
@@ -357,7 +364,14 @@ Rust unit tests (fake `ClearStreetApi`, fake dialog that returns a scripted answ
   `rejected_is_returned_and_stored_immediately`,
   `quantity_above_held_is_a_validation_error`, `contrary_exercise_is_limited_to_held_too`,
   `not_held_wrong_symbol_or_short_is_blocked`, `mapping_follows_the_spec_batch_semantics`,
-  `unknown_row_later_listed_takes_its_remote_status`; `s1_order_mutation_without_guard_is_blocked`
+  `unknown_row_later_listed_takes_its_remote_status`,
+  `s12_instruction_500_with_our_rejected_row_is_rejected_and_stored`,
+  `s12_instruction_503_unparseable_is_unknown_no_retry`,
+  `s12_instruction_408_without_row_is_looked_up_not_rejected`,
+  `mapping_only_definite_refusals_without_our_row_are_rejected` (and in
+  `clearstreet/client.rs`: `instruction_post_reads_a_5xx_body_with_rows_once`,
+  `instruction_post_5xx_without_rows_is_a_server_error`,
+  `order_paths_keep_5xx_as_errors_and_cant_use_the_instruction_send`); `s1_order_mutation_without_guard_is_blocked`
   already covers the instruction path. Mock (`node --test mock/`): instruction accept,
   reject (not listed afterwards), and timeout (stored, found by the lookup).
 - Expiry reminders (P6-05, `expiry.rs` tests): ITM call and put, exactly 2 % from the

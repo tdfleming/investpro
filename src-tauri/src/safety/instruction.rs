@@ -282,6 +282,10 @@ pub fn new_client_instruction_id() -> String {
     format!("ipi-{}", Uuid::now_v7())
 }
 
+/// 4xx statuses that mean ClearStreet refused the whole request even without our row in
+/// `data`. Any other status without our row is unknown (looked up).
+const REFUSAL_STATUSES: [u16; 5] = [400, 403, 404, 409, 422];
+
 /// How the POST's answer was classified.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mapped {
@@ -343,6 +347,15 @@ pub fn map_response(cid: &str, response: Result<Envelope<Value>, AppError>) -> M
                     rejection: rejection_of(row, api_message.as_deref().unwrap_or(MSG_REJECTED)),
                     row: Some(row.clone()),
                 },
+                // A 5xx with a body (spec: every row REJECTED): only our REJECTED row is
+                // trusted; anything else there is unknown (looked up).
+                _ if status >= 500 => {
+                    tracing::warn!(
+                        status,
+                        "5xx instruction answer without our rejected row; outcome unknown"
+                    );
+                    Mapped::Unknown(AppError::server().with_http_status(status))
+                }
                 Some(row) if str_of(row, "id").is_some() => Mapped::Accepted { row: row.clone() },
                 // Listed without a broker id: can't be sure what it is.
                 Some(_) => Mapped::Unknown(AppError::outcome_unknown()),
@@ -353,15 +366,24 @@ pub fn map_response(cid: &str, response: Result<Envelope<Value>, AppError>) -> M
                     );
                     Mapped::Unknown(AppError::outcome_unknown())
                 }
-                // A 4xx without our row (malformed request, unknown instrument…): ClearStreet
-                // refused the request as a whole, so nothing was accepted.
-                None => Mapped::Rejected {
+                // A definite refusal without our row (malformed request, unknown
+                // instrument, conflict…): ClearStreet refused the request as a whole, so
+                // nothing was accepted.
+                None if REFUSAL_STATUSES.contains(&status) => Mapped::Rejected {
                     rejection: Rejection {
                         reason: format!("HTTP_{status}"),
                         description: api_message.unwrap_or_else(|| MSG_REJECTED.to_string()),
                     },
                     row: None,
                 },
+                // Any other status (408, 3xx…): we can't tell; look it up.
+                None => {
+                    tracing::warn!(
+                        status,
+                        "instruction answer without our row; outcome unknown"
+                    );
+                    Mapped::Unknown(AppError::outcome_unknown())
+                }
             }
         }
         Err(e) => match e.kind {
@@ -1347,6 +1369,118 @@ mod tests {
         ] {
             assert!(matches!(map_response("ipi-1", Err(e)), Mapped::Unknown(_)));
         }
+    }
+
+    #[test]
+    fn mapping_only_definite_refusals_without_our_row_are_rejected() {
+        let no_row = |status: u16| {
+            map_response(
+                "ipi-1",
+                Ok(envelope(
+                    status,
+                    json!({ "error": { "code": status, "message": "x" }, "metadata": { "request_id": "r" } }),
+                )),
+            )
+        };
+        for status in [400, 403, 404, 409, 422] {
+            assert!(
+                matches!(no_row(status), Mapped::Rejected { .. }),
+                "{status}"
+            );
+        }
+        for status in [408, 410, 418, 425, 451, 302] {
+            assert!(matches!(no_row(status), Mapped::Unknown(_)), "{status}");
+        }
+        // A 5xx body: our REJECTED row → rejected; a SENT row or no row → unknown.
+        let row = |status: &str| json!({ "id": "b1", "client_instruction_id": "ipi-1", "status": status, "rejection_reason": "Busy" });
+        let five = |data: Value| {
+            map_response(
+                "ipi-1",
+                Ok(envelope(
+                    500,
+                    json!({ "data": data, "error": { "code": 500, "message": "Internal" }, "metadata": { "request_id": "r" } }),
+                )),
+            )
+        };
+        match five(json!([row("REJECTED")])) {
+            Mapped::Rejected { rejection, .. } => assert_eq!(rejection.description, "Busy"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(five(json!([row("SENT")])), Mapped::Unknown(_)));
+        assert!(matches!(five(json!([])), Mapped::Unknown(_)));
+    }
+
+    #[tokio::test]
+    async fn s12_instruction_500_with_our_rejected_row_is_rejected_and_stored() {
+        let api = held("2").on_instruction(InstructionBehaviour::Reject {
+            status: 500,
+            reason: "INTERNAL_ERROR",
+            description: "Exercise service unavailable",
+        });
+        let h = Harness::new(api, true).await;
+        let out = h
+            .submit(yes(), &req("EXERCISE", "2"))
+            .await
+            .expect("answered");
+        assert_eq!(out.status, InstructionStatus::Rejected);
+        assert_eq!(
+            out.rejection.as_ref().map(|r| r.reason.as_str()),
+            Some("INTERNAL_ERROR")
+        );
+        let rows = h.rows();
+        assert_eq!(rows[0].status, "REJECTED");
+        assert_eq!(
+            rows[0].rejection_description.as_deref(),
+            Some("Exercise service unavailable")
+        );
+        // One POST, no lookup: the answer was clear.
+        assert_eq!(h.api.instruction_submits().len(), 1);
+        assert!(
+            h.api
+                .calls_to(Method::GET, "/positions/instructions")
+                .is_empty()
+        );
+        assert_eq!(
+            h.audit(),
+            vec![("instruction".to_string(), Some("rejected".to_string()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn s12_instruction_503_unparseable_is_unknown_no_retry() {
+        let api = held("2").on_instruction(InstructionBehaviour::ServerUnparseable(503));
+        let h = Harness::new(api, true).await;
+        let out = h
+            .submit(yes(), &req("EXERCISE", "2"))
+            .await
+            .expect("answered");
+        assert_eq!(out.status, InstructionStatus::Unknown);
+        assert_eq!(h.rows()[0].status, INSTRUCTION_UNKNOWN);
+        assert_eq!(h.api.instruction_submits().len(), 1, "never retried");
+        assert_eq!(
+            h.api.calls_to(Method::GET, "/positions/instructions").len(),
+            1,
+            "looked up once"
+        );
+    }
+
+    #[tokio::test]
+    async fn s12_instruction_408_without_row_is_looked_up_not_rejected() {
+        let api = held("2").on_instruction(InstructionBehaviour::Reply(
+            408,
+            json!({ "error": { "code": 408, "message": "Request timeout" }, "metadata": { "request_id": "r" } }),
+        ));
+        let h = Harness::new(api, true).await;
+        let out = h
+            .submit(yes(), &req("EXERCISE", "2"))
+            .await
+            .expect("answered");
+        assert_eq!(out.status, InstructionStatus::Unknown);
+        assert_eq!(h.api.instruction_submits().len(), 1);
+        assert_eq!(
+            h.api.calls_to(Method::GET, "/positions/instructions").len(),
+            1
+        );
     }
 
     #[test]

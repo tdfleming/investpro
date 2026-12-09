@@ -9,7 +9,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use url::Url;
 
-use crate::clearstreet::api::{ClearStreetApi, is_order_mutation};
+use crate::clearstreet::api::{ClearStreetApi, is_instruction_submit, is_order_mutation};
 use crate::clearstreet::envelope::Envelope;
 use crate::clearstreet::rate_limit::RateLimiter;
 use crate::error::AppError;
@@ -184,6 +184,25 @@ impl HttpClient {
         timeout: Duration,
         guard: Option<&TradingGuard<'_>>,
     ) -> Result<Response, AppError> {
+        self.send_once_with(method, url, query, body, timeout, guard, false)
+            .await
+    }
+
+    /// [`Self::send_once`]; with `tolerate_5xx_body`, a 5xx whose body isn't JSON comes
+    /// back as a `Response` with an empty envelope (and `body_parsed: false`) instead of a
+    /// parse error, so the caller still sees the 5xx. Only
+    /// [`ClearStreetApi::send_instruction_json`] sets it.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_once_with(
+        &self,
+        method: Method,
+        url: Url,
+        query: &[(&str, String)],
+        body: Option<&Value>,
+        timeout: Duration,
+        guard: Option<&TradingGuard<'_>>,
+        tolerate_5xx_body: bool,
+    ) -> Result<Response, AppError> {
         let path = url.path().to_owned();
         // Not connected: fail before taking a rate-limit token.
         self.bearer()?;
@@ -218,21 +237,37 @@ impl HttpClient {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
         let bytes = res.bytes().await?;
+        let empty = || Envelope {
+            data: None,
+            error: None,
+            metadata: Default::default(),
+            http_status: 0,
+        };
+        let mut body_parsed = false;
         let mut envelope: Envelope<Value> = if bytes.is_empty() {
-            Envelope {
-                data: None,
-                error: None,
-                metadata: Default::default(),
-                http_status: 0,
+            empty()
+        } else if tolerate_5xx_body && status.is_server_error() {
+            match serde_json::from_slice(&bytes) {
+                Ok(env) => {
+                    body_parsed = true;
+                    env
+                }
+                Err(e) => {
+                    tracing::warn!(%method, path, status = status.as_u16(), error = %e, "5xx body isn't an envelope");
+                    empty()
+                }
             }
         } else {
-            serde_json::from_slice(&bytes)?
+            let env = serde_json::from_slice(&bytes)?;
+            body_parsed = true;
+            env
         };
         envelope.http_status = status.as_u16();
         Ok(Response {
             status,
             retry_after,
             envelope,
+            body_parsed,
         })
     }
 
@@ -292,6 +327,9 @@ struct Response {
     status: StatusCode,
     retry_after: Option<Duration>,
     envelope: Envelope<Value>,
+    /// The body was a JSON envelope (`false` for an empty body, or a non-JSON 5xx body
+    /// read by [`ClearStreetApi::send_instruction_json`]).
+    body_parsed: bool,
 }
 
 fn retryable(result: &Result<Response, AppError>) -> bool {
@@ -363,6 +401,57 @@ impl ClearStreetApi for HttpClient {
         let response = self
             .send_once(method.clone(), url, &[], body.as_ref(), timeout, guard)
             .await?;
+        self.classify(&method, path, response).await
+    }
+
+    async fn send_instruction_json(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        guard: Option<&TradingGuard<'_>>,
+        timeout: Duration,
+    ) -> Result<Envelope<Value>, AppError> {
+        let method = Method::POST;
+        let url = self.url(path)?;
+        // Only the instruction POST may read a 5xx body; order endpoints never do.
+        if !is_instruction_submit(&method, path) || !is_instruction_submit(&method, url.path()) {
+            tracing::error!(
+                path,
+                "send_instruction_json used for another endpoint; refused"
+            );
+            return Err(AppError::internal(
+                "Only option instructions can be sent this way. Nothing was sent.",
+            ));
+        }
+        if guard.is_none() {
+            tracing::error!(path, "order-changing request without TradingGuard blocked");
+            return Err(AppError::blocked(
+                "Order changes can only be sent through the confirmation flow.",
+            ));
+        }
+        let response = self
+            .send_once_with(
+                method.clone(),
+                url,
+                &[],
+                body.as_ref(),
+                timeout,
+                guard,
+                true,
+            )
+            .await?;
+        if response.status.is_server_error()
+            && response.body_parsed
+            && response.envelope.data.as_ref().is_some_and(Value::is_array)
+        {
+            tracing::warn!(
+                path,
+                status = response.status.as_u16(),
+                request_id = ?response.envelope.request_id(),
+                "5xx from ClearStreet with instruction rows"
+            );
+            return Ok(response.envelope);
+        }
         self.classify(&method, path, response).await
     }
 }
@@ -842,5 +931,103 @@ mod tests {
                 "attempt {attempt}: {d}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn instruction_post_reads_a_5xx_body_with_rows_once() {
+        use crate::safety::test_support::guard;
+        let rows = json!([{ "client_instruction_id": "ipi-1", "status": "REJECTED" }]);
+        let server = TestServer::start(vec![Reply::json(
+            500,
+            json!({ "data": rows, "error": { "code": 500, "message": "Internal" }, "metadata": { "request_id": "rid-5" } }),
+        )])
+        .await;
+        let env = client(&server)
+            .send_instruction_json(
+                "/v1/accounts/19816/positions/instructions",
+                Some(json!([])),
+                Some(&guard()),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("5xx body passed through");
+        assert_eq!(env.http_status, 500);
+        assert_eq!(env.data, Some(rows));
+        assert_eq!(server.requests().len(), 1, "never retried");
+    }
+
+    #[tokio::test]
+    async fn instruction_post_5xx_without_rows_is_a_server_error() {
+        use crate::safety::test_support::guard;
+        for reply in [
+            Reply::text(503, "<html>Service Unavailable</html>"),
+            Reply::status(502),
+            Reply::json(
+                500,
+                json!({ "error": { "code": 500, "message": "x" }, "metadata": { "request_id": "r" } }),
+            ),
+        ] {
+            let server = TestServer::start(vec![reply]).await;
+            let err = client(&server)
+                .send_instruction_json(
+                    "/v1/accounts/19816/positions/instructions",
+                    Some(json!([])),
+                    Some(&guard()),
+                    Duration::from_secs(5),
+                )
+                .await
+                .expect_err("server");
+            assert_eq!(err.kind, ErrorKind::Server);
+            assert_eq!(server.requests().len(), 1, "never retried");
+        }
+    }
+
+    #[tokio::test]
+    async fn order_paths_keep_5xx_as_errors_and_cant_use_the_instruction_send() {
+        use crate::safety::test_support::guard;
+        let rows = json!({ "data": [{ "id": "x" }], "metadata": { "request_id": "r" } });
+        let server = TestServer::start(vec![Reply::json(500, rows)]).await;
+        let c = client(&server);
+        let err = c
+            .send_json(
+                Method::POST,
+                "/v1/accounts/19816/orders",
+                Some(json!([])),
+                Some(&guard()),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("5xx on orders stays an error");
+        assert_eq!(err.kind, ErrorKind::Server);
+        assert_eq!(server.requests().len(), 1);
+        // The instruction-only send refuses every other endpoint before sending.
+        for path in [
+            "/v1/accounts/19816/orders",
+            "/v1/accounts/19816/orders/abc",
+            "/v1/accounts/19816/positions/instructions/../../orders",
+        ] {
+            let err = c
+                .send_instruction_json(
+                    path,
+                    Some(json!([])),
+                    Some(&guard()),
+                    Duration::from_secs(5),
+                )
+                .await
+                .expect_err(path);
+            assert_eq!(err.kind, ErrorKind::Internal, "{path}");
+        }
+        // And needs a guard.
+        let err = c
+            .send_instruction_json(
+                "/v1/accounts/19816/positions/instructions",
+                Some(json!([])),
+                None,
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("no guard");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(server.requests().len(), 1, "nothing more was sent");
     }
 }
