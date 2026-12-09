@@ -3,13 +3,14 @@
 //
 // Listens on http://127.0.0.1:4011 by default and proxies unhandled paths to Prism on
 // http://127.0.0.1:4010. Order, execution and position-instruction routes live in
-// ./orders.mjs (task P3-01); scenarios are switched with POST /__mock/scenario.
+// ./orders.mjs (task P3-01), Omni AI routes in ./omni.mjs (Phase 4); scenarios are switched with POST /__mock/scenario.
 
 import http from "node:http";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { OMNI_SCENARIOS, createOmniRoutes } from "./omni.mjs";
 import { createOrderRoutes } from "./orders.mjs";
 import { createSeedState } from "./seed.mjs";
 
@@ -142,10 +143,11 @@ export const SCENARIO_VALUES = {
   submit: ["ok", "timeout", "drop", "risk_reject_first", "status_422"],
   instruction: ["ok", "reject_duplicate", "timeout"],
   rateLimit: [false, true],
+  omni: OMNI_SCENARIOS,
 };
 
 function defaultScenario() {
-  return { submit: "ok", instruction: "ok", rateLimit: false };
+  return { submit: "ok", instruction: "ok", rateLimit: false, omni: "auto" };
 }
 
 /**
@@ -171,6 +173,15 @@ export function createMockHandler({
     readJsonBody,
   });
 
+  const omniRoutes = createOmniRoutes({
+    getState: () => state,
+    getScenario: () => scenario,
+    envelope,
+    sendJson,
+    sendApiError,
+    readJsonBody,
+  });
+
   async function handleScenario(req, res) {
     let body;
     try {
@@ -188,7 +199,7 @@ export function createMockHandler({
       sendApiError(
         res,
         400,
-        `Unknown scenario keys: ${unknown.join(", ")} (expected submit, instruction, rateLimit).`,
+        `Unknown scenario keys: ${unknown.join(", ")} (expected submit, instruction, rateLimit, omni).`,
       );
       return;
     }
@@ -647,6 +658,10 @@ export function createMockHandler({
     const segs = pathname.split("/").filter(Boolean);
     if (segs[0] === "v1" && segs[1] === "watchlists") {
       void handleWatchlists(method, segs, req, res);
+      return;
+    }
+
+    if (omniRoutes.handle(method, segs, url, req, res)) {
       return;
     }
 

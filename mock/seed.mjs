@@ -2,6 +2,8 @@
 // All decimal money/quantity fields are strings matching the ClearStreet OpenAPI schema
 // and Rust models under src-tauri/src/clearstreet/models/.
 
+import { createOmniSeed } from "./omni.mjs";
+
 export const INSTRUMENT_IDS = {
   AAPL: "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8",
   XLE: "b2b3b4b5-c2c3-d2d3-e2e3-e4e5e6e7e8e9",
@@ -779,10 +781,11 @@ function makeWatchlists() {
 
 export function createSeedState() {
   const chain = makeOptionChain();
+  const accounts = makeAccounts();
   return {
     watchlists: makeWatchlists(),
     keyExpired: false,
-    accounts: makeAccounts(),
+    accounts,
     balances: makeBalances(),
     positions: makePositions(),
     instruments: makeInstruments(),
@@ -793,5 +796,7 @@ export function createSeedState() {
     orders: [],
     executions: [],
     instructions: [],
+    // Omni AI (Phase 4): no threads; Omni not yet enabled for any account.
+    omni: createOmniSeed(accounts.map((a) => a.id)),
   };
 }

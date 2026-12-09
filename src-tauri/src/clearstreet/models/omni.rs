@@ -236,6 +236,38 @@ pub struct Message {
     pub context: Option<serde_json::Value>,
 }
 
+/// `EntitlementAgreementResource`: a signable agreement for the consent screen. Passed to
+/// the UI unchanged (snake_case).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntitlementAgreementResource {
+    pub agreement_id: String,
+    pub agreement_key: String,
+    pub version: i32,
+    pub title: String,
+    pub document_content: String,
+    pub document_sha256: String,
+    pub entitlement_codes: Vec<String>,
+}
+
+/// `EntitlementStatusResource`: whether one entitlement is on for one account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntitlementStatusResource {
+    pub account_id: i64,
+    pub entitlement_code: String,
+    pub enabled: bool,
+}
+
+/// `CreateThreadResponse` / `CreateMessageResponse` (the fields we use).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateTurnResponse {
+    pub response_id: String,
+    pub thread_id: String,
+    #[serde(default)]
+    pub user_message_id: Option<String>,
+    #[serde(default)]
+    pub user_message_seq: Option<i64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

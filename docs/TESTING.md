@@ -117,6 +117,8 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
     - `risk_reject_first`: respond 400 with `details[0].subject = "order:<first id>"`,
       `type: "BUYING_POWER"`; store the other orders (so reconcile finds them).
     - `rateLimit: true`: every request returns 429 with `Retry-After: 5`.
+  - `POST /__mock/scenario` `{ "omni": "auto" | "modify" | "cancel" | "open_chart" | "steered" | "interrupted" }`
+    picks what the next Omni answers contain (Phase 4; see below).
   - `POST /__mock/fill` body `{ "client_order_id": "...", "quantity": "..." }` → partial/
     full fill, creates an execution and updates positions.
   - `POST /__mock/reset` → reseed.
@@ -126,6 +128,17 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
   Instruments: XLE `EASY_TO_BORROW`, GME `HARD_TO_BORROW`, a `NOT_SHORTABLE` symbol, one
   `is_short_prohibited: true` symbol. (Instrument/snapshot responses for these symbols are
   served by the stateful mock too, so short-sale scenarios are testable end to end.)
+
+- **Omni AI** (`mock/omni.mjs`, Phase 4): stateful entitlements (Omni starts **not**
+  enabled for both accounts so the consent flow can be exercised; agreements, consent and
+  opt-out change it), threads, messages, feedback and cancel. Each
+  `GET /v1/omni-ai/responses/{id}` advances a scripted response one step: `running` with a
+  thinking part, then the final status. "Buy 1 AAPL at 150 limit" (scenario `auto`)
+  ends `succeeded` with a `prefill_order` NEW action (BUY 1 AAPL LIMIT 150 DAY). Scenarios
+  `modify` / `cancel` target the account's open orders, `open_chart` returns an
+  `open_chart` action, `steered` ends the first response `steered` with
+  `continued_in_response_id`, `interrupted` ends `failed` with
+  `error.code = "execution_interrupted"`.
 
 Write a short `mock/README.md` listing the control endpoints with `curl` examples.
 

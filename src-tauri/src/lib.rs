@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod keystore;
 pub mod logging;
+pub mod omni;
 pub mod option_chain;
 pub mod orders;
 pub mod pollers;
@@ -258,6 +259,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    // Omni response poller (P4-02): polls responses started by `omni_send`.
+    let omni_handle = handle.clone();
+    let omni = Arc::new(omni::poller::OmniPoller::new(Arc::new(move |event| {
+        if let Err(e) = omni_handle.emit("omni-response", event) {
+            tracing::warn!(error = %e, "couldn't emit omni-response");
+        }
+    })));
+    pollers::omni::register_omni_poller(&pollers, api.clone(), omni.clone());
+
     app.manage(AppState {
         session,
         api,
@@ -271,6 +281,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         settings,
         pollers,
         quotes,
+        omni,
         uses_key_file,
     });
     Ok(())
@@ -352,6 +363,16 @@ pub fn run() {
             commands::watchlists::delete_watchlist,
             commands::watchlists::add_watchlist_item,
             commands::watchlists::remove_watchlist_item,
+            commands::omni::omni_entitlement_status,
+            commands::omni::omni_agreements,
+            commands::omni::omni_enable,
+            commands::omni::omni_opt_out,
+            commands::omni::omni_list_threads,
+            commands::omni::omni_get_messages,
+            commands::omni::omni_send,
+            commands::omni::omni_cancel,
+            commands::omni::omni_feedback,
+            commands::omni::omni_action_to_drafts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
