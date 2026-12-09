@@ -68,6 +68,8 @@ const COMMANDS: &[&str] = &[
     "get_research",
     "get_news",
     "open_news_link",
+    "list_option_instructions",
+    "submit_option_instruction",
 ];
 
 fn main() {

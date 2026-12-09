@@ -39,6 +39,7 @@ vi.mock("../../lib/ipc", () => ({
   getLiveTrading: vi.fn(),
   searchInstruments: vi.fn(() => Promise.resolve([])),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
+  listOptionInstructions: vi.fn(() => Promise.resolve({ remote: [], localRejected: [] })),
 }));
 
 const validateOrder = vi.mocked(ipc.validateOrder);

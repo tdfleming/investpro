@@ -13,6 +13,9 @@ import type {
   MarketDataSnapshot,
   Instrument,
   InstrumentCore,
+  InstructionList,
+  InstructionRequest,
+  InstructionResult,
   MarketHoursDetail,
   OmniActionResult,
   OmniEntitlementStatus,
@@ -257,3 +260,13 @@ export const getNews = (params: NewsParams) =>
  * returned are accepted (else `blocked`); the webview can't open URLs itself.
  */
 export const openNewsLink = (url: string) => invoke<void>("open_news_link", { url });
+
+// commands/instructions.rs (option exercise instructions; SAFETY.md §5)
+/** ClearStreet's instructions plus local REJECTED / UNKNOWN rows. Read-only. */
+export const listOptionInstructions = () => invoke<InstructionList>("list_option_instructions");
+/**
+ * Rust checks live trading and the held position, raises the native confirm and sends one
+ * instruction (never retried). The safe button rejects with `cancelled_by_user`.
+ */
+export const submitOptionInstruction = (req: InstructionRequest) =>
+  invoke<InstructionResult>("submit_option_instruction", { req });

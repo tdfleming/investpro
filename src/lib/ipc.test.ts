@@ -315,3 +315,21 @@ describe("screener wrappers", () => {
     ]);
   });
 });
+
+describe("option instruction wrappers (P6-04)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and pass the request unchanged", async () => {
+    invoke.mockResolvedValue({ remote: [], localRejected: [] });
+    await ipc.listOptionInstructions();
+    const req = {
+      instrumentId: "e5e6e7e8-f5f6-a5a6-b5b6-b7b8b9babcbe",
+      osiSymbol: "TSLA  270115C00250000",
+      instructionType: "EXERCISE" as const,
+      quantity: "2",
+    };
+    await ipc.submitOptionInstruction(req);
+    expect(invoke).toHaveBeenNthCalledWith(1, "list_option_instructions");
+    expect(invoke).toHaveBeenNthCalledWith(2, "submit_option_instruction", { req });
+  });
+});

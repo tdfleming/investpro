@@ -213,7 +213,42 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `list_option_instructions` | — | `{ remote: PositionInstruction[]; localRejected: LocalInstruction[] }` | Merge of `GET …/positions/instructions` and SQLite rejections. |
-| `submit_option_instruction` | `req: { instrumentId: string; osiSymbol: string; instructionType: 'EXERCISE'\|'DO_NOT_EXERCISE'\|'CONTRARY_EXERCISE'; quantity: string }` | `{ status: 'accepted'\|'rejected'\|'unknown'; instruction?: PositionInstruction; rejection?: { reason: string; description: string } }` | Gate: live on → native dialog → `POST …/positions/instructions` with `client_instruction_id = "ipi-<uuidv7>"`. Records every result in SQLite. |
+| `submit_option_instruction` | `req: { instrumentId: string; osiSymbol: string; instructionType: 'EXERCISE'\|'DO_NOT_EXERCISE'\|'CONTRARY_EXERCISE'; quantity: string }` | `{ status: 'accepted'\|'rejected'\|'unknown'; clientInstructionId: string; instruction?: PositionInstruction; rejection?: { reason: string; description: string }; requestId?: string }` | Gate: live on → native dialog → `POST …/positions/instructions` with `client_instruction_id = "ipi-<uuidv7>"`. Records every result in SQLite. |
+
+**As built (P6-04).** `clientInstructionId` and `requestId` are additions to the result
+above. Order of checks in `submit_option_instruction` (`safety/instruction.rs`; the POST
+itself is the private `safety/trading.rs::submit_instructions`, guard required, 15 s
+timeout):
+1. Live trading off → `blocked` "Turn on live trading to submit." (also `blocked`
+   "Checking your new API key…" while a pasted key is validated).
+2. Field checks → `validation` with `details` keyed `instrumentId` ("Choose a held option
+   contract."; must be a UUID), `instructionType`, `quantity` ("Enter a quantity greater
+   than 0." / "Options trade in whole contracts.").
+3. Fresh `GET …/positions`: no OPTION position with that instrument id → `blocked` "You
+   don't hold this contract in this account. Nothing was sent."; symbol not byte-equal →
+   `blocked` "The contract symbol doesn't match your position. Nothing was sent."; short →
+   `blocked` "Instructions apply to long option positions only. Nothing was sent.";
+   quantity above `min(quantity, available_quantity)` (all three types) → `validation`
+   on `quantity`: "You hold {n} contract(s) available to instruct. Enter {n} or fewer."
+4. Native dialog (UI_SPEC §6.3). Safe button → `cancelled_by_user`, nothing stored or sent.
+5. Live trading and the selected account are checked again (account changed → `blocked`
+   "The account changed while you were confirming. Nothing was sent."), a `PENDING_SEND`
+   row is written to `option_instructions`, then exactly one POST.
+6. Result: our row `SENT`/`ACCEPTED`… → `accepted`; our row `REJECTED`, or any 4xx →
+   `rejected` (stored at once; 403 is stored as reason `FORBIDDEN`); timeout / 5xx / no
+   row for our id → one `GET …/positions/instructions?instrument_id=…` looks for our
+   `client_instruction_id`: found → its status, absent or failed → `unknown` (row
+   `UNKNOWN`). Never retried. If the request never left (guard refused just before
+   sending) the `PENDING_SEND` row is deleted and the refusal is returned. Every attempt
+   is audited (`action = 'instruction'`).
+
+`LocalInstruction` (camelCase): `{ clientInstructionId; instrumentId; osiSymbol (exact);
+instructionType; quantity: string; status: 'REJECTED'|'UNKNOWN'; rejectionReason?;
+rejectionDescription?; requestId?; createdAt; updatedAt }`. `list_option_instructions`
+returns ClearStreet's list unchanged in `remote` (`PositionInstruction`, snake_case API
+fields) and, in `localRejected`, the selected account's local `REJECTED` / `UNKNOWN`
+rows that ClearStreet's list does not show; an `UNKNOWN` row that does appear remotely is
+settled to the remote status and dropped from `localRejected`.
 
 ### `commands/watchlists.rs`
 `list_watchlists() → WatchlistEntry[]`, `get_watchlist(id) → WatchlistDetail`,

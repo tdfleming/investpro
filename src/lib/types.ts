@@ -1138,3 +1138,65 @@ export type NewsItem = {
 };
 
 export type NewsParams = { instrumentIds?: string[]; pageToken?: string };
+
+// ---------------------------------------------------------------------------------------
+// Option instructions (IPC.md `commands/instructions.rs`, P6-04)
+// ---------------------------------------------------------------------------------------
+
+export type InstructionType = "EXERCISE" | "DO_NOT_EXERCISE" | "CONTRARY_EXERCISE";
+
+/** API `PositionInstruction`, passed through unchanged. `symbol` is an exact OSI symbol. */
+export type PositionInstruction = {
+  id: string;
+  account_id: number;
+  client_instruction_id: string;
+  instruction_type: InstructionType | "OTHER";
+  instrument_id: string;
+  symbol: string;
+  quantity: string;
+  accepted_quantity?: string | null;
+  /** SENT | ACCEPTED | REJECTED | CANCEL_REQUESTED | CANCELLED | CANCEL_FAILED | UNKNOWN (or new). */
+  status: string;
+  rejection?: { reason: string; description: string } | null;
+  rejection_reason?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  underlying_instrument_id?: string | null;
+};
+
+/** A REJECTED or UNKNOWN instruction kept only in SQLite (ClearStreet never lists them). */
+export type LocalInstruction = {
+  clientInstructionId: string;
+  instrumentId: string;
+  /** Exact, padded OSI symbol. */
+  osiSymbol: string;
+  instructionType: InstructionType;
+  quantity: string;
+  status: "REJECTED" | "UNKNOWN";
+  rejectionReason?: string;
+  rejectionDescription?: string;
+  requestId?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type InstructionList = {
+  remote: PositionInstruction[];
+  localRejected: LocalInstruction[];
+};
+
+export type InstructionRequest = {
+  instrumentId: string;
+  /** Exact, padded OSI symbol (never trimmed). */
+  osiSymbol: string;
+  instructionType: InstructionType;
+  quantity: string;
+};
+
+export type InstructionResult = {
+  status: "accepted" | "rejected" | "unknown";
+  clientInstructionId: string;
+  instruction?: PositionInstruction;
+  rejection?: { reason: string; description: string };
+  requestId?: string;
+};

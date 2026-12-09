@@ -18,6 +18,7 @@ import { PortfolioPage } from "./PortfolioPage";
 import { EMPTY_POSITIONS_TEXT, positionKind } from "./PositionsTable";
 import { NO_WATCHLIST_TEXT } from "./RightRail";
 import { buyingPowerSub, dayPnlSub } from "./Tiles";
+import { DIALOG_TITLE } from "../options/InstructionDialog";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -39,6 +40,7 @@ vi.mock("../../lib/ipc", () => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
+  submitOptionInstruction: vi.fn(),
 }));
 
 const ACCOUNT = 19816;
@@ -302,6 +304,34 @@ describe("PortfolioPage", () => {
     // Row click opens the instrument page
     await user.click(rows[1]);
     expect(screen.getByText("Instrument page")).toBeInTheDocument();
+  });
+
+  it("offers Instruction… on long option rows only; it opens the dialog, not the row", async () => {
+    const user = userEvent.setup();
+    const longCall: Position = {
+      ...SHORT_PUT,
+      instrument_id: "inst-tsla-c",
+      symbol: "TSLA  250117C00190000",
+      position_type: "LONG",
+      quantity: "3",
+      available_quantity: "3",
+      market_value: "960.00",
+    };
+    vi.mocked(ipc.getBalances).mockResolvedValue(balances());
+    vi.mocked(ipc.getPositions).mockResolvedValue([STOCK, SHORT_PUT, longCall]);
+    vi.mocked(ipc.getPortfolioHistory).mockResolvedValue(HISTORY);
+    vi.mocked(ipc.getExecutions).mockResolvedValue({ items: [] });
+
+    renderPage();
+    const button = await screen.findByRole("button", {
+      name: "Instruction for TSLA 250117C00190000",
+    });
+    expect(screen.getAllByRole("button", { name: /^Instruction for/ })).toHaveLength(1);
+    await user.click(button);
+    const dialog = await screen.findByRole("dialog", { name: DIALOG_TITLE });
+    expect(within(dialog).getByTestId("instruction-osi").textContent).toBe("TSLA  250117C00190000");
+    expect(screen.queryByText("Instrument page")).toBeNull();
+    expect(ipc.submitOptionInstruction).not.toHaveBeenCalled();
   });
 
   it("switches the history range with the keyboard-reachable segmented control", async () => {
