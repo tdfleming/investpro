@@ -1,0 +1,19 @@
+{
+  "EarningsTranscripts": {
+    "data": [
+      {
+        "content": "Operator: Good afternoon, and welcome to the Apple Q3 2025 earnings call...",
+        "date": "2025-07-31",
+        "period": "Q3",
+        "period_type": "QUARTERLY",
+        "year": 2025
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "next_page_token": "AAAAAAAAAAEAAAAAAAAAAQ==",
+      "page_number": 1,
+      "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    }
+  }
+}

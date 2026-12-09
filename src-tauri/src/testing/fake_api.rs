@@ -65,6 +65,30 @@ pub enum SubmitBehaviour {
     Hang,
 }
 
+/// How `POST …/positions/instructions` answers.
+#[derive(Debug, Clone)]
+pub enum InstructionBehaviour {
+    /// 200; every row `SENT` with a broker id (and stored, so the list shows it).
+    Accept,
+    /// Every row `REJECTED` with this reason code and description (not stored: the spec
+    /// says rejected rows only appear in the POST response). `status`: 400, 409, 207…
+    Reject {
+        status: u16,
+        reason: &'static str,
+        description: &'static str,
+    },
+    /// Transport timeout. `stored`: ClearStreet accepted it anyway (the list shows it).
+    Timeout { stored: bool },
+    /// A full HTTP answer the client passes through (`Ok(envelope)`). A 5xx is only
+    /// passed through by `send_instruction_json` when it has a `data` array (like the
+    /// real client); otherwise it is `Err` (server).
+    Reply(u16, Value),
+    /// A 5xx whose body isn't JSON: `Err` (server) on every path.
+    ServerUnparseable(u16),
+    /// The client returns this error (401, 403, 429, 5xx…).
+    Err(AppError),
+}
+
 /// How `PATCH …/orders/{id}`, `DELETE …/orders/{id}` and `DELETE …/orders` answer.
 #[derive(Debug, Clone)]
 pub enum MutationBehaviour {
@@ -89,11 +113,21 @@ struct State {
     submits: VecDeque<SubmitBehaviour>,
     mutations: VecDeque<MutationBehaviour>,
     broker_orders: Vec<Value>,
+    instruction_submits: VecDeque<InstructionBehaviour>,
+    broker_instructions: Vec<Value>,
+    instruction_list_error: Option<AppError>,
+    snapshots: Vec<Value>,
+    snapshot_error: Option<AppError>,
     hide_lookups: usize,
     lookup_errors: VecDeque<AppError>,
     lookups: usize,
     fail_from: Option<(usize, AppError)>,
     calls: Vec<RecordedCall>,
+    /// `(instrument id or symbol, LocateRate)` served by `GET /v1/locates/rates/{id}`;
+    /// anything else answers 404 (no cached rate).
+    borrow_rates: Vec<(String, Value)>,
+    /// When set, snapshot and borrow-rate GETs fail with this error.
+    market_facts_error: Option<AppError>,
 }
 
 /// Runs right before a guarded request would leave the "client" (before its precheck).
@@ -139,6 +173,28 @@ pub fn position(symbol: &str, id: &str, qty: &str, long: bool) -> Value {
         "account_id": ACCOUNT, "instrument_id": id, "instrument_type": "COMMON_STOCK",
         "symbol": symbol, "position_type": if long { "LONG" } else { "SHORT" },
         "quantity": qty, "available_quantity": qty, "market_value": "0"
+    })
+}
+
+/// A position in an option contract (exact, padded OSI `symbol`).
+pub fn option_position(symbol: &str, id: &str, qty: &str, long: bool) -> Value {
+    json!({
+        "account_id": ACCOUNT, "instrument_id": id, "instrument_type": "OPTION",
+        "symbol": symbol, "position_type": if long { "LONG" } else { "SHORT" },
+        "quantity": qty, "available_quantity": qty, "market_value": "0",
+        "underlying_instrument_id": AAPL_ID, "underlying_instrument_type": "COMMON_STOCK"
+    })
+}
+
+/// A position instruction as ClearStreet returns it.
+pub fn instruction_row(req: &Value, status: &str) -> Value {
+    let cid = req["client_instruction_id"].as_str().unwrap_or("no-id");
+    json!({
+        "id": format!("broker-{cid}"), "account_id": ACCOUNT, "client_instruction_id": cid,
+        "instruction_type": req["instruction_type"], "instrument_id": req["instrument_id"],
+        "symbol": "AAPL  270115C00200000", "quantity": req["quantity"], "status": status,
+        "accepted_quantity": null, "rejection": null, "rejection_reason": null,
+        "created_at": "2026-12-09T14:30:00Z", "updated_at": "2026-12-09T14:30:00Z"
     })
 }
 
@@ -201,11 +257,18 @@ impl FakeApi {
                 submits: VecDeque::new(),
                 mutations: VecDeque::new(),
                 broker_orders: vec![],
+                instruction_submits: VecDeque::new(),
+                broker_instructions: vec![],
+                instruction_list_error: None,
+                snapshots: vec![],
+                snapshot_error: None,
                 hide_lookups: 0,
                 lookup_errors: VecDeque::new(),
                 lookups: 0,
                 fail_from: None,
                 calls: vec![],
+                borrow_rates: vec![],
+                market_facts_error: None,
             }),
             before_guarded_send: None,
             during_preview: None,
@@ -245,6 +308,34 @@ impl FakeApi {
         self.st().submits.push_back(b);
         self
     }
+    pub fn on_instruction(self, b: InstructionBehaviour) -> Self {
+        self.st().instruction_submits.push_back(b);
+        self
+    }
+    /// Instructions ClearStreet already holds (returned by the GET list).
+    pub fn with_broker_instructions(self, rows: Vec<Value>) -> Self {
+        self.st().broker_instructions = rows;
+        self
+    }
+    /// The GET instruction list fails with `e` (every time).
+    pub fn instruction_list_error(self, e: AppError) -> Self {
+        self.st().instruction_list_error = Some(e);
+        self
+    }
+    /// The `POST …/positions/instructions` calls.
+    pub fn instruction_submits(&self) -> Vec<RecordedCall> {
+        self.calls_to(Method::POST, "/positions/instructions")
+    }
+    /// Snapshots served by `GET /v1/market-data/snapshot` (filtered by `instrument_ids`).
+    pub fn with_snapshots(self, snapshots: Vec<Value>) -> Self {
+        self.st().snapshots = snapshots;
+        self
+    }
+    /// Every snapshot request fails with `e`.
+    pub fn snapshot_error(self, e: AppError) -> Self {
+        self.st().snapshot_error = Some(e);
+        self
+    }
     pub fn on_mutation(self, b: MutationBehaviour) -> Self {
         self.st().mutations.push_back(b);
         self
@@ -279,6 +370,41 @@ impl FakeApi {
     }
     pub fn set_positions(&self, positions: Vec<Value>) {
         self.st().positions = positions;
+    }
+    /// Adds (or replaces, by id) an instrument.
+    pub fn with_instrument(self, inst: Value) -> Self {
+        {
+            let mut st = self.st();
+            st.instruments.retain(|i| i["id"] != inst["id"]);
+            st.instruments.push(inst);
+        }
+        self
+    }
+    /// Balances from `tests/fixtures/balances.json` (e.g. `"CashAccountBalances"`).
+    pub fn with_balances(self, example: &str) -> Self {
+        self.st().balances = fixture("balances", example);
+        self
+    }
+    /// A snapshot for `instrument_id` with this `short_sale_restricted` (Rule 201).
+    pub fn with_snapshot(self, instrument_id: &str, short_sale_restricted: Option<bool>) -> Self {
+        let mut v = fixture("snapshot", "Snapshots")[0].clone();
+        v["instrument_id"] = json!(instrument_id);
+        v["short_sale_restricted"] = json!(short_sale_restricted);
+        self.st().snapshots.push(v);
+        self
+    }
+    /// A cached borrow rate (`rate` is the spec's fraction, e.g. "0.0030" = 0.30 %).
+    pub fn with_borrow_rate(self, instrument_id: &str, rate: &str) -> Self {
+        self.st().borrow_rates.push((
+            instrument_id.to_string(),
+            json!({ "instrument_id": instrument_id, "rate": rate, "as_of": "2026-12-09T14:00:00Z" }),
+        ));
+        self
+    }
+    /// Snapshot and borrow-rate GETs fail with `e`.
+    pub fn fail_market_facts(self, e: AppError) -> Self {
+        self.st().market_facts_error = Some(e);
+        self
     }
     pub fn set_open_orders(&self, orders: Vec<Value>) {
         self.st().open_orders = orders;
@@ -389,6 +515,108 @@ impl FakeApi {
                 return None;
             }
         })
+    }
+
+    /// `keep_5xx`: called through `send_instruction_json`, which passes a 5xx with a
+    /// `data` array through as `Ok`; through `send_json` every 5xx is `Err` (server).
+    fn submit_instructions(
+        &self,
+        body: &Value,
+        keep_5xx: bool,
+    ) -> Result<Envelope<Value>, AppError> {
+        match self.instruction_answer(body)? {
+            env if env.http_status >= 500 => {
+                if keep_5xx && env.data.as_ref().is_some_and(Value::is_array) {
+                    Ok(env)
+                } else {
+                    Err(AppError::server().with_http_status(env.http_status))
+                }
+            }
+            env => Ok(env),
+        }
+    }
+
+    fn instruction_answer(&self, body: &Value) -> Result<Envelope<Value>, AppError> {
+        let mut st = self.st();
+        let behaviour = st
+            .instruction_submits
+            .pop_front()
+            .unwrap_or(InstructionBehaviour::Accept);
+        let reqs = body.as_array().cloned().unwrap_or_default();
+        match behaviour {
+            InstructionBehaviour::Accept => {
+                let rows: Vec<Value> = reqs.iter().map(|r| instruction_row(r, "SENT")).collect();
+                st.broker_instructions.extend(rows.iter().cloned());
+                Ok(env(Value::Array(rows), 200))
+            }
+            InstructionBehaviour::Reject {
+                status,
+                reason,
+                description,
+            } => {
+                let rows: Vec<Value> = reqs
+                    .iter()
+                    .map(|r| {
+                        let mut row = instruction_row(r, "REJECTED");
+                        row["rejection_reason"] = json!(description);
+                        row["rejection"] = json!({ "reason": reason, "description": description,
+                            "domain": "com.clearstreet.oems.exercise", "metadata": {} });
+                        row
+                    })
+                    .collect();
+                Ok(Envelope {
+                    data: Some(Value::Array(rows)),
+                    error: Some(crate::clearstreet::envelope::ApiError {
+                        code: i32::from(status),
+                        message: description.into(),
+                        details: None,
+                    }),
+                    metadata: ResponseMetadata {
+                        request_id: "rid-fake".into(),
+                        ..Default::default()
+                    },
+                    http_status: status,
+                })
+            }
+            InstructionBehaviour::Timeout { stored } => {
+                if stored {
+                    let rows: Vec<Value> =
+                        reqs.iter().map(|r| instruction_row(r, "SENT")).collect();
+                    st.broker_instructions.extend(rows);
+                }
+                Err(AppError::network("ClearStreet didn't respond in time."))
+            }
+            InstructionBehaviour::Reply(status, reply) => {
+                let mut e: Envelope<Value> = serde_json::from_value(reply).expect("envelope");
+                e.http_status = status;
+                Ok(e)
+            }
+            InstructionBehaviour::ServerUnparseable(status) => {
+                Err(AppError::server().with_http_status(status))
+            }
+            InstructionBehaviour::Err(e) => Err(e),
+        }
+    }
+
+    fn list_instructions(&self, query: &[(&str, String)]) -> Result<Envelope<Value>, AppError> {
+        let st = self.st();
+        if let Some(e) = &st.instruction_list_error {
+            return Err(e.clone());
+        }
+        let wanted = query
+            .iter()
+            .find(|(k, _)| *k == "instrument_id")
+            .map(|(_, v)| v.clone());
+        let rows: Vec<Value> = st
+            .broker_instructions
+            .iter()
+            .filter(|r| match &wanted {
+                Some(id) => r["instrument_id"].as_str() == Some(id.as_str()),
+                None => true,
+            })
+            .cloned()
+            .collect();
+        Ok(env(Value::Array(rows), 200))
     }
 
     fn apply_mutation(st: &mut State, method: &Method, target: Option<&str>, body: &Value) {
@@ -572,6 +800,33 @@ impl ClearStreetApi for FakeApi {
         });
         let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
         match segs.as_slice() {
+            ["v1", "accounts", _, "positions", "instructions"] => self.list_instructions(query),
+            ["v1", "market-data", "snapshot"] => {
+                let st = self.st();
+                if let Some(e) = st
+                    .snapshot_error
+                    .as_ref()
+                    .or(st.market_facts_error.as_ref())
+                {
+                    return Err(e.clone());
+                }
+                let ids: Vec<String> = query
+                    .iter()
+                    .find(|(k, _)| *k == "instrument_ids")
+                    .map(|(_, v)| v.split(',').map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let found: Vec<Value> = st
+                    .snapshots
+                    .iter()
+                    .filter(|s| {
+                        s["instrument_id"]
+                            .as_str()
+                            .is_some_and(|id| ids.iter().any(|w| w == id))
+                    })
+                    .cloned()
+                    .collect();
+                Ok(env(Value::Array(found), 200))
+            }
             ["v1", "accounts", _, "positions"] => {
                 Ok(env(Value::Array(self.st().positions.clone()), 200))
             }
@@ -616,6 +871,17 @@ impl ClearStreetApi for FakeApi {
                 match found {
                     Some(i) => Ok(env(i, 200)),
                     None => Err(AppError::api("Instrument not found").with_http_status(404)),
+                }
+            }
+            ["v1", "locates", "rates", seg] => {
+                let key = decode(seg);
+                let st = self.st();
+                if let Some(e) = &st.market_facts_error {
+                    return Err(e.clone());
+                }
+                match st.borrow_rates.iter().find(|(id, _)| *id == key) {
+                    Some((_, rate)) => Ok(env(rate.clone(), 200)),
+                    None => Err(AppError::api("No rate cached").with_http_status(404)),
                 }
             }
             _ => panic!("FakeApi: unexpected GET {path}"),
@@ -663,9 +929,43 @@ impl ClearStreetApi for FakeApi {
                 None => std::future::pending().await,
             };
         }
+        if method == Method::POST && path.ends_with("/positions/instructions") {
+            return self.submit_instructions(&body, false);
+        }
         if method == Method::PATCH || method == Method::DELETE {
             return self.mutate(&method, path, &body);
         }
         panic!("FakeApi: unexpected {method} {path}");
+    }
+
+    async fn send_instruction_json(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        guard: Option<&TradingGuard<'_>>,
+        timeout: Duration,
+    ) -> Result<Envelope<Value>, AppError> {
+        assert!(
+            crate::clearstreet::api::is_instruction_submit(&Method::POST, path),
+            "send_instruction_json used for {path}"
+        );
+        if let Some(guard) = guard {
+            if let Some(f) = &self.before_guarded_send {
+                f();
+            }
+            guard.precheck()?;
+        }
+        self.st().calls.push(RecordedCall {
+            method: Method::POST,
+            path: path.to_string(),
+            query: vec![],
+            body: body.clone(),
+            guarded: guard.is_some(),
+            timeout: Some(timeout),
+        });
+        if guard.is_none() {
+            return Err(AppError::blocked("no guard"));
+        }
+        self.submit_instructions(&body.unwrap_or(Value::Null), true)
     }
 }

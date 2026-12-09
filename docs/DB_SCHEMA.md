@@ -46,7 +46,7 @@ CREATE TABLE option_instructions (
   osi_symbol            TEXT NOT NULL,          -- exact, padded
   instruction_type      TEXT NOT NULL CHECK (instruction_type IN ('EXERCISE','DO_NOT_EXERCISE','CONTRARY_EXERCISE')),
   quantity              TEXT NOT NULL,
-  status                TEXT NOT NULL,          -- API PositionInstructionStatus, or 'REJECTED' / 'UNKNOWN'
+  status                TEXT NOT NULL,          -- API PositionInstructionStatus, or 'REJECTED' / 'UNKNOWN' / 'PENDING_SEND' (P6-04)
   broker_instruction_id TEXT,
   rejection_reason      TEXT,
   rejection_description TEXT,
@@ -93,7 +93,12 @@ CREATE TABLE kv (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- Keys used: 'last_expiry_reminder_date' (YYYY-MM-DD)
+-- Keys used (expiry reminders, P6-05, per account):
+--   'last_expiry_reminder_date:{account_id}'  New York date (YYYY-MM-DD) whose check
+--                                             finished with every contract priced
+--   'expiry_reminded:{account_id}'            {"date":"YYYY-MM-DD","symbols":["<OSI>",…]}
+--                                             contracts already notified that day
+-- The old account-less 'last_expiry_reminder_date' row (if any) is ignored.
 ```
 
 ## `0002_pending_send.sql`
@@ -165,6 +170,14 @@ pub fn insert_instruction(db: &Db, row: &OptionInstructionRow) -> Result<(), App
 pub fn update_instruction(db: &Db, client_instruction_id: &str, status: &str,
                           broker_id: Option<&str>, rejection: Option<(&str, &str)>) -> Result<(), AppError>;
 pub fn list_instructions(db: &Db, account_id: i64) -> Result<Vec<OptionInstructionRow>, AppError>;
+// P6-04 (no schema change; `status` is free text):
+pub const INSTRUCTION_PENDING_SEND: &str = "PENDING_SEND"; // written before the POST
+pub const INSTRUCTION_UNKNOWN: &str = "UNKNOWN";           // outcome not determined
+pub fn settle_instruction(db: &Db, client_instruction_id: &str, status: &str,
+                          broker_id: Option<&str>, rejection: Option<(&str, &str)>,
+                          request_id: Option<&str>) -> Result<(), AppError>;
+pub fn delete_unsent_instruction(db: &Db, client_instruction_id: &str) -> Result<bool, AppError>; // only PENDING_SEND
+pub fn recover_pending_instructions(db: &Db, now: DateTime<Utc>) -> Result<usize, AppError>; // app start: PENDING_SEND → UNKNOWN
 
 pub fn list_alerts(db: &Db) -> Result<Vec<AlertRule>, AppError>;
 pub fn upsert_alert(db: &Db, rule: &AlertRule) -> Result<(), AppError>;

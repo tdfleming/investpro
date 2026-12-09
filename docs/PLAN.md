@@ -84,6 +84,9 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
   build only** (optional dependency enabled by the `prod` feature): the guard is keyed on
   the app identifier, which mock and prod share, so mock/dev builds must never be
   swallowed by a running prod app or block each other.
+- `tauri-plugin-opener`: user-approved 2026-12-09 for news links. Used from Rust only
+  (`open_news_link` opens http(s) links `get_news` returned); no opener permission is
+  granted to any webview.
 - `rusqlite` (bundled SQLite) for local records (§5 Local persistence)
 - Also: `uuid` (v7 client IDs), `chrono`, `base64` (JWT `exp`), `zeroize`, `rand`,
   `async-trait`, `url`, `tracing-subscriber`, `tracing-appender`. Exact list:
@@ -297,6 +300,8 @@ src-tauri/src/
      these are true: `shortable_attribute = EASY_TO_BORROW`, `is_short_prohibited =
      false`, and the account is a margin account (balances `margin_type` is not `NONE`
      or `OTHER`; e.g. `REG_T`, `PORTFOLIO_MARGIN`). The block explains why.
+   - Options: a `SELL` of a contract beyond what is held long would write it; that is
+     always blocked (decision D4). Selling held contracts closes as usual.
    - The short part is sent with `position_intent = OPEN`; a mixed close+open SELL is
      split into two orders (§5 Orders).
    - Preview also returns broker-side errors (e.g. `BUYING_POWER`, not-shortable
@@ -417,6 +422,7 @@ with per-order results; preview token → native confirm → submit; live switch
 orders, executions, replace, cancel, cancel-all; handling of unknown submit outcomes.
 Short detection and splitting are built and tested here, but **every short is blocked**
 until Phase 6 turns on easy-to-borrow shorts, so no SELL can open a short unchecked.
+(Done in P6-03: `SHORTS_ENABLED = true`; writing options stays blocked.)
 *Done when:* a 1-share limit order far from market can be previewed, confirmed,
 replaced and cancelled live, and a simulated timeout ends in the right state.
 
@@ -432,8 +438,10 @@ notifications; optional tray mode.
 *Done when:* a saved screener's results land in a watchlist and a price alert fires.
 
 **Phase 6: Research, shorting, options (3–5 days)**
-Research views; short detection + easy-to-borrow gate + Rule 201 warning; option
-exercise instructions + expiry reminders.
+Research views; short detection + easy-to-borrow gate + Rule 201 warning (P6-03 done:
+easy-to-borrow shorts on, Rule 201 from a fresh snapshot, borrow rate shown; opening
+option sells, i.e. writing, are blocked by user decision 2026-12-09); option exercise
+instructions + expiry reminders.
 *Also:* Linux encrypted-file key storage can land earlier, in Phase 0, if you develop on
 Linux.
 *Done when:* everything in scope from §1 works.
@@ -485,5 +493,6 @@ alerts → expiry reminders → research statements beyond fundamentals → save
 | D1 | Live switch on restart | Always off at launch (§4.3) |
 | D2 | Preview token lifetime | 60 s, or until any edit (§4.3) |
 | D3 | Option contract display | Full padded OSI symbol everywhere; readable label only alongside (§5) |
+| D4 | Selling options to open (writing), 2026-12-09 | Blocked before preview (`option_writing`); closing sells of held contracts and option buys are fine (SAFETY.md §3) |
 
 Still open: get a ClearStreet account and API key before Phase 1.

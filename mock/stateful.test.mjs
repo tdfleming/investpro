@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 
 import { INSTRUMENT_IDS, TSLA_CALL_OSI, TSLA_OPTION_EXPIRIES, WATCHLIST_IDS } from "./seed.mjs";
+import { newYorkToday } from "./expiring.mjs";
 import { parseOrderText } from "./omni.mjs";
 import { toCents } from "./prices.mjs";
 import { RATE_LIMIT_RETRY_AFTER_SECS, createMockHandler } from "./stateful.mjs";
@@ -885,6 +886,97 @@ describe("position instructions (P3-01)", () => {
     assert.equal(res.destroyed, true);
     assert.equal(getState().instructions[0].client_instruction_id, "t-1");
   });
+
+  it("timeout scenario: the held instruction is found by client_instruction_id (P6-04)", async () => {
+    const { handler } = createMockHandler({ ...noOrderProxy, holdMs: 10 });
+    await setScenario(handler, { instruction: "timeout" });
+    const res = await invokeOrDestroy(handler, api("POST", INSTR, [exercise("ipi-t-2")]));
+    assert.equal(res.destroyed, true);
+    // What the app does next (SAFETY.md §5): GET the list filtered by contract and look
+    // for its client_instruction_id. It is there, so the outcome is "accepted".
+    const listed = await invokeReq(
+      handler,
+      api("GET", `${INSTR}?instrument_id=${INSTRUMENT_IDS.TSLA_CALL}`),
+    );
+    assert.deepEqual(
+      listed.json.data.map((r) => [r.client_instruction_id, r.status]),
+      [["ipi-t-2", "SENT"]],
+    );
+  });
+
+  it("rejected instructions only appear in the POST response, never in the list", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    await setScenario(handler, { instruction: "reject_duplicate" });
+    const res = await invokeReq(handler, api("POST", INSTR, [exercise("ipi-r-1")]));
+    assert.equal(res.json.data[0].client_instruction_id, "ipi-r-1");
+    assert.equal(res.json.data[0].rejection.reason, "DUPLICATE_INSTRUCTION");
+    const listed = await invokeReq(handler, api("GET", INSTR));
+    assert.deepEqual(listed.json.data, []);
+  });
+});
+
+describe("expiring option control (P6-04 / P6-05)", () => {
+  const add = (handler, body) =>
+    invokeReq(handler, withBody("POST", "/__mock/expiring-option", body));
+
+  it("adds a contract expiring today (New York) and a long position in 19816", async () => {
+    const { handler, getState } = createMockHandler(noOrderProxy);
+    const res = await add(handler, { strike: "245.00", type: "CALL", quantity: "2" });
+    assert.equal(res.status, 200);
+    const today = newYorkToday();
+    const yymmdd = today.slice(2).replaceAll("-", "");
+    // Exact 21-char OSI with its two spaces.
+    assert.equal(res.json.symbol, `TSLA  ${yymmdd}C00245000`);
+    assert.equal(res.json.symbol.length, 21);
+    assert.equal(res.json.expiry, today);
+
+    const positions = await invokeReq(handler, api("GET", "/v1/accounts/19816/positions"));
+    const held = positions.json.data.find((p) => p.symbol === res.json.symbol);
+    assert.equal(held.position_type, "LONG");
+    assert.equal(held.quantity, "2");
+    assert.equal(held.underlying_instrument_id, INSTRUMENT_IDS.TSLA);
+    assert.ok(getState().optionContracts.some((c) => c.id === res.json.instrument_id));
+
+    // Adding it again increases the position; it can then be exercised.
+    await add(handler, { strike: "245.00", type: "CALL", quantity: "1" });
+    const after = getState().positions[19816].find((p) => p.symbol === res.json.symbol);
+    assert.equal(after.quantity, "3");
+    const ex = await invokeReq(
+      handler,
+      api("POST", "/v1/accounts/19816/positions/instructions", [
+        {
+          client_instruction_id: "ipi-e-1",
+          instruction_type: "EXERCISE",
+          instrument_id: res.json.instrument_id,
+          quantity: "3",
+        },
+      ]),
+    );
+    assert.equal(ex.status, 200);
+    assert.equal(ex.json.data[0].symbol, res.json.symbol);
+  });
+
+  it("puts with fractional strikes and explicit expiry; rejects bad input", async () => {
+    const { handler } = createMockHandler(noOrderProxy);
+    const put = await add(handler, { strike: "247.5", type: "PUT", expiry: "2026-12-18" });
+    assert.equal(put.json.symbol, "TSLA  261218P00247500");
+    for (const body of [
+      { strike: 245 },
+      { strike: "245", type: "STRADDLE" },
+      { strike: "245", quantity: "1.5" },
+      { strike: "245", expiry: "12/18/2026" },
+    ]) {
+      const bad = await add(handler, body);
+      assert.equal(bad.status, 400, JSON.stringify(body));
+    }
+  });
+
+  it("newYorkToday follows New York time, not UTC", () => {
+    // 03:00 UTC on Dec 10 is still Dec 9 in New York (EST).
+    assert.equal(newYorkToday(new Date("2026-12-10T03:00:00Z")), "2026-12-09");
+    // 05:30 UTC is Dec 10 there.
+    assert.equal(newYorkToday(new Date("2026-12-10T05:30:00Z")), "2026-12-10");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1532,5 +1624,74 @@ describe("moving prices for alerts (P5-03)", () => {
     const bad = await invokeReq(handler, withBody("POST", "/__mock/scenario", { prices: "moon" }));
     assert.equal(bad.status, 400);
     assert.match(bad.json.error.message, /prices must be one of static, ramp_up, ramp_down/);
+  });
+});
+
+describe("short selling data (P6-03, TESTING.md §6 step 5)", () => {
+  it("serves cached borrow rates as fractions, by id or symbol; 404 when none is cached", async () => {
+    const { handler } = createMockHandler({
+      proxy: () => assert.fail("seeded instruments are not proxied"),
+    });
+    const xle = await invoke(handler, {
+      url: `/v1/locates/rates/${INSTRUMENT_IDS.XLE}`,
+      headers: AUTH,
+    });
+    assert.equal(xle.status, 200);
+    assert.equal(xle.json.data.instrument_id, INSTRUMENT_IDS.XLE);
+    assert.equal(xle.json.data.rate, "0.0030");
+
+    const bySymbol = await invoke(handler, { url: "/v1/locates/rates/GME", headers: AUTH });
+    assert.equal(bySymbol.status, 200);
+    assert.equal(bySymbol.json.data.instrument_id, INSTRUMENT_IDS.GME);
+
+    const none = await invoke(handler, {
+      url: `/v1/locates/rates/${INSTRUMENT_IDS.NOSH}`,
+      headers: AUTH,
+    });
+    assert.equal(none.status, 404);
+    assert.equal(none.json.error.code, 404);
+  });
+
+  it("proxies borrow rates of unknown instruments to Prism", async () => {
+    let proxied = 0;
+    const { handler } = createMockHandler({
+      proxy: (_req, res) => {
+        proxied += 1;
+        res.writeHead(200);
+        res.end("{}");
+      },
+    });
+    await invoke(handler, { url: "/v1/locates/rates/NOPE", headers: AUTH });
+    assert.equal(proxied, 1);
+  });
+
+  it("seeds the smoke-test facts: XLE short, Rule 201 per snapshot, 22070 cash", async () => {
+    const { handler } = createMockHandler();
+    const snaps = await invoke(handler, {
+      url: `/v1/market-data/snapshot?instrument_ids=${INSTRUMENT_IDS.XLE},${INSTRUMENT_IDS.GME},${INSTRUMENT_IDS.NOSH}`,
+      headers: AUTH,
+    });
+    const rule201 = Object.fromEntries(
+      snaps.json.data.map((s) => [s.symbol, s.short_sale_restricted]),
+    );
+    assert.deepEqual(rule201, { XLE: false, GME: true, NOSH: null });
+
+    const xle = await invoke(handler, {
+      url: `/v1/instruments/${INSTRUMENT_IDS.XLE}`,
+      headers: AUTH,
+    });
+    assert.equal(xle.json.data.shortable_attribute, "EASY_TO_BORROW");
+    assert.equal(xle.json.data.is_short_prohibited, false);
+
+    const positions = await invoke(handler, {
+      url: "/v1/accounts/19816/positions",
+      headers: AUTH,
+    });
+    const xlePos = positions.json.data.find((p) => p.symbol === "XLE");
+    assert.equal(xlePos.position_type, "SHORT");
+    assert.equal(xlePos.quantity, "-40");
+
+    const cash = await invoke(handler, { url: "/v1/accounts/22070/balances", headers: AUTH });
+    assert.equal(cash.json.data.margin_type, "NONE");
   });
 });

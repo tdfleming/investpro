@@ -91,11 +91,14 @@ type ShortAnalysis = {
   closeQty: string;         // qty that closes the long
   allowed: boolean;
   blockReason?: 'hard_to_borrow' | 'not_shortable' | 'short_prohibited' | 'cash_account' | 'unknown_shortability'
-             | 'shorts_disabled';   // SHORTS_ENABLED = false (until Phase 6): "short selling arrives in Phase 6"
+             | 'shorts_disabled'    // SHORTS_ENABLED = false (true since P6-03): "short selling is turned off in this build"
+             | 'option_writing';    // option SELL beyond the long: "Can't sell {OSI} to open: writing options isn't supported in InvestPro."
   shortableAttribute?: 'EASY_TO_BORROW' | 'HARD_TO_BORROW' | 'NOT_SHORTABLE' | null;
-  rule201: boolean | null;  // snapshot short_sale_restricted
-  borrowRate?: string;      // from /locates/rates, percent string
+  rule201: boolean | null;  // fresh snapshot short_sale_restricted; null = unknown (also fetch failed / not fetched)
+  borrowRate?: string;      // from /locates/rates, percent string ("0.3" = 0.3 %); absent = no rate
 };
+// rule201 / borrowRate are fetched only for an allowed short (allowed && shortQty > 0);
+// otherwise rule201 is null and borrowRate absent (SAFETY.md §3).
 
 // One API order Rust will actually send (after splitting).
 type PlannedOrder = {
@@ -111,7 +114,9 @@ type ValidationResult = {
   ok: boolean;
   fieldErrors: Record<string, string>;  // keys are OrderDraft field names
   planned: PlannedOrder[];              // 1 or 2 entries when ok
-  short: ShortAnalysis | null;          // null for BUY / non-equity
+  short: ShortAnalysis | null;          // null for BUY and for an option SELL that only closes;
+                                        // an option SELL that would open (write) gets an analysis
+                                        // with allowed:false, blockReason:'option_writing'
 };
 
 type PreviewEntry =
@@ -180,17 +185,17 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `get_option_expiries` | `underlyingId: string` | `string[]` (dates) | `GET /v1/instruments/options/contracts` (distinct `expiry`) |
 | `get_option_chain` | `underlyingId: string, expiry: string` | `{ contracts: OptionsContract[]; snapshots: MarketDataSnapshot[] }` | contracts + snapshot with `underlying_instrument_id`+`expiry` |
 | `get_market_status` | — | `MarketHoursDetail` | `GET /v1/calendars/market-hours` |
-| `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}` |
+| `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}`. Returns a **percent** string: the spec gives `rate` as a fraction ("0.037012" = 3.7012 %), so Rust multiplies by 100 (Decimal, normalised → "3.7012"). `null` on 404 (no cached rate). |
 | `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. Owner `"alerts"` is reserved: the alerts engine sets it from Rust. While the main window is hidden in tray mode only `"alerts"` is polled (see `trayMode`). |
 
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `list_orders` | `filter: { status?: 'open'\|'today'\|'all'; pageToken?: string }` | `{ items: Order[]; nextPageToken?: string }` | `open` = statuses PENDING_NEW, QUEUED, PENDING_TRIGGER, NEW, PARTIALLY_FILLED, PENDING_CANCEL, PENDING_REPLACE; `today` = `from` New York midnight; missing = `all`. One page of 100. Read-only (service `fetch_orders_page` in `pollers/orders.rs`, shared with the orders poller). For `open` and `all`, the **first** page (no `pageToken`) starts with the account's local `unknown_orders` rows in state `checking`/`not_found`, newest first, as `Order`s built from the stored request: `status: 'UNKNOWN'` (local only; an API value `UNKNOWN` still reads as `OTHER`), `id` = the client ID, nothing filled, `venue: ''`. Rows ClearStreet already lists by client ID aren't repeated. `today` and later pages are ClearStreet's only; page tokens are unaffected. The UI's open-list fallback drops these rows (unknown state comes from `order-update.unknown`); "All orders" shows them. |
-| `validate_order` | `draft: OrderDraft` | `ValidationResult` | Pure + reads cached positions/open orders/instrument. Called on every ticket change (debounce 250 ms). Never errors for bad input; returns `ok:false`. |
+| `validate_order` | `draft: OrderDraft` | `ValidationResult` | Pure + reads cached positions/open orders/instrument. Called on every ticket change (debounce 250 ms). Never errors for bad input; returns `ok:false`. For an allowed short only, also fetches a fresh snapshot (Rule 201) and the borrow rate (SAFETY.md §3); their failure never blocks. |
 | `preview_batch` | `drafts: OrderDraft[]` (1–50) | `PreviewResult` | Refreshes positions + open orders first, re-validates (SAFETY.md §2), splits, assigns client IDs, calls `POST …/orders/preview`, stores the batch under a token. Field errors → `validation` with `details` keyed `"<draftId>.<field>"`; blocked short → `blocked`. Only one token is live: a new preview invalidates the previous one (`preview-invalidated {reason:'edited'}`); the UI drops its token on any ticket edit. |
 | `submit_batch` | `token: string` | `SubmitResult` | Gate: live trading on → token valid & unexpired → native dialog → `POST …/orders` with exactly the stored orders. `cancelled_by_user` if the safe button is pressed. |
-| `preview_replace` | `orderId: string, changes: { quantity?; limitPrice?; stopPrice?; trailingOffset?; trailingOffsetType?; limitOffset? }` | `{ token: string; expiresAt: string; before: string; after: string }` | Reads the order fresh (GET), validates against the order type (field errors → `validation` with `details` keyed by the `changes` field names; nothing changed → `validation` `details.changes`; closed / pending-cancel / pending-replace → `blocked`). Sends only the fields that differ. One live token at a time, 60 s, single use, dropped on account switch. Sends nothing. |
+| `preview_replace` | `orderId: string, changes: { quantity?; limitPrice?; stopPrice?; trailingOffset?; trailingOffsetType?; limitOffset? }` | `{ token: string; expiresAt: string; before: string; after: string }` | Reads the order fresh (GET), validates against the order type (field errors → `validation` with `details` keyed by the `changes` field names; nothing changed → `validation` `details.changes`; closed / pending-cancel / pending-replace → `blocked`). A SELL whose quantity goes up is short-checked again from fresh positions, open orders, balances and the instrument (SAFETY.md S-7, §5): if the new leaves would open a short → `blocked` with "This replace would sell more than you hold. Cancel it and place a new order instead." (some held long), the `option_writing` message (option contract), or the S-7 block-reason message (an OPEN short that is no longer eligible); no token is stored. Sends only the fields that differ. One live token at a time, 60 s, single use, dropped on account switch. Sends nothing. |
 | `submit_replace` | `token: string` | `Order` | Gate: live trading on (S-2) → token valid → native dialog → one `PATCH …/orders/{id}` (never retried). Returns the order as ClearStreet answered (real API `PENDING_REPLACE`, mock `NEW`). 4xx → `api` with ClearStreet's message; timeout/5xx → `outcome_unknown` whose message carries the order's re-read status. |
 | `cancel_order` | `orderId: string` | `void` | Reads the order (GET; not open → `blocked`), native dialog → one `DELETE …/orders/{id}` (never retried). Allowed with live trading off. `PENDING_CANCEL` (real API) and `CANCELED` (mock) both succeed. 4xx → `api` with ClearStreet's message; timeout/5xx → `outcome_unknown` with the re-read status. |
 | `cancel_all_orders` | — | `{ requested: number }` | Reads open orders (GET; none → `{requested:0}` with no dialog and no request), native dialog → one `DELETE …/orders` (no filters, never retried). Allowed with live trading off. 404 "No orders match the specified filters" → `{requested:0}`, not an error. Timeout/5xx → `outcome_unknown` saying how many still show as open. |
@@ -208,7 +213,54 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `list_option_instructions` | — | `{ remote: PositionInstruction[]; localRejected: LocalInstruction[] }` | Merge of `GET …/positions/instructions` and SQLite rejections. |
-| `submit_option_instruction` | `req: { instrumentId: string; osiSymbol: string; instructionType: 'EXERCISE'\|'DO_NOT_EXERCISE'\|'CONTRARY_EXERCISE'; quantity: string }` | `{ status: 'accepted'\|'rejected'\|'unknown'; instruction?: PositionInstruction; rejection?: { reason: string; description: string } }` | Gate: live on → native dialog → `POST …/positions/instructions` with `client_instruction_id = "ipi-<uuidv7>"`. Records every result in SQLite. |
+| `submit_option_instruction` | `req: { instrumentId: string; osiSymbol: string; instructionType: 'EXERCISE'\|'DO_NOT_EXERCISE'\|'CONTRARY_EXERCISE'; quantity: string }` | `{ status: 'accepted'\|'rejected'\|'unknown'; clientInstructionId: string; instruction?: PositionInstruction; rejection?: { reason: string; description: string }; requestId?: string }` | Gate: live on → native dialog → `POST …/positions/instructions` with `client_instruction_id = "ipi-<uuidv7>"`. Records every result in SQLite. |
+
+**As built (P6-04).** `clientInstructionId` and `requestId` are additions to the result
+above. Order of checks in `submit_option_instruction` (`safety/instruction.rs`; the POST
+itself is the private `safety/trading.rs::submit_instructions`, guard required, 15 s
+timeout):
+0. Another `submit_option_instruction` for the same account still in progress (dialog
+   included) → `blocked` "An instruction is already being sent." (one at a time per
+   account).
+1. Live trading off → `blocked` "Turn on live trading to submit." (also `blocked`
+   "Checking your new API key…" while a pasted key is validated).
+2. Field checks → `validation` with `details` keyed `instrumentId` ("Choose a held option
+   contract."; must be a UUID), `instructionType`, `quantity` ("Enter a quantity greater
+   than 0." / "Options trade in whole contracts.").
+3. Fresh `GET …/positions`: no OPTION position with that instrument id → `blocked` "You
+   don't hold this contract in this account. Nothing was sent."; symbol not byte-equal →
+   `blocked` "The contract symbol doesn't match your position. Nothing was sent."; short →
+   `blocked` "Instructions apply to long option positions only. Nothing was sent.";
+   quantity above `min(quantity, available_quantity)` (all three types) → `validation`
+   on `quantity`: "You hold {n} contract(s) available to instruct. Enter {n} or fewer."
+4. Native dialog (UI_SPEC §6.3). Before it, one `GET …/positions/instructions?instrument_id=…`
+   and the local rows: an instruction for the same contract today that is still live or
+   unresolved (remote status other than `REJECTED` / `CANCELLED`, or a local `UNKNOWN` /
+   `PENDING_SEND`) adds the warning paragraph "You already sent an instruction for this
+   contract today ({STATUS}). Check Option instructions before sending another." (never
+   blocks; a failed read just shows no warning). Safe button → `cancelled_by_user`,
+   nothing stored or sent.
+5. Live trading and the selected account are checked again (account changed → `blocked`
+   "The account changed while you were confirming. Nothing was sent."), a `PENDING_SEND`
+   row is written to `option_instructions`, then exactly one POST.
+6. Result: our row `SENT`/`ACCEPTED`… → `accepted`; our row `REJECTED` (in a 2xx, 4xx
+   **or 5xx** answer: the spec puts the batch's rejected rows in a 5xx's `data` too), or a
+   400 / 403 / 404 / 409 / 422 without our row → `rejected` (stored at once; 403 is
+   stored as reason `FORBIDDEN`); timeout / a 5xx without our `REJECTED` row (or with an
+   unreadable body) / any other status without our row (e.g. 408) / a 2xx without our
+   row → one `GET …/positions/instructions?instrument_id=…` looks for our
+   `client_instruction_id`: found → its status, absent or failed → `unknown` (row
+   `UNKNOWN`). Never retried. If the request never left (guard refused just before
+   sending) the `PENDING_SEND` row is deleted and the refusal is returned. Every attempt
+   is audited (`action = 'instruction'`).
+
+`LocalInstruction` (camelCase): `{ clientInstructionId; instrumentId; osiSymbol (exact);
+instructionType; quantity: string; status: 'REJECTED'|'UNKNOWN'; rejectionReason?;
+rejectionDescription?; requestId?; createdAt; updatedAt }`. `list_option_instructions`
+returns ClearStreet's list unchanged in `remote` (`PositionInstruction`, snake_case API
+fields) and, in `localRejected`, the selected account's local `REJECTED` / `UNKNOWN`
+rows that ClearStreet's list does not show; an `UNKNOWN` row that does appear remotely is
+settled to the remote status and dropped from `localRejected`.
 
 ### `commands/watchlists.rs`
 `list_watchlists() → WatchlistEntry[]`, `get_watchlist(id) → WatchlistDetail`,
@@ -266,8 +318,60 @@ saved screener or an Omni `open_screener` action can be forwarded unchanged.
   (`filters[].right[].value`), so the UI never sees a float there.
 
 ### `commands/research.rs`
-`get_research(instrumentId, kind: 'fundamentals'|'income'|'balance'|'cashflow'|'analysts'|'transcripts'|'events') → unknown JSON typed per kind`,
-`get_news(params: { instrumentIds?: string[]; pageToken?: string }) → { items: NewsItem[]; nextPageToken?: string }`.
+All read-only GETs through the shared client (rate limiter, GET retries, error mapping).
+Nothing here touches orders.
+
+| Command | Args | Returns | API |
+|---|---|---|---|
+| `get_research` | `instrumentId: string, kind: 'fundamentals'\|'income'\|'balance'\|'cashflow'\|'analysts'\|'transcripts'\|'events', pageToken?: string` | `{ kind, data }`, typed per kind (below) | `GET /v1/instruments/{id}/` + `fundamentals` \| `income-statements` \| `balance-sheets` \| `cash-flow-statements` \| `analyst-reporting` \| `earnings-transcripts` \| `events` |
+| `get_news` | `params: { instrumentIds?: string[]; pageToken?: string }` | `{ items: NewsItem[]; nextPageToken?: string }` | `GET /v1/news` |
+| `open_news_link` | `url: string` | `void` | none: Rust opens the URL in the system browser (`tauri-plugin-opener`, Rust API) |
+
+As built (P6-01, P6-02):
+- **`get_research` result** (`#[serde(tag = "kind", content = "data")]`):
+  `{ kind: 'fundamentals'; data: Fundamentals | null }`,
+  `{ kind: 'income'|'balance'|'cashflow'; data: { items: StatementPeriod[]; nextPageToken? } }`,
+  `{ kind: 'analysts'; data: AnalystConsensus | null }`,
+  `{ kind: 'transcripts'; data: { items: EarningsTranscript[]; nextPageToken? } }`,
+  `{ kind: 'events'; data: InstrumentEvents }`. API objects keep snake_case (spec
+  `InstrumentFundamentals`, `InstrumentAnalystConsensus`, `InstrumentEarningsTranscript`,
+  `InstrumentEventsData`); every money / ratio / per-share field is a decimal string,
+  `null` = no data; unknown enum values (`rating`, `period_type`, `report_time`,
+  `period`) arrive as `"OTHER"`. Fundamentals `average_volume` (a JSON integer in the
+  spec) is sent as a whole-number string.
+- **`StatementPeriod`** (our shape, not the spec's): `{ year, period, period_type,
+  reported_currency, filing_date, accepted_date, values: Record<string, string> }`.
+  `values` holds every other field whose value is a decimal string, keyed by the API
+  field name (`revenue`, `total_assets`…); null / missing / non-decimal fields are left
+  out. This keeps the 30–60 line items per statement typed as decimals without freezing
+  the list; the UI owns row order and labels and shows unknown keys at the end.
+- **Validation:** `instrumentId` must be a hyphenated UUID (tickers / OSI symbols are
+  refused with `validation`, `details.instrumentId`; the Research page resolves a URL
+  symbol with `get_instrument` first). Unknown `kind` → `validation` `details.kind`.
+  `pageToken` only for statements and transcripts (else `details.pageToken`), printable
+  non-space ASCII, 1–512 chars, sent exactly as received.
+- **Paging:** statements `page_size=8` (periods, newest first), transcripts
+  `page_size=1` (each is a whole call). With `pageToken`, `page_size` isn't sent (spec).
+  Events use the API's default range (today − 365 days … today + 60 days).
+- **Missing data:** fundamentals answering 404 or 400 ("not applicable", e.g. an index)
+  and analysts answering 404 become `data: null` (empty state), not errors. All other
+  errors propagate as usual.
+- **`get_news`:** `page_size=20` on the first page; `instrumentIds` (≤ 50, each a UUID)
+  are sent comma-joined as `instrument_ids` on every page (the UI resends them with
+  `pageToken`). `NewsItem` = the API's `NewsItem` (snake_case: `instruments`,
+  `news_type` (`NEWS`|`PRESS_RELEASE`|`OTHER`), `published_at`, `publisher`, `site`,
+  `text`, `title`) **minus `image_url`** (the CSP blocks remote images) and with
+  **`url: string | null`**: Rust keeps it only when it is an `http`/`https` URL with a
+  host, no user name/password, ≤ 2048 chars, normalised by the `url` crate; anything
+  else (`file:`, `javascript:`, `data:`, custom schemes, relative) becomes `null` and the
+  UI shows the headline without a button.
+- **`open_news_link`:** opens the URL only if it is exactly one `get_news` returned
+  recently (Rust keeps the last 1000 returned links in memory, oldest forgotten first)
+  **and** it still passes the http(s) check; otherwise `blocked` "That link can't be
+  opened from here. Reload the news list and try again." A browser launch failure →
+  `internal` "Couldn't open your browser. Try again." The webview has **no** opener
+  permission (capabilities unchanged apart from `allow-open-news-link`), so it can't
+  open arbitrary URLs or paths.
 
 ### `commands/omni.rs`
 | Command | Args | Returns | API |
@@ -526,7 +630,8 @@ hook in `src/lib/events.ts`).
 
 `src-tauri/capabilities/main.json` (window label `main`): core defaults, `dialog` is
 **not** granted to the webview (dialogs are raised from Rust only), `notification`
-not granted to the webview either, plus `allow-<command>` for every command above.
+not granted to the webview either, nor `opener` (news links are opened from Rust by
+`open_news_link`, P6-02), plus `allow-<command>` for every command above.
 As built (P5-04): "core defaults" is the list of `core:default`'s sets **minus
 `core:tray:default`** (`core:path`, `event`, `window`, `webview`, `app`, `image`,
 `resources`, `menu` defaults), because the `tray-icon` feature would otherwise let the

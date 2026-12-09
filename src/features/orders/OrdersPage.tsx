@@ -1,7 +1,8 @@
 // Orders page (`/orders`, docs/UI_SPEC.md §5.4): order ticket on the left (or the ticket
 // in "Replace order" mode while an order is being replaced); batch preview and the order
-// lists on the right.
+// lists on the right, then the option instructions list (UI_SPEC §5.7, P6-04).
 
+import { InstructionsList } from "../options/InstructionsList";
 import { BatchPreview } from "./BatchPreview";
 import { OrderLists } from "./OrderLists";
 import { OrderRowActions, UnknownRowActions } from "./OrderRowActions";
@@ -36,6 +37,7 @@ export function OrdersPage() {
             actions={(order) => <OrderRowActions order={order} />}
             unknownActions={(row) => <UnknownRowActions row={row} />}
           />
+          <InstructionsList />
         </div>
       </div>
     </section>

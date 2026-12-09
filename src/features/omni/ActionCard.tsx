@@ -34,7 +34,7 @@ import {
 import { OMNI_BATCH_FULL, loadOmniDraftsIntoBatch } from "../orders/omniHandoff";
 import { orderSummary } from "../orders/orderFormat";
 import { CancelOrderButton, replaceBlockedReason } from "../orders/OrderRowActions";
-import { BLOCK_REASON_TEXT, opensShort, shortBlocked } from "../orders/ShortCallout";
+import { BlockedShortText, opensShort, shortBlocked } from "../orders/ShortCallout";
 import { useOpenOrders, useSelectedAccountId } from "../orders/useOrderData";
 import { useTicketStore } from "../orders/useTicketStore";
 import {
@@ -143,12 +143,9 @@ function useDraftCheck(responseId: string | null, actionId: string, final: boole
 
 function shortWarning(check: ValidationResult, symbol: string): ReactNode {
   if (shortBlocked(check.short)) {
-    const reason = check.short?.blockReason
-      ? BLOCK_REASON_TEXT[check.short.blockReason]
-      : BLOCK_REASON_TEXT.unknown_shortability;
     return (
       <Callout tone="loss" data-testid="omni-short-warning">
-        Can't short <Mono>{symbol}</Mono>: {reason}.
+        <BlockedShortText short={check.short} symbol={symbol} />
       </Callout>
     );
   }

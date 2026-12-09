@@ -371,12 +371,16 @@ impl Reconciler {
     /// SAFETY.md §5 step 5: restarts the schedule for every `checking` row (app start and
     /// every reconnect). Returns how many rows it picked up.
     pub async fn resume(self: &Arc<Self>) -> Result<usize, AppError> {
+        // Snapshot what is running *before* reading the rows: a schedule that finishes
+        // while the read is in flight has either already settled its row (not listed) or
+        // is in this snapshot, so it is never counted or restarted twice.
+        let running_before: HashSet<String> = self.in_flight().clone();
         let db = self.db.clone();
         let rows =
             blocking(move || db::list_unknown_orders(&db, &[UnknownState::Checking])).await?;
         let mut by_account: HashMap<i64, Vec<String>> = HashMap::new();
         for r in rows {
-            if !self.is_checking(&r.client_order_id) {
+            if !running_before.contains(&r.client_order_id) {
                 by_account
                     .entry(r.account_id)
                     .or_default()

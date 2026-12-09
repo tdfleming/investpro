@@ -27,6 +27,9 @@ tauri-plugin-notification = "2"
 # One running instance (a second launch focuses the first); prod builds only (see the
 # `prod` feature). User-approved 2026-12-08.
 tauri-plugin-single-instance = { version = "2", optional = true }
+# Opens news links in the system browser, from Rust only (`open_news_link`; no webview
+# permission). User-approved 2026-12-09.
+tauri-plugin-opener = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "http2", "charset"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

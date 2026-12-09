@@ -34,6 +34,10 @@ pub trait ClearStreetApi: Send + Sync {
 // send_json: Ok(envelope) whenever ClearStreet answered with 2xx or a 4xx other than
 // 401/403/429 (envelope.error + envelope.http_status tell which); Err for 401, 403, 429,
 // 5xx, transport errors and Blocked (no TradingGuard). Never retried.
+// send_instruction_json(path, body, guard, timeout): POST …/positions/instructions only
+// (anything else is refused before sending); like send_json, except a 5xx whose body is an
+// envelope with a `data` array comes back as Ok (the spec's REJECTED rows). Default impl
+// forwards to send_json. Called only from safety/trading.rs.
 // Typed helpers (get_positions, preview_orders, …) are free functions taking &dyn ClearStreetApi.
 
 // src-tauri/src/safety/dialog.rs
@@ -127,6 +131,11 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
     seeded stock's price at once (Phase 5).
   - `POST /__mock/fill` body `{ "client_order_id": "...", "quantity": "..." }` → partial/
     full fill, creates an execution and updates positions.
+  - `POST /__mock/expiring-option` `{ "strike": "245.00", "type": "CALL" | "PUT",
+    "quantity": "1", "expiry"?: "YYYY-MM-DD" }` (P6-04/P6-05, `mock/expiring.mjs`) adds a
+    TSLA contract expiring today (New York date, or `expiry`) to the chain and instruments
+    and a LONG position in 19816. TSLA last is 247.50: a 245 call is ITM, a 250 call is
+    near the money (1 %), a 300 call is far OTM. 400 on bad input.
   - `POST /__mock/reset` → reseed.
   - `POST /__mock/expire-key` → every request returns 401 until reset.
 - Seed state: account `19816` (margin, `margin_type: REG_T`) with positions AAPL 120 long,
@@ -179,6 +188,12 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    again → row shows UNKNOWN · CHECKING → becomes NEW within ~30 s.
 5. SELL 100 XLE (hold −40 short already) → callout says adds a short; SELL 10 GME →
    blocked (hard to borrow). Switch to account 22070 → any short blocked (cash account).
+   (P6-03) The XLE callout reads "This opens a short of 100 shares." and "Easy to borrow ·
+   borrow rate 0.30% · Rule 201 not active." (seeded rate `0.0030`, snapshot `false`).
+   SELL 3 `TSLA  270115C00250000` (2 held) → "Can't sell TSLA  270115C00250000 to open:
+   writing options isn't supported in InvestPro."; SELL 2 → a plain CLOSE. The Rust side of
+   this step runs over HTTP with `cargo test mock_smoke -- --ignored` while `pnpm mock` is
+   up (set `INVESTPRO_SMOKE_MOCK_URL=http://127.0.0.1:<port>` to use another local port).
 6. Cancel all → dialog lists open orders → all CANCELED.
 7. `curl -X POST localhost:4011/__mock/expire-key` → 401 banner, pollers stop, live
    trading turns off.
@@ -190,6 +205,33 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    `…"215.00"…` → fires again (hysteresis). With Settings → tray mode on, close the window
    → tray icon stays, another crossing still notifies; tray "Show InvestPro" restores the
    window, "Quit" exits.
+9. (Phase 6) AAPL instrument page → Overview shows market cap "$2.80T"; News shows
+   "Apple announces new hardware lineup"; pressing it opens `https://example.com/news/1`
+   in the system browser (not inside InvestPro); Events lists earnings / dividends /
+   splits. "Research" → every tab renders from the Prism examples (statements: one
+   "Q1 2025" column; "Show older periods" re-serves the same example). **Known mock
+   limitation:** News "Load more" against Prism answers 400, because the spec's own
+   example `next_page_token` for `/v1/news` (`cGFnZT0y…TM0E`, unpadded) fails the spec's
+   `format: byte`; Rust passes tokens through unchanged. Statement / transcript tokens
+   work.
+10. (Phase 6, instructions) Turn on live trading. Portfolio → the TSLA call row →
+   "Instruction…" → Exercise 1 → Review instruction… → native dialog shows the account,
+   exact OSI and quantity → Cancel → "Cancelled. Nothing was sent." Again → Send
+   instruction → "Instruction sent."; Orders page → Option instructions lists it as SENT.
+   Quantity 3 → "You hold 2 contracts available to instruct…" before any dialog.
+   `curl -X POST localhost:4011/__mock/scenario -d '{"instruction":"reject_duplicate"}'` →
+   send → red callout with the reason, row REJECTED in the list (still there after
+   Refresh). `{"instruction":"timeout"}` → after ~15 s the result comes from the lookup
+   (found → SENT); nothing is sent twice (mock log shows one POST). Live trading off →
+   "Turn on live trading to submit."
+11. (Phase 6, expiry) Settings → Notifications: expiry reminders on. `curl -X POST
+   localhost:4011/__mock/expiring-option -d '{"strike":"245.00","type":"CALL","quantity":"1"}'`
+   and the same with `"250.00"` and `"300.00"`, then restart the app after 09:00 ET (the
+   reminder runs once per New York day) → two notifications "TSLA  …C00245000 expires
+   today (ITM). Review instructions." and "… (near the money) …", none for 300. To repeat,
+   delete the kv rows `last_expiry_reminder_date:{account_id}` and
+   `expiry_reminded:{account_id}` from the app DB, or wait a day. Switching to another
+   account that holds an expiring contract the same day reminds for it too.
 
 **Prod catalog check (user, once, before relying on screeners)**: check the real prod
 screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the

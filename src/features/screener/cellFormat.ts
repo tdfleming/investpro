@@ -1,43 +1,22 @@
 // Formatting for screener result cells (UI_SPEC §2 number formatting). Values are strings
 // from Rust; nothing here converts them to numbers (CLAUDE.md rule 3).
 
-import { fmtFixed, fmtMoney, fmtPctRaw, fmtPrice, fmtQty } from "../../lib/format";
+import {
+  fmtCompact,
+  fmtCompactMoney,
+  fmtMoney,
+  fmtPctRaw,
+  fmtPrice,
+  fmtQty,
+} from "../../lib/format";
 import type { ScreenerColumn } from "../../lib/types";
 import { ratingLabel } from "./model";
 
-const MINUS = "−";
 const PLAIN = /^([-−+])?(\d+)(?:\.(\d+))?$/;
 
-const UNITS: ReadonlyArray<[number, string]> = [
-  [12, "T"],
-  [9, "B"],
-  [6, "M"],
-];
-
-/**
- * Compact form for values of a million or more: "3561234567890" → "3.56T" (half-up, two
- * decimals, string digits only). `null` below a million or for non-decimals.
- */
-export function compact(value: string): string | null {
-  const m = PLAIN.exec(value.trim());
-  if (!m) return null;
-  const int = m[2].replace(/^0+(?=\d)/, "");
-  const frac = m[3] ?? "";
-  for (const [zeros, unit] of UNITS) {
-    if (int.length > zeros) {
-      const shifted = `${int.slice(0, int.length - zeros)}.${int.slice(int.length - zeros)}${frac}`;
-      const sign = m[1] === "-" || m[1] === MINUS ? "-" : "";
-      return `${fmtFixed(`${sign}${shifted}`, 2)}${unit}`;
-    }
-  }
-  return null;
-}
-
-function compactMoney(value: string): string | null {
-  const c = compact(value);
-  if (c === null) return null;
-  return c.startsWith(MINUS) ? `${MINUS}$${c.slice(1)}` : `$${c}`;
-}
+/** Compact form from a million ("3.56T"); `null` below. Shared with research (lib/format). */
+export const compact = fmtCompact;
+const compactMoney = fmtCompactMoney;
 
 /** True when the column holds numbers (right-aligned, mono). */
 export function isNumericColumn(col: ScreenerColumn): boolean {

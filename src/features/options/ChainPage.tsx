@@ -6,7 +6,9 @@
 // only the underlying and the rows on or near the screen).
 //
 // Read-only. Clicking a price opens the order ticket (/orders) pre-filled; nothing in this
-// file can place an order.
+// file can place an order. Held long contracts get an "Instruction…" button (UI_SPEC §5.7)
+// that opens the instruction dialog; only Rust can send an instruction, after its own
+// native confirm.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
@@ -14,10 +16,19 @@ import { Button, EmptyState, ErrorState, Price, Segmented, Skeleton } from "../.
 import { cx } from "../../components/cx";
 import { compareDecimal } from "../../lib/decimal";
 import { fmtFixed, fmtPrice, fmtQty } from "../../lib/format";
-import { getOptionChain, getOptionExpiries } from "../../lib/ipc";
-import { toAppError, type MarketDataSnapshot, type OptionsContract } from "../../lib/types";
+import { positionsKey } from "../../lib/events";
+import { getOptionChain, getOptionExpiries, getPositions } from "../../lib/ipc";
+import {
+  toAppError,
+  type MarketDataSnapshot,
+  type OptionsContract,
+  type Position,
+} from "../../lib/types";
 import { useQuotes } from "../../lib/useQuotes";
+import { useSelectedAccountId } from "../orders/useOrderData";
 import { useTicketStore } from "../orders/useTicketStore";
+import { InstructionButton, useInstructionDialog } from "./InstructionButton";
+import { isInstructable } from "./instructionSchema";
 
 export const NO_EXPIRIES_TEXT = "No option contracts are listed for this instrument.";
 export const NO_CONTRACTS_TEXT = "No contracts for this expiry.";
@@ -218,9 +229,20 @@ type SideCellsProps = {
   /** Calls show the OSI column on the far left, puts on the far right. */
   osiFirst: boolean;
   onPick: (req: TicketRequest) => void;
+  /** The held long position in this contract, if any (shows "Instruction…"). */
+  held?: Position;
+  onInstruct: (position: Position) => void;
 };
 
-function SideCells({ contract, snapshot, itm, osiFirst, onPick }: SideCellsProps) {
+function SideCells({
+  contract,
+  snapshot,
+  itm,
+  osiFirst,
+  onPick,
+  held,
+  onInstruct,
+}: SideCellsProps) {
   const td = cx("px-3 whitespace-nowrap text-right font-num tabular-nums", itm && "bg-s2");
   const itmAttr = itm ? "true" : undefined;
 
@@ -266,7 +288,14 @@ function SideCells({ contract, snapshot, itm, osiFirst, onPick }: SideCellsProps
   ];
   const osi = (
     <td key="osi" className={cx("px-3 text-left", itm && "bg-s2")} data-itm={itmAttr}>
-      {contract ? <Osi symbol={contract.symbol} /> : DASH}
+      {contract ? (
+        <span className="flex items-center gap-2">
+          <Osi symbol={contract.symbol} />
+          {held && <InstructionButton position={held} onOpen={onInstruct} />}
+        </span>
+      ) : (
+        DASH
+      )}
     </td>
   );
   return <>{osiFirst ? [osi, ...cells] : [...cells, osi]}</>;
@@ -298,6 +327,8 @@ type ChainTableProps = {
   onPick: (req: TicketRequest) => void;
   /** Ref callback that tracks whether a row is on screen (quote subscriptions). */
   observeRow: (el: HTMLTableRowElement | null) => (() => void) | undefined;
+  heldFor: (contractId: string) => Position | undefined;
+  onInstruct: (position: Position) => void;
 };
 
 function ChainTable({
@@ -307,6 +338,8 @@ function ChainTable({
   underlyingLast,
   onPick,
   observeRow,
+  heldFor,
+  onInstruct,
 }: ChainTableProps) {
   const group =
     "sticky top-0 z-10 h-8 bg-s1 px-3 text-[12px] font-semibold tracking-[0.06em] text-text-2 uppercase";
@@ -349,6 +382,8 @@ function ChainTable({
                 itm={isItm("CALL", row.strike, underlyingLast)}
                 osiFirst
                 onPick={onPick}
+                held={row.call ? heldFor(row.call.id) : undefined}
+                onInstruct={onInstruct}
               />
               <th
                 scope="row"
@@ -362,6 +397,8 @@ function ChainTable({
                 itm={isItm("PUT", row.strike, underlyingLast)}
                 osiFirst={false}
                 onPick={onPick}
+                held={row.put ? heldFor(row.put.id) : undefined}
+                onInstruct={onInstruct}
               />
             </tr>
           ))}
@@ -396,6 +433,20 @@ export function ChainPage() {
     });
     navigate("/orders");
   };
+
+  // Held long contracts of the selected account (read-only; kept fresh by position-update).
+  const accountId = useSelectedAccountId();
+  const positionsQ = useQuery({
+    queryKey: positionsKey(accountId),
+    queryFn: getPositions,
+    enabled: accountId !== undefined,
+  });
+  const heldFor = useMemo(() => {
+    const held = new Map<string, Position>();
+    for (const p of positionsQ.data ?? []) if (isInstructable(p)) held.set(p.instrument_id, p);
+    return (id: string) => held.get(id);
+  }, [positionsQ.data]);
+  const instruction = useInstructionDialog();
 
   const expiriesQ = useQuery({
     queryKey: ["optionExpiries", underlyingId],
@@ -477,6 +528,8 @@ export function ChainPage() {
           underlyingLast={underlyingLast}
           onPick={pickPrice}
           observeRow={observeRow}
+          heldFor={heldFor}
+          onInstruct={instruction.open}
         />
       );
     }
@@ -506,6 +559,7 @@ export function ChainPage() {
         ) : null}
       </header>
       {body}
+      {instruction.dialog}
     </section>
   );
 }

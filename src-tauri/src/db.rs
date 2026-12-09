@@ -557,6 +557,59 @@ pub fn list_instructions(db: &Db, account_id: i64) -> Result<Vec<OptionInstructi
     Ok(out)
 }
 
+/// Status of an instruction row written just before its `POST …/positions/instructions`
+/// (SAFETY.md §5). Never shown; replaced by the outcome once the response is mapped.
+pub const INSTRUCTION_PENDING_SEND: &str = "PENDING_SEND";
+/// Status of an instruction whose outcome couldn't be determined (timeout, crash).
+pub const INSTRUCTION_UNKNOWN: &str = "UNKNOWN";
+
+/// Like [`update_instruction`], and also records ClearStreet's `request_id` (when there
+/// was a response). Used once the POST's outcome is known.
+pub fn settle_instruction(
+    db: &Db,
+    client_instruction_id: &str,
+    status: &str,
+    broker_id: Option<&str>,
+    rejection: Option<(&str, &str)>,
+    request_id: Option<&str>,
+) -> Result<(), AppError> {
+    update_instruction(db, client_instruction_id, status, broker_id, rejection)?;
+    if let Some(rid) = request_id {
+        db.conn()?.execute(
+            "UPDATE option_instructions SET request_id = ?2 WHERE client_instruction_id = ?1",
+            params![client_instruction_id, rid],
+        )?;
+    }
+    Ok(())
+}
+
+/// Deletes a `PENDING_SEND` row whose request provably never left the app (the client
+/// refused it). Rows in any other status are kept. Returns whether one was deleted.
+pub fn delete_unsent_instruction(db: &Db, client_instruction_id: &str) -> Result<bool, AppError> {
+    let deleted = db.conn()?.execute(
+        "DELETE FROM option_instructions WHERE client_instruction_id = ?1 AND status = ?2",
+        params![client_instruction_id, INSTRUCTION_PENDING_SEND],
+    )?;
+    Ok(deleted == 1)
+}
+
+/// App start: a `PENDING_SEND` instruction means the app stopped during (or right before)
+/// its POST, so its outcome is unknown: it becomes `UNKNOWN` (shown in the Instructions
+/// list until ClearStreet's list shows it). Returns how many moved.
+pub fn recover_pending_instructions(db: &Db, now: DateTime<Utc>) -> Result<usize, AppError> {
+    let moved = db.conn()?.execute(
+        "UPDATE option_instructions SET status = ?1, updated_at = ?2 WHERE status = ?3",
+        params![INSTRUCTION_UNKNOWN, ts(now), INSTRUCTION_PENDING_SEND],
+    )?;
+    if moved > 0 {
+        tracing::warn!(
+            moved,
+            "option instructions whose send was interrupted are now unknown"
+        );
+    }
+    Ok(moved)
+}
+
 // ---------------------------------------------------------------------------------------
 // Alert rules
 // ---------------------------------------------------------------------------------------
@@ -1061,6 +1114,32 @@ mod tests {
         assert_eq!(rows[0].rejection_reason.as_deref(), Some("DUPLICATE"));
         assert_eq!(rows[0].osi_symbol, "TSLA  250117C00190000");
         assert!(list_instructions(&db, 1).expect("other account").is_empty());
+    }
+
+    #[test]
+    fn pending_instructions_become_unknown_or_are_deleted_when_unsent() {
+        let db = Db::open_in_memory().expect("open");
+        let mut pending = instruction("ipi-p", t(1));
+        pending.status = INSTRUCTION_PENDING_SEND.into();
+        insert_instruction(&db, &pending).expect("insert");
+        let mut unsent = instruction("ipi-u", t(1));
+        unsent.status = INSTRUCTION_PENDING_SEND.into();
+        insert_instruction(&db, &unsent).expect("insert");
+        insert_instruction(&db, &instruction("ipi-s", t(1))).expect("insert sent");
+
+        assert!(delete_unsent_instruction(&db, "ipi-u").expect("delete"));
+        // Only PENDING_SEND rows can be deleted this way.
+        assert!(!delete_unsent_instruction(&db, "ipi-s").expect("kept"));
+        assert_eq!(recover_pending_instructions(&db, t(2)).expect("recover"), 1);
+        let rows = list_instructions(&db, 19816).expect("list");
+        let status = |id: &str| {
+            rows.iter()
+                .find(|r| r.client_instruction_id == id)
+                .map(|r| r.status.clone())
+        };
+        assert_eq!(status("ipi-p").as_deref(), Some(INSTRUCTION_UNKNOWN));
+        assert_eq!(status("ipi-u"), None);
+        assert_eq!(status("ipi-s").as_deref(), Some("SENT"));
     }
 
     #[test]

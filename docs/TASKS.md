@@ -385,7 +385,7 @@ account and balance.
 - **Depends on**: P3-02
 - **Read**: SAFETY.md §1 (S-7…S-10), §3
 - **Files**: `src-tauri/src/orders/short.rs`
-- **Steps**: implement exactly; **in Phase 3 every short is blocked** with reason
+- **Steps**: implement exactly; **in Phase 3 every short is blocked** (lifted in P6-03) with reason
   `"short selling arrives in Phase 6"` behind a const `SHORTS_ENABLED = false`. The
   analysis, split and intent logic are complete and tested now; Phase 6 flips the
   flag.
@@ -539,8 +539,9 @@ account and balance.
 ### P6-05 Expiry-day reminders
 - **Done when**: at 09:00 ET (or app start after that) on an expiry date, one
   notification per held contract within 2 % of the money or ITM: "{OSI} expires today
-  ({ITM|near the money}). Review instructions."; once per day (`kv`
-  `last_expiry_reminder_date`).
+  ({ITM|near the money}). Review instructions."; once per day per account (`kv`
+  `last_expiry_reminder_date:{account_id}`, `expiry_reminded:{account_id}`; see
+  DB_SCHEMA.md).
 
 ---
 

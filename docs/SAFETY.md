@@ -11,14 +11,14 @@ their name, e.g. `fn s7_short_blocked_when_hard_to_borrow()`.
 
 | ID | Invariant |
 |---|---|
-| S-1 | Only the `safety` module calls `POST /orders`, `PATCH /orders/{id}`, `DELETE /orders/{id}`, `DELETE /orders`, `POST /positions/instructions` (`POST /orders/preview` is allowed elsewhere; it sends nothing). Enforce it in code: `send_json` takes a `guard: Option<&TradingGuard>`. `TradingGuard` is defined in `safety/mod.rs` with a private field, so only `safety` (its private child `safety/trading.rs`) can create one. `send_json` checks the method + path against those five patterns (both the raw path and the joined URL path with `.`/`..`/`%2e%2e` segments resolved; empty segments ignored, segments percent-decoded and compared case-insensitively) and returns `AppError::Blocked` if they match and `guard` is `None`. Test: `s1_order_mutation_without_guard_is_blocked` for each pattern. |
+| S-1 | Only the `safety` module calls `POST /orders`, `PATCH /orders/{id}`, `DELETE /orders/{id}`, `DELETE /orders`, `POST /positions/instructions`, `DELETE /positions/instructions/{id}` (also PATCH/PUT/POST there, which the spec doesn't have) (`POST /orders/preview` is allowed elsewhere; it sends nothing). Enforce it in code: `send_json` takes a `guard: Option<&TradingGuard>`. `TradingGuard` is defined in `safety/mod.rs` with a private field, so only `safety` (its private child `safety/trading.rs`) can create one. `send_json` checks the method + path against those patterns (both the raw path and the joined URL path with `.`/`..`/`%2e%2e` segments resolved; empty segments ignored, segments percent-decoded and compared case-insensitively) and returns `AppError::Blocked` if they match and `guard` is `None`. Test: `s1_order_mutation_without_guard_is_blocked` for each pattern (and `s1_detects_every_order_mutation_pattern`). The instruction POST goes through `send_instruction_json`, which also requires a guard and refuses any other endpoint. |
 | S-2 | Nothing is submitted unless **live trading is on**, except cancels (single and all), which are always allowed. |
 | S-3 | Live trading is `false` at every app start. It is held in memory only (`AtomicBool` in app state), never persisted. Turning it on requires the native "Turn on live trading?" dialog returning the confirm button. |
 | S-4 | Every submit, replace, cancel, cancel-all and option instruction requires a native dialog (`tauri-plugin-dialog`, raised from Rust) where the user pressed the non-default (confirm) button. The default/Enter/Esc button is always the safe one. |
 | | **Known limitation (accepted by the user):** `tauri-plugin-dialog` 2.8 (rfd 0.17) can't choose the keyboard default or the Escape button, so the safe button is placed per OS (`button_slots` in `safety/dialog.rs`). **macOS:** Enter = first slot = the safe button; Escape works only on a button titled exactly "Cancel" (so it works for the submit dialog, whose safe label is "Cancel"; for other dialogs Escape does nothing and there is no close button). **Windows:** Enter = first slot = the safe button; Escape/close returns a result that is neither label, i.e. safe. **Linux (GTK 3):** no default button is set, so Enter presses whichever button has focus (possibly the confirm button: the remaining gap); Escape/close maps to the second slot, which holds the safe label. On every OS only a press of the exact confirm label confirms; anything else (Escape, close, unexpected result) is the safe outcome. Closing the gap needs an upstream plugin/rfd change or direct platform calls (a new dependency). |
 | S-5 | `submit_batch(token)` sends **exactly** the orders stored with that token at preview time: same count, same client IDs, same fields. The UI cannot pass orders to submit. |
 | S-6 | A preview token is single-use and expires 60 s after preview. Rust also drops it (`preview-invalidated`) when a newer preview replaces it (`edited`), on an account switch, when the session leaves `Connected` (401, key removed, key file locked) and on any API key paste (`expired`); a preview still in flight when that happens is not stored ("Session changed. Preview again."). A ticket/batch edit is handled in the UI only: the ticket drops the token and marks the preview expired, so Submit can't be pressed (there is no `invalidate_preview` command); the Rust token simply lives until it expires (≤ 60 s) or is replaced. That is safe because a token can only send its stored orders, and the native dialog lists exactly those orders before anything is sent. Expired/used tokens → `blocked`. |
-| S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. |
+| S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. For an **option** contract, any SELL beyond what is held long (writing) is always blocked with `option_writing` (user decision 2026-12-09; §3). A **replace** that raises a SELL's quantity is checked again in `preview_replace`, before any token is stored (§5 "Replacing a SELL with a larger quantity"). |
 | S-8 | Short quantity is computed from **fresh** positions and open orders fetched inside `preview_batch` (not from the poller cache). |
 | S-9 | A SELL that partly closes a long and partly opens a short is split into two orders: `CLOSE` for the long part, `OPEN` for the short part. Both appear in the preview and the dialog. |
 | S-10 | `position_intent` is always set explicitly: BUY with no short held → `OPEN`; BUY covering a short → `CLOSE` (split if it also opens a long, same as S-9); SELL ≤ available long → `CLOSE`; short part → `OPEN`. |
@@ -106,8 +106,40 @@ in batch order and add each one's quantities to `open_sell`/`open_buy`).
 | s9_batch_drafts_accumulate | 100 | 0 | 0 | drafts SELL 60, SELL 60 | ETB | false | REG_T | draft1: SELL 60 CLOSE; draft2: SELL 40 CLOSE + SELL 20 OPEN |
 | s7_fractional_quantities | 10.5 | 0 | 0 | 12 | ETB | false | REG_T | SELL 10.5 CLOSE, SELL 1.5 OPEN |
 
+Production runs with `SHORTS_ENABLED = true` (since P6-03); the table's tests use that
+production value. The switched-off path (`shorts_disabled`) is still covered by tests that
+pass `false` explicitly (`s7_any_short_blocked_when_shorts_disabled`,
+`closing_sells_and_buys_allowed_when_shorts_disabled`,
+`s9_batch_second_draft_blocked_when_shorts_disabled`).
+
 Rule 201: read `short_sale_restricted` from a fresh snapshot. `true` and `null` both show
-the warning (UI_SPEC §5.4); neither blocks.
+the warning (UI_SPEC §5.4); neither blocks. **As built (P6-03):** `validate_order` fetches
+`GET /v1/market-data/snapshot?instrument_ids=<id>` (never the quote poller's cache) and
+the borrow rate (`GET /v1/locates/rates/{id}`) together, through the shared rate limiter,
+and **only** when the draft opens a short that is allowed: closes, buys, blocked shorts
+and options make no extra request. A failed or missing snapshot (or a snapshot for another
+instrument) → `rule201: null`; a failed borrow-rate fetch or a 404 → no `borrowRate`.
+Neither ever blocks or turns into an error. `preview_batch` doesn't fetch them:
+`PreviewResult` carries no short analysis, and ClearStreet applies Rule 201 itself.
+
+### Options: writing is blocked (user decision 2026-12-09)
+
+The same §3 split runs for option contracts (instrument `instrument_type == OPTION`, or an
+OSI-shaped symbol). If `short_qty > 0`, the draft is blocked with `option_writing`
+("Can't sell {OSI} to open: writing options isn't supported in InvestPro."), whatever the
+instrument's shortability, the account type or `SHORTS_ENABLED`. A split case (hold 1,
+sell 3) is blocked **as a whole**; no partial CLOSE order is created. A SELL within the
+long is a plain `CLOSE` and its `ValidationResult.short` is `null`. BUYs are unaffected
+(covering a short option position is a `CLOSE`). Tests (`orders/short.rs`, and the flow in
+`safety/preview.rs`):
+
+| Test | Case | Expected |
+|---|---|---|
+| s7_option_sell_within_long_closes | hold 3, SELL 1 (and SELL 3) | 1 order SELL CLOSE, `short: null` |
+| s7_option_sell_beyond_long_blocked_option_writing | hold 0 / short 2 / long 2 with 2 working, SELL 1 | blocked `option_writing` (also with shorts off) |
+| s7_option_split_blocked_as_a_whole | hold 1, SELL 3; batch SELL 1 + SELL 1 | blocked `option_writing`; batch: first CLOSE, second blocked |
+| s10_option_buy_covering_short_option_is_fine | short 2, BUY 2; no position, BUY 5 | BUY 2 CLOSE; BUY 5 OPEN, not blocked |
+| s7_option_writing_blocked_closing_sells_and_buys_allowed | validate + preview, FakeApi | blocked before any preview request; close and cover work |
 
 ---
 
@@ -173,6 +205,26 @@ submit_batch(token)
 Cancel/replace timeouts: re-fetch the order by id; show its real status. Never repeat the
 DELETE/PATCH automatically.
 
+Replacing a SELL with a larger quantity (S-7, `safety/replace.rs` `check_sell_increase`).
+A replace can't be split into CLOSE + OPEN legs, and ClearStreet's `Order` doesn't say
+which intent the order was sent with. So when `preview_replace` sees a SELL whose new
+quantity is above its current quantity, it fetches fresh positions, open orders (without
+this order's own leaves), balances and the instrument, and plans the order's new leaves
+(new quantity − filled) like a new SELL draft (§3). If they still only close, the replace
+goes ahead. Otherwise it is refused with `blocked`, nothing stored:
+- option contract (instrument type `OPTION` or an OSI-shaped symbol, on the instrument or
+  the order) → `option_writing` ("Can't sell {OSI} to open: writing options isn't
+  supported in InvestPro.");
+- any of it is held long (the order is, or partly is, a CLOSE sell) → "This replace would
+  sell more than you hold. Cancel it and place a new order instead.";
+- nothing held long (the order is an OPEN short sell) → the full S-7 eligibility again;
+  any block reason → its message ("Can't short GME: it's hard to borrow (locates aren't
+  supported).").
+
+A smaller quantity, a price-only change, and any BUY change make no extra request. Omni
+MODIFY suggestions open the same replace ticket and go through the same `preview_replace`
+(§6), so they are checked the same way.
+
 Pending states: an order in `PENDING_REPLACE` can be cancelled but not replaced again
 (refused before any preview: "This order can't be replaced (PENDING_REPLACE)."). An order
 in `PENDING_CANCEL` can be neither cancelled ("A cancel is already pending for this
@@ -182,6 +234,30 @@ Option instruction timeout: `GET …/positions/instructions` and look for our
 `client_instruction_id`; if absent, mark `unknown` and let the user decide. Remember:
 **instruction rejections only appear in the POST response**, so store them in SQLite the
 moment they arrive.
+
+**As built (P6-04, `safety/instruction.rs`).** A `PENDING_SEND` row is written before
+the POST (like orders, §4); at app start any left over become `UNKNOWN`
+(`db::recover_pending_instructions`). Our row `REJECTED` in the answer → stored as
+`REJECTED` at once, whatever the status: the spec's 5xx answers carry the batch's
+`REJECTED` rows in `data` too, so the instruction POST (and only it:
+`ClearStreetApi::send_instruction_json`, used only by `safety/trading.rs`
+`submit_instructions`; order endpoints keep 5xx → error) reads a 5xx body. Timeout, a 5xx
+without our `REJECTED` row (another row, no row, or a body that isn't an envelope), a
+2xx without our row, or any status other than 400/403/404/409/422 without our row (e.g.
+408) → one list lookup by `instrument_id`; absent (or the lookup fails) → `UNKNOWN`,
+shown in the Instructions list with "Not confirmed by ClearStreet and not in its list.
+Check with ClearStreet before sending another." There is no re-send button: the user
+decides with ClearStreet. A 400, 403, 404, 409 or 422 without our row is stored as
+`REJECTED` (`HTTP_{status}`, or `FORBIDDEN` for 403). Still exactly one POST, never
+retried. Only one `submit_option_instruction` runs at a time per account (`InstructionsInFlight`
+in app state, held from the start of the command until it returns, dialog included); a
+second call meanwhile → `blocked` "An instruction is already being sent." The
+instruction dialog also has a synchronous guard against a double click. Before the
+native dialog, an instruction for the same contract today that is still live or
+unresolved (remote status other than REJECTED / CANCELLED, or a local UNKNOWN row) adds
+a warning paragraph to the dialog (UI_SPEC §6.3); it never blocks. Instructions are only offered for long option positions, and the
+quantity is limited to `min(quantity, available_quantity)` for all three types (the spec
+does not say whether `CONTRARY_EXERCISE` is limited; we chose the conservative rule).
 
 ---
 
@@ -276,6 +352,44 @@ Rust unit tests (fake `ClearStreetApi`, fake dialog that returns a scripted answ
 - Reconcile: `reconcile_found_on_second_try`, `reconcile_not_found_after_all_tries`,
   `reconcile_resumes_on_startup`
 - Every V-rule has at least one passing and one failing case.
+- Replace short checks (`safety/replace.rs` tests, §5):
+  `s7_replace_cannot_increase_close_sell_into_short`,
+  `s7_replace_cannot_increase_option_sell_into_write`,
+  `s7_replace_increase_open_short_rechecks_eligibility` (HTB → blocked, ETB margin →
+  allowed), `replace_sell_decrease_needs_no_short_check`, `replace_buy_increase_unaffected`.
+- Option instructions (P6-04, `safety/instruction.rs` tests):
+  `s1_instruction_goes_through_trading_with_a_guard_and_client_id`,
+  `s2_instruction_blocked_when_live_off`, `s4_instruction_dialog_copy_and_confirm`,
+  `s4_instruction_safe_button_sends_nothing`,
+  `s4_live_off_or_account_switch_during_dialog_sends_nothing`,
+  `s12_instruction_timeout_not_found_is_unknown_no_retry` (POST count == 1),
+  `s12_instruction_timeout_found_by_lookup_is_accepted`,
+  `s12_timeout_with_failed_lookup_is_unknown`,
+  `s12_change_just_before_send_is_not_sent_and_row_removed`,
+  `accepted_is_stored_with_broker_id_and_audited`,
+  `rejected_is_returned_and_stored_immediately`,
+  `quantity_above_held_is_a_validation_error`, `contrary_exercise_is_limited_to_held_too`,
+  `not_held_wrong_symbol_or_short_is_blocked`, `mapping_follows_the_spec_batch_semantics`,
+  `unknown_row_later_listed_takes_its_remote_status`,
+  `s12_instruction_500_with_our_rejected_row_is_rejected_and_stored`,
+  `s12_instruction_503_unparseable_is_unknown_no_retry`,
+  `s12_instruction_408_without_row_is_looked_up_not_rejected`,
+  `mapping_only_definite_refusals_without_our_row_are_rejected`,
+  `second_instruction_while_one_is_in_progress_is_blocked`,
+  `in_flight_slot_is_per_account_and_released_on_error`,
+  `dialog_warns_about_an_instruction_already_sent_today`,
+  `dialog_warns_about_a_local_unknown_instruction_today`; vitest
+  `a fast double click starts only one instruction` (and in
+  `clearstreet/client.rs`: `instruction_post_reads_a_5xx_body_with_rows_once`,
+  `instruction_post_5xx_without_rows_is_a_server_error`,
+  `order_paths_keep_5xx_as_errors_and_cant_use_the_instruction_send`); `s1_order_mutation_without_guard_is_blocked`
+  already covers the instruction path. Mock (`node --test mock/`): instruction accept,
+  reject (not listed afterwards), and timeout (stored, found by the lookup).
+- Expiry reminders (P6-05, `expiry.rs` tests): ITM call and put, exactly 2 % from the
+  strike counts as near (just beyond does not), far OTM, not expiring today, already
+  reminded today, before 09:00 New York, DST dates (EDT in summer, and the Mondays after the March and November switches),
+  `another_account_the_same_day_is_still_reminded`,
+  `missing_price_leaves_the_day_open_without_renotifying`.
 
 Manual live checks (the user does these, Phase 3 "done when"): 1-share limit order far
 from market → preview → confirm → appears open → replace price → cancel. Kill switch with

@@ -3,23 +3,29 @@
 //! Pure functions over `Decimal` quantities. The caller (P3-05 `preview_batch`) must feed
 //! them **fresh** positions and open orders (S-8), not the poller cache.
 //!
-//! In Phase 3 every short is blocked: [`SHORTS_ENABLED`] is `false`, and callers pass it
-//! as the `shorts_enabled` argument. Tests pass `true` to exercise the full S-7 logic
-//! that Phase 6 turns on.
+//! Easy-to-borrow shorts are allowed since Phase 6 ([`SHORTS_ENABLED`] is `true`; callers
+//! pass it as the `shorts_enabled` argument, and tests pass `false` to keep the "switched
+//! off" path covered). Writing options (a SELL of a contract beyond what is held long) is
+//! always blocked ([`BlockReason::OptionWriting`], user decision 2026-12-09).
 
 use rust_decimal::Decimal;
 use serde::Serialize;
 
 use crate::clearstreet::models::{
-    Instrument, MarginType, Order, Position, PositionIntent, PositionType, ShortableAttribute, Side,
+    Instrument, MarginType, Order, Position, PositionIntent, PositionType, SecurityType,
+    ShortableAttribute, Side,
 };
 use crate::error::AppError;
+use crate::orders::validate::looks_like_osi;
 
-/// Production value of the shorting switch. Phase 6 sets it to `true` (TASKS.md P6).
-pub const SHORTS_ENABLED: bool = false;
+/// Production value of the shorting switch (`true` since Phase 6, TASKS.md P6-03).
+pub const SHORTS_ENABLED: bool = true;
 
-/// Shown while [`SHORTS_ENABLED`] is `false`.
-pub const SHORTS_DISABLED_REASON: &str = "short selling arrives in Phase 6";
+/// Shown if [`SHORTS_ENABLED`] is ever `false` again.
+pub const SHORTS_DISABLED_REASON: &str = "short selling is turned off in this build";
+
+/// The `{reason}` for [`BlockReason::OptionWriting`].
+pub const OPTION_WRITING_REASON: &str = "writing options isn't supported in InvestPro";
 
 /// Why a short is not allowed (IPC.md `ShortAnalysis.blockReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -30,8 +36,10 @@ pub enum BlockReason {
     ShortProhibited,
     CashAccount,
     UnknownShortability,
-    /// [`SHORTS_ENABLED`] is `false` (Phase 3–5).
+    /// [`SHORTS_ENABLED`] is `false` (it was in Phase 3–5).
     ShortsDisabled,
+    /// A SELL of an option contract beyond what is held long (writing). Never allowed.
+    OptionWriting,
 }
 
 impl BlockReason {
@@ -44,13 +52,24 @@ impl BlockReason {
             Self::CashAccount => "this is a cash account",
             Self::UnknownShortability => "its shortability is unknown",
             Self::ShortsDisabled => SHORTS_DISABLED_REASON,
+            Self::OptionWriting => OPTION_WRITING_REASON,
         }
     }
 
-    /// The `blocked` error for `symbol` (V-17), e.g.
-    /// "Can't short XLE: short selling arrives in Phase 6."
+    /// The whole sentence for `symbol` (kept exact, OSI padding included), e.g.
+    /// "Can't short GME: it's hard to borrow (locates aren't supported)." or
+    /// "Can't sell TSLA  270115C00250000 to open: writing options isn't supported in
+    /// InvestPro."
+    pub fn message(self, symbol: &str) -> String {
+        match self {
+            Self::OptionWriting => format!("Can't sell {symbol} to open: {}.", self.text()),
+            _ => format!("Can't short {symbol}: {}.", self.text()),
+        }
+    }
+
+    /// The `blocked` error for `symbol` (V-17), with [`Self::message`] as its text.
     pub fn to_error(self, symbol: &str) -> AppError {
-        AppError::blocked(format!("Can't short {symbol}: {}.", self.text()))
+        AppError::blocked(self.message(symbol))
     }
 }
 
@@ -116,6 +135,9 @@ pub struct ShortEligibility {
     pub rule201: Option<bool>,
     /// Borrow rate in percent, display only.
     pub borrow_rate: Option<Decimal>,
+    /// The instrument is an option contract: anything that would open a short is writing
+    /// ([`BlockReason::OptionWriting`]).
+    pub is_option: bool,
 }
 
 impl ShortEligibility {
@@ -132,12 +154,19 @@ impl ShortEligibility {
             margin_type,
             rule201,
             borrow_rate,
+            is_option: instrument.is_some_and(|i| {
+                i.instrument_type == Some(SecurityType::Option) || looks_like_osi(&i.symbol)
+            }),
         }
     }
 
-    /// S-7: `None` when a short may open, else why not. Precedence: a known prohibition,
-    /// then missing data, then the attribute, then the account type.
+    /// S-7: `None` when a short may open, else why not. Precedence: option writing (never
+    /// allowed), a known prohibition, then missing data, then the attribute, then the
+    /// account type.
     pub fn block_reason(&self) -> Option<BlockReason> {
+        if self.is_option {
+            return Some(BlockReason::OptionWriting);
+        }
         if self.is_short_prohibited == Some(true) {
             return Some(BlockReason::ShortProhibited);
         }
@@ -172,7 +201,7 @@ pub struct Leg {
     pub position_intent: PositionIntent,
 }
 
-/// IPC.md `ShortAnalysis`, for a SELL draft.
+/// IPC.md `ShortAnalysis`, for a stock SELL draft, or an option SELL that would open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortAnalysis {
@@ -197,7 +226,8 @@ pub struct ShortAnalysis {
     pub borrow_rate: Option<Decimal>,
 }
 
-/// How one draft is sent: its legs (1 or 2, `CLOSE` first) and, for SELL, the analysis.
+/// How one draft is sent: its legs (1 or 2, `CLOSE` first) and, for a stock SELL (or an
+/// option SELL that would write), the analysis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftPlan {
     pub legs: Vec<Leg>,
@@ -246,7 +276,8 @@ fn legs(side: Side, close: Decimal, open: Decimal) -> Vec<Leg> {
 }
 
 /// Plans one draft against `holdings` (S-9, S-10, S-7). `shorts_enabled` is
-/// [`SHORTS_ENABLED`] in production.
+/// [`SHORTS_ENABLED`] in production. Option writing is blocked whatever `shorts_enabled`
+/// says; an option SELL that only closes has no analysis (`short: None`, IPC.md).
 pub fn plan_draft(
     draft: DraftQty,
     holdings: &Holdings,
@@ -257,15 +288,20 @@ pub fn plan_draft(
         Side::Sell => {
             let (close_qty, short_qty) =
                 split(draft.quantity, holdings.long_held, holdings.open_sell);
-            let block_reason = if short_qty > Decimal::ZERO {
-                if shorts_enabled {
-                    eligibility.block_reason()
-                } else {
-                    Some(BlockReason::ShortsDisabled)
-                }
-            } else {
+            let opens = short_qty > Decimal::ZERO;
+            let block_reason = if !opens {
                 None
+            } else if shorts_enabled || eligibility.is_option {
+                eligibility.block_reason()
+            } else {
+                Some(BlockReason::ShortsDisabled)
             };
+            if eligibility.is_option && !opens {
+                return DraftPlan {
+                    legs: legs(Side::Sell, close_qty, short_qty),
+                    short: None,
+                };
+            }
             DraftPlan {
                 legs: legs(Side::Sell, close_qty, short_qty),
                 short: Some(ShortAnalysis {
@@ -325,7 +361,10 @@ mod tests {
     use super::*;
     use rust_decimal_macros::dec;
 
-    const ON: bool = true;
+    /// The §3 table runs with the production switch, so it proves shorts work as shipped.
+    const ON: bool = SHORTS_ENABLED;
+    /// The switched-off path stays covered by passing `false` explicitly.
+    const OFF: bool = false;
 
     fn holdings(long: Decimal, short: Decimal, open_sell: Decimal) -> Holdings {
         Holdings {
@@ -347,6 +386,15 @@ mod tests {
             margin_type: Some(margin),
             rule201: Some(false),
             borrow_rate: None,
+            is_option: false,
+        }
+    }
+
+    /// An option contract (the eligibility facts themselves would allow a stock short).
+    fn option() -> ShortEligibility {
+        ShortEligibility {
+            is_option: true,
+            ..etb()
         }
     }
 
@@ -566,11 +614,11 @@ mod tests {
         assert_eq!(p.blocked(), None);
     }
 
-    // ---- Phase 3 switch ----
+    // ---- The production switch ----
 
     #[test]
-    fn shorts_are_disabled_in_production() {
-        const { assert!(!SHORTS_ENABLED) };
+    fn shorts_are_enabled_in_production() {
+        const { assert!(SHORTS_ENABLED) };
     }
 
     #[test]
@@ -583,7 +631,7 @@ mod tests {
             (sell(dec!(12)), holdings(dec!(10.5), dec!(0), dec!(0))),
         ];
         for (d, h) in cases {
-            let p = plan_draft(d, &h, &etb(), SHORTS_ENABLED);
+            let p = plan_draft(d, &h, &etb(), OFF);
             assert_eq!(
                 p.blocked(),
                 Some(BlockReason::ShortsDisabled),
@@ -595,7 +643,7 @@ mod tests {
         assert_eq!(e.kind, crate::error::ErrorKind::Blocked);
         assert_eq!(
             e.message,
-            "Can't short XLE: short selling arrives in Phase 6."
+            "Can't short XLE: short selling is turned off in this build."
         );
     }
 
@@ -605,14 +653,14 @@ mod tests {
             sell(dec!(40)),
             &holdings(dec!(100), dec!(0), dec!(0)),
             &etb(),
-            SHORTS_ENABLED,
+            OFF,
         );
         assert_eq!(p.blocked(), None);
         let p = plan_draft(
             buy(dec!(80)),
             &holdings(dec!(0), dec!(50), dec!(0)),
             &etb(),
-            SHORTS_ENABLED,
+            OFF,
         );
         assert_eq!(p.blocked(), None);
         assert_eq!(p.legs.len(), 2);
@@ -624,10 +672,130 @@ mod tests {
             &[sell(dec!(60)), sell(dec!(60))],
             holdings(dec!(100), dec!(0), dec!(0)),
             &etb(),
-            SHORTS_ENABLED,
+            OFF,
         );
         assert_eq!(plans[0].blocked(), None);
         assert_eq!(plans[1].blocked(), Some(BlockReason::ShortsDisabled));
+    }
+
+    // ---- Options: writing is blocked (user decision 2026-12-09) ----
+
+    #[test]
+    fn s7_option_sell_within_long_closes() {
+        let p = plan_draft(
+            sell(dec!(1)),
+            &holdings(dec!(3), dec!(0), dec!(0)),
+            &option(),
+            ON,
+        );
+        assert_eq!(p.legs, vec![leg(Sell, dec!(1), Close)]);
+        assert_eq!(p.blocked(), None);
+        assert_eq!(p.short, None, "IPC.md: no analysis for an option close");
+        // Selling exactly what is held is still a close.
+        let p = plan_draft(
+            sell(dec!(3)),
+            &holdings(dec!(3), dec!(0), dec!(0)),
+            &option(),
+            ON,
+        );
+        assert_eq!(p.legs, vec![leg(Sell, dec!(3), Close)]);
+        assert_eq!(p.short, None);
+    }
+
+    #[test]
+    fn s7_option_sell_beyond_long_blocked_option_writing() {
+        for h in [
+            holdings(dec!(0), dec!(0), dec!(0)),
+            // Adding to a short option position is writing too.
+            holdings(dec!(0), dec!(2), dec!(0)),
+            // Long contracts already being sold by an open order don't count.
+            holdings(dec!(2), dec!(0), dec!(2)),
+        ] {
+            let p = plan_draft(sell(dec!(1)), &h, &option(), ON);
+            assert_eq!(p.blocked(), Some(BlockReason::OptionWriting), "{h:?}");
+            let s = p.short.expect("analysis for a blocked write");
+            assert!(!s.allowed);
+            assert_eq!(s.short_qty, dec!(1));
+        }
+        // Even with shorts switched off, the reason is the permanent one.
+        let p = plan_draft(sell(dec!(1)), &Holdings::default(), &option(), OFF);
+        assert_eq!(p.blocked(), Some(BlockReason::OptionWriting));
+    }
+
+    #[test]
+    fn s7_option_split_blocked_as_a_whole() {
+        // Hold 1, sell 3: no partial order; the whole draft is refused.
+        let p = plan_draft(
+            sell(dec!(3)),
+            &holdings(dec!(1), dec!(0), dec!(0)),
+            &option(),
+            ON,
+        );
+        assert_eq!(p.blocked(), Some(BlockReason::OptionWriting));
+        let s = p.short.expect("analysis");
+        assert_eq!((s.close_qty, s.short_qty), (dec!(1), dec!(2)));
+        assert!(!s.allowed);
+        // In a batch, the second draft that runs past the long is refused too.
+        let plans = plan_batch(
+            &[sell(dec!(1)), sell(dec!(1))],
+            holdings(dec!(1), dec!(0), dec!(0)),
+            &option(),
+            ON,
+        );
+        assert_eq!(plans[0].blocked(), None);
+        assert_eq!(plans[1].blocked(), Some(BlockReason::OptionWriting));
+    }
+
+    #[test]
+    fn s10_option_buy_covering_short_option_is_fine() {
+        let p = plan_draft(
+            buy(dec!(2)),
+            &holdings(dec!(0), dec!(2), dec!(0)),
+            &option(),
+            ON,
+        );
+        assert_eq!(p.legs, vec![leg(Buy, dec!(2), Close)]);
+        assert_eq!(p.blocked(), None);
+        assert_eq!(p.short, None);
+        let p = plan_draft(buy(dec!(5)), &Holdings::default(), &option(), ON);
+        assert_eq!(p.legs, vec![leg(Buy, dec!(5), Open)]);
+        assert_eq!(p.blocked(), None);
+    }
+
+    #[test]
+    fn option_writing_message_keeps_the_osi_symbol_exact() {
+        let osi = "TSLA  270115C00250000";
+        let e = BlockReason::OptionWriting.to_error(osi);
+        assert_eq!(e.kind, crate::error::ErrorKind::Blocked);
+        assert_eq!(
+            e.message,
+            "Can't sell TSLA  270115C00250000 to open: writing options isn't supported in InvestPro."
+        );
+        let v = serde_json::to_value(BlockReason::OptionWriting).expect("ser");
+        assert_eq!(v, serde_json::json!("option_writing"));
+    }
+
+    #[test]
+    fn eligibility_detects_options_by_type_or_osi_symbol() {
+        let mut inst: Instrument = serde_json::from_value(crate::testing::fake_api::instrument(
+            "AAPL",
+            "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
+        ))
+        .expect("instrument");
+        inst.instrument_type = Some(SecurityType::CommonStock);
+        let stock = ShortEligibility::new(Some(&inst), Some(MarginType::RegT), None, None);
+        assert!(!stock.is_option);
+        assert_eq!(stock.block_reason(), None);
+
+        inst.instrument_type = Some(SecurityType::Option);
+        let by_type = ShortEligibility::new(Some(&inst), Some(MarginType::RegT), None, None);
+        assert!(by_type.is_option);
+        assert_eq!(by_type.block_reason(), Some(BlockReason::OptionWriting));
+
+        inst.instrument_type = None;
+        inst.symbol = "TSLA  270115C00250000".into();
+        let by_symbol = ShortEligibility::new(Some(&inst), Some(MarginType::RegT), None, None);
+        assert!(by_symbol.is_option);
     }
 
     // ---- Supporting logic ----
@@ -739,11 +907,31 @@ mod tests {
 
     #[test]
     fn analysis_serialises_to_ipc_shape() {
+        let rated = ShortEligibility {
+            borrow_rate: Some(dec!(3.7012)),
+            rule201: None,
+            ..etb()
+        };
+        let p = plan_draft(
+            sell(dec!(100)),
+            &holdings(dec!(40), dec!(0), dec!(0)),
+            &rated,
+            SHORTS_ENABLED,
+        );
+        let v = serde_json::to_value(p.short.expect("analysis")).expect("ser");
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "heldLong": "40", "openSellQty": "0", "shortQty": "60", "closeQty": "40",
+                "allowed": true, "shortableAttribute": "EASY_TO_BORROW", "rule201": null,
+                "borrowRate": "3.7012"
+            })
+        );
         let p = plan_draft(
             sell(dec!(100)),
             &holdings(dec!(40), dec!(0), dec!(0)),
             &etb(),
-            SHORTS_ENABLED,
+            OFF,
         );
         let v = serde_json::to_value(p.short.expect("analysis")).expect("ser");
         assert_eq!(

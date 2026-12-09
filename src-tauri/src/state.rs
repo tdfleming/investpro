@@ -28,6 +28,8 @@ pub struct AppState {
     pub previews: Arc<PreviewStore>,
     /// One-time replace tokens (`preview_replace` → `submit_replace`).
     pub replaces: Arc<ReplaceStore>,
+    /// One `submit_option_instruction` at a time per account.
+    pub instructions_in_flight: Arc<crate::safety::instruction::InstructionsInFlight>,
     /// Short-lived data for `validate_order` (never used by `preview_batch`, S-8).
     pub order_context: Arc<ContextCache>,
     /// Looks up orders whose submit outcome is unknown (SAFETY.md §5).
@@ -42,6 +44,8 @@ pub struct AppState {
     pub alerts: Arc<AlertService>,
     /// One "Alerts paused" OS notification per pause episode while hidden in tray mode.
     pub alert_pause: Arc<AlertsPauseNotifier>,
+    /// News links `get_news` returned recently; `open_news_link` opens only these (P6-02).
+    pub news_links: Arc<crate::research::NewsLinks>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

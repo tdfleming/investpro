@@ -5,12 +5,14 @@ pub mod commands;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod expiry;
 pub mod keystore;
 pub mod logging;
 pub mod omni;
 pub mod option_chain;
 pub mod orders;
 pub mod pollers;
+pub mod research;
 pub mod safety;
 pub mod session;
 pub mod settings;
@@ -73,6 +75,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY.md §5: orders whose POST was interrupted by the app stopping are unknown;
     // they are reconciled once the session connects (`Reconciler::resume`).
     db::recover_pending_sends(&db, chrono::Utc::now())?;
+    // Same for option instructions: an interrupted POST leaves an UNKNOWN row (shown in
+    // the Instructions list until ClearStreet's list shows it; never re-sent).
+    db::recover_pending_instructions(&db, chrono::Utc::now())?;
     // DB_SCHEMA.md § Retention: drop old finished rows, off the async runtime. Never
     // touches `pending_send` / `checking` / `not_found` rows or the audit log; a failure is
     // only logged (the app works the same with a few extra old rows).
@@ -301,6 +306,30 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = alerts_cell.set(alerts.clone());
 
     let portfolio_handle = handle.clone();
+    // Expiry-day reminders (P6-05): from 09:00 New York time on an expiry day, one OS
+    // notification per held contract that is ITM or near the money, once per day. Fed by
+    // the portfolio poller (so only while connected); respects notificationsExpiry.
+    // Read-only: it never touches an order or an instruction.
+    let expiry_handle = handle.clone();
+    let expiry_settings = settings.clone();
+    let expiry = Arc::new(expiry::ExpiryReminders::new(
+        api.clone(),
+        db.clone(),
+        Arc::new(move || expiry_settings.get().notifications_expiry),
+        Arc::new(move |message| {
+            use tauri_plugin_notification::NotificationExt as _;
+            if let Err(e) = expiry_handle
+                .notification()
+                .builder()
+                .title(expiry::NOTIFICATION_TITLE)
+                .body(message)
+                .show()
+            {
+                tracing::warn!(error = %e, "couldn't show the expiry reminder");
+            }
+        }),
+    ));
+
     let portfolio_session = session.clone();
     let portfolio_alerts = alerts.clone();
     let portfolio_pause = alert_pause.clone();
@@ -311,6 +340,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(move |update| {
             portfolio_pause.poll_succeeded(std::time::Instant::now());
             portfolio_alerts.on_positions(update.account_id, &update.positions);
+            expiry.on_positions(update.account_id, &update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }
@@ -363,6 +393,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         db,
         previews,
         replaces,
+        instructions_in_flight: Arc::new(crate::safety::instruction::InstructionsInFlight::new()),
         order_context: Arc::new(ContextCache::new()),
         reconciler,
         settings,
@@ -371,6 +402,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         omni,
         alerts,
         alert_pause,
+        news_links: Arc::new(research::NewsLinks::new()),
         uses_key_file,
     });
     Ok(())
@@ -400,6 +432,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        // News links (P6-02): opened from Rust only, by `open_news_link`, after checking
+        // the URL is an http(s) link `get_news` returned. No opener permission is granted
+        // to any webview.
+        .plugin(tauri_plugin_opener::init())
         // The chart window's page, served with its own CSP (chart.rs, PLAN.md §4.5).
         .register_uri_scheme_protocol(chart::SCHEME, |_ctx, request| {
             chart::respond(&request.uri().to_string())
@@ -498,6 +534,11 @@ pub fn run() {
             commands::alerts::list_alerts,
             commands::alerts::save_alert,
             commands::alerts::delete_alert,
+            commands::research::get_research,
+            commands::research::get_news,
+            commands::research::open_news_link,
+            commands::instructions::list_option_instructions,
+            commands::instructions::submit_option_instruction,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

@@ -275,6 +275,16 @@ Order ticket fields, in order:
    Blocked short (red callout, Preview disabled): "Can't short {SYM}: {reason}." Reasons:
    "it's hard to borrow (locates aren't supported)", "it isn't shortable", "short selling
    is prohibited for it", "this is a cash account".
+   **As built (P6-03):** more reasons: "its shortability is unknown" (`unknown_shortability`)
+   and "short selling is turned off in this build" (`shorts_disabled`, only if
+   `SHORTS_ENABLED` is ever false again). Writing an option (an option SELL beyond what is
+   held long, `option_writing`, user decision 2026-12-09) reads "Can't sell {OSI} to open:
+   writing options isn't supported in InvestPro." In every blocked sentence the symbol is
+   mono with `white-space: pre` (OSI padding kept). The borrow rate is Rust's percent string
+   formatted like the instrument page's borrow line (`fmtPrice`: "0.3" → "0.30%",
+   "3.7012" → "3.7012%"); with no rate the "· borrow rate {r}%" part is left out
+   ("Easy to borrow · Rule 201 …"). Adding to an existing short uses the same "This opens a
+   short of {N} shares." title (no split line, since nothing is closed).
 10. Estimate block: "Estimated cost" (buy) / "Estimated proceeds" (sell), "Buying power
     after"; note "Assumes a full fill at the limit price. Not a guarantee of fill or
     final cost." (market orders: "…at the current price.")
@@ -328,7 +338,10 @@ Replace (`ReplaceTicket.tsx`): the row's "Replace" swaps the order ticket for a
    offset" (TRAILING_STOP_LIMIT; may be negative). Field errors from Rust show under the
    fields; with nothing changed: "Change at least one field." Any edit discards the
    preview.
-4. Error callout (loss; amber for `outcome_unknown`) with the request ID if any.
+4. Error callout (loss; amber for `outcome_unknown`) with the request ID if any. A
+   `blocked` preview refusal shows its message here, e.g. raising a SELL beyond what is
+   held: "This replace would sell more than you hold. Cancel it and place a new order
+   instead." (SAFETY.md §5).
 5. After "Preview replace": a `--s2` box with "Before" and the current order line, then
    "After" and the changed line (mono, `white-space: pre`). The token lasts 60 s; then
    "Preview expired. Preview again." (live colour) and "Replace order…" is disabled.
@@ -367,6 +380,13 @@ show in a loss callout under the button with a "Dismiss" button.
 - Buttons: "Buy", "Sell" (open the ticket pre-filled), "Add to watchlist", "Open chart"
   (opens the chart window, §5.9), "Option chain", "Research".
 - Tabs below: Overview (fundamentals summary), News, Events.
+
+  **As built (P6-01, P6-02)** — `src/features/research/InstrumentTabs.tsx`: a card under
+  the buttons with tabs (`role="tablist"` "Instrument details"; ←/→/Home/End) Overview /
+  News / Events, keyed by the instrument's UUID (also when the URL id is a ticker or OSI
+  symbol). Overview = the first eight fundamentals figures (as the Research Fundamentals
+  tab, no description) + link "All research: statements, analysts, transcripts" →
+  `/research/:id`. News and Events are the same components as the Research tabs.
 
 ### 5.6 Watchlists, Screeners, Options chain, Research, Alerts
 Not drawn on the canvas; build them from the same components:
@@ -433,6 +453,61 @@ Not drawn on the canvas; build them from the same components:
   Held contracts show an "Instruction…" button (§5.7).
 - **Research**: tabs Fundamentals, Income statement, Balance sheet, Cash flow, Analysts,
   Transcripts, Events, News. Statements as right-aligned mono tables by period.
+
+  **As built (P6-01, P6-02)** — `src/features/research/`:
+  - Routes: `/research` (side nav "Research"): title "Research", a card "Search for a
+    symbol to see its fundamentals, financial statements, analyst views, earnings calls,
+    events and news." + a search box (label "Search symbols for research", no ⌘K) whose
+    result opens `/research/:id`. `/research/:id` (the instrument page's "Research"
+    button): the id may be a UUID, ticker or OSI symbol, resolved with `get_instrument`;
+    research always uses the UUID. Header: h1 "{SYMBOL} research" (symbol mono,
+    `white-space: pre`), name, link "Instrument page". The selected tab is in the URL
+    (`?tab=income|balance|cashflow|analysts|transcripts|events|news`; none = Fundamentals).
+  - Tabs in one card (`role="tablist"` "Research", same look/keys as the order lists);
+    only the open tab is mounted, so each loads when first opened (cached 10 min; news
+    2 min). Every tab: skeleton rows while loading, `EmptyState`, `ErrorState` with
+    request ID + Retry; a failed "load more" shows an ErrorState whose Retry refetches
+    that page.
+  - **Fundamentals**: `<dl>` grid (4 columns): Market cap (compact, "$2.80T"), P/E
+    ("30.50"), EPS (TTM), Dividend yield (API ratio → "0.50%", unsigned), Beta, 52-week
+    range ("$165.00 – $230.00"), Previous close, Avg. volume (30 days) ("76.00M"),
+    Sector, Industry, Listed, Reporting currency; then the description (max 72ch). Money
+    uses "$" for USD, otherwise "230.00 EUR". Empty: "ClearStreet has no fundamentals for
+    this instrument." Logos are not shown (CSP `img-src 'self'`).
+  - **Income statement / Balance sheet / Cash flow**: line "Amounts in {currency} ·
+    newest period first · from company filings", then a DataTable (caption "{Statement}
+    by period, amounts in {currency}"): first column LINE ITEM, then one numeric
+    (right-aligned, mono) column per period, header "Q1 2025" / "FY 2025" / "TTM 2025"
+    (tooltip "Filed {date}"). Rows in statement order (labels in `statements.ts`), totals
+    and subtotals semibold; rows with no value in any loaded period are hidden; line
+    items the app doesn't know are added at the end with a humanised label. Values:
+    USD money compact from a million ("$94.93B", "−$2.60B"), below as `fmtMoney`; EPS as
+    money; share counts compact without "$"; missing "—". 8 periods per page; "Show older
+    periods" adds the next 8 columns. Empty: "ClearStreet has no {statement} data for
+    this instrument."
+  - **Analysts**: "Consensus" + rating badge (Strong buy / Buy gain, Hold neutral, Sell /
+    Strong sell loss) + "as of {date} · {n} analysts"; "Price target" Low / Average /
+    High; "Recommendations" list (`aria-label` "Analyst recommendations") with a bar
+    (`--accent` on `--s2`) and count per category. Empty: "No analyst coverage for this
+    instrument."
+  - **Transcripts**: `<details>` per call, newest open, summary "Q3 2025 earnings call
+    {date}"; text as plain pre-wrapped text in a 480 px scroll box (focusable). "Load
+    older transcript" (one per page). Empty: "No earnings call transcripts for this
+    instrument."
+  - **Events**: sections shown only when they have rows — Earnings (DATE, TIME "Before
+    open"/"After close", EPS EST., EPS ACTUAL, EPS SURPRISE "+2.50%", REVENUE EST.,
+    REVENUE ACTUAL, REV. SURPRISE, TRANSCRIPT "Available"), Dividends (EX-DATE, AMOUNT,
+    ADJUSTED, YIELD "0.44%", FREQUENCY, RECORD, PAYMENT, DECLARED), Splits (DATE, RATIO
+    "4-for-1", TYPE), IPOs (DATE, COMPANY, EXCHANGE, PRICE RANGE, SHARES, STATUS). Empty:
+    "No corporate events in the past year or the next 60 days."
+  - **News** (also the instrument page's News tab): list (`aria-label` "News"); each
+    item: headline as a real `<button>` (accessible name "{title} ({publisher}, opens in
+    your browser)", "↗" decorative) that calls `open_news_link`, so Rust opens it in the
+    system browser (the webview never navigates); items without a safe link show the
+    headline as plain text. Meta line: publisher · local "YYYY-MM-DD HH:MM" (`<time>`) ·
+    "Press release" badge · up to 6 symbols (mono, `white-space: pre`); text excerpt
+    clamped to 2 lines. "Load more" (20 per page). A refused / failed open shows a loss
+    callout with Rust's message. Empty: "No news for this instrument yet."
 - **Alerts**: table of rules (SYMBOL, CONDITION, STATUS, LAST FIRED), "New alert" form:
   type (price above / price below / % move / position P&L), value, repeat once/every
   time. Fired alerts use the OS notification and a row highlight.
@@ -471,6 +546,36 @@ Not drawn on the canvas; build them from the same components:
   (Rust raises the native confirm).
 - Rejection (from POST response) is shown immediately in a red callout and kept in the
   "Instructions" list with status REJECTED and the reason.
+
+**As built (P6-04).**
+- Entry points: an "Instruction…" button (ghost, sm; aria-label `Instruction for {OSI}`)
+  next to the OSI symbol of held **long** contracts in the options chain, and next to the
+  symbol of long option rows in Portfolio → Positions (it doesn't open the row). Short
+  positions get no button.
+- Dialog (in-window, modal, focus trapped, Esc / "Close" close it): title "Option
+  instruction"; "Contract" = the exact OSI symbol, read-only, `font-num`, `white-space:
+  pre`, with "Held: {n} contract(s) available" (n = smaller of quantity and available
+  quantity); radio group "Instruction" (Exercise / Do not exercise / Contrary exercise,
+  default Exercise); "Quantity (contracts)" (whole numbers, default = held, hint "At most
+  {n}."); note "Nothing is sent until you confirm in the system dialog. Live trading must
+  be on."; buttons "Close" / "Review instruction…" (primary; "Waiting for confirmation…"
+  while Rust runs). Quantity errors: "Enter a quantity greater than 0.", "Options trade in
+  whole contracts.", "You hold {n} contract(s) available to instruct. Enter {n} or fewer."
+- Results: accepted → info callout "Instruction sent." with ClearStreet's status;
+  rejected → red callout "ClearStreet rejected this instruction." + description + reason
+  code + "It is kept in the Instructions list on the Orders page." (the form stays usable
+  to correct and try again); unknown → amber callout "Outcome unknown." with the
+  explanation (nothing retried). After accepted or unknown the dialog can't send again.
+  Native-dialog Cancel → "Cancelled. Nothing was sent." Rust refusals (`blocked`,
+  `api`…) show as a red callout; Rust field errors go on their field.
+- **Instructions list**: card "Option instructions" on the Orders page, right column,
+  under the order lists, with a "Refresh" button. Columns CONTRACT (exact OSI), TYPE,
+  QTY, STATUS (badge: ACCEPTED gain, SENT info, REJECTED loss, UNKNOWN live, CANCELLED
+  neutral), DETAIL (rejection description + `(REASON)`, or for UNKNOWN "Not confirmed by
+  ClearStreet and not in its list. Check with ClearStreet before sending another."),
+  UPDATED. Local REJECTED/UNKNOWN rows first, then ClearStreet's, newest first. Empty:
+  "No option instructions yet. Use Instruction… on a held contract in Portfolio or the
+  options chain." Read-only: no cancel or re-send.
 
 ### 5.8 Omni dock: canvas "Omni panel"
 - Right-side dock, 460 px, resizable 380–640 px, toggled from the top bar. Pushes the
@@ -514,7 +619,9 @@ Not drawn on the canvas; build them from the same components:
   On|Off" + "Turn off Omni access" (or "Review and enable…" when off).
 - SUGGESTED ORDER: order lines come from the action; on mount the card asks Rust for the
   drafts (`omni_action_to_drafts`) and runs the read-only `validate_order` per draft for
-  the short warning ("This opens a short of n shares." / "Can't short {SYM}: {reason}.").
+  the short warning ("This opens a short of n shares." / "Can't short {SYM}: {reason}.", or
+  for option writing "Can't sell {OSI} to open: writing options isn't supported in
+  InvestPro."; the same sentence is the "Not added" reason).
   "Open in order ticket" re-validates, adds the valid drafts to the batch (badge
   "From Omni"; blocked/invalid drafts are listed as "Not added: {SYM} — {reason}") and
   navigates to `/orders`. Suggestions from thread history (not polled this session) show
@@ -564,13 +671,25 @@ when the window is closed" (`trayMode`) with the hint "Prices for your alerts an
 positions keep updating in the background so alerts still fire. Closing the window turns
 live trading off. Use the tray icon to show InvestPro again or quit." Hiding the window to
 the tray switches live trading off (SAFETY.md §7; the top-bar toggle shows off through the
-usual `live-trading-changed`); showing the window again leaves it off. Expiry-day reminders join this card in P6-05. Tray menu items: "Show InvestPro",
+usual `live-trading-changed`); showing the window again leaves it off. Tray menu items: "Show InvestPro",
 "Quit"; tooltip "InvestPro". Notification title "InvestPro alert", body = the alert
 message (e.g. "AAPL is at 215.10, above 215.00."). While hidden in tray mode, if alert
 checking stops, one notification per pause (at most one per 30 min): title "InvestPro",
 body "Alerts paused: reconnect InvestPro" (key expired / revoked, locked, no key) or
 "Alerts paused: ClearStreet rate limit. InvestPro will retry." (rate limited) (IPC.md
 `trayMode`).
+
+**As built (P6-05)**: a third checkbox between the two, "Remind me on expiry day about
+held options near or in the money" (`notificationsExpiry`, default on) with the hint "From
+9:00 New York time on the day a contract you hold expires, once a day, for contracts in
+the money or within 2% of it. Only while InvestPro is running and connected."
+Notification title "InvestPro: option expiry", one per contract, body `{OSI} expires
+today ({ITM|near the money}). Review instructions.` (exact OSI). Checked from the
+portfolio poller (selected account's long option positions) with a fresh underlying
+snapshot; at most once per contract, account and New York day (kv
+`expiry_reminded:{account_id}` / `last_expiry_reminder_date:{account_id}`; an underlying
+without a price leaves the day open, so the next poll retries without repeating the
+contracts already notified).
 
 ---
 
@@ -647,6 +766,19 @@ preview / replace card callout, row action error, cancel-all callout), never as
 **Option instruction** — Title `{Exercise|Do not exercise|Contrary exercise} {qty}
 contract(s)?`, message: OSI symbol, quantity, `This instruction is sent to ClearStreet
 and may not be reversible.`, buttons `Cancel` / `Send instruction`.
+As built (P6-04): title e.g. `Exercise 2 contracts?` / `Do not exercise 1 contract?`;
+message `Account {Margin|Cash} ••••{last4}` blank line, `{OSI}` (exact) newline
+`Quantity {qty}` blank line, `This instruction is sent to ClearStreet and may not be
+reversible.` (the account line was added, matching the submit dialog).
+If the account already has an instruction for the same contract (`instrument_id`) today
+that is still live or unresolved (ClearStreet lists it with a status other than
+`REJECTED` / `CANCELLED`, e.g. `SENT` or `ACCEPTED`, or a local `UNKNOWN` row), a
+paragraph is added before the footer line: `You already sent an instruction for this
+contract today ({STATUS}). Check Option instructions before sending another.` It never
+blocks. In the main-window dialog (§5.7) "Review and send…" starts at most one send at a
+time (a synchronous guard, so a double click can't start two); Rust also refuses a
+second concurrent instruction for the account with `blocked` "An instruction is already
+being sent."
 
 ---
 

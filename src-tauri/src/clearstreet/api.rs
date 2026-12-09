@@ -35,21 +35,62 @@ pub trait ClearStreetApi: Send + Sync {
         guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError>;
+
+    /// `POST …/positions/instructions` **only** (SAFETY.md §5; called only from
+    /// `safety/trading.rs`). Like [`Self::send_json`] (never retried, guard required),
+    /// except that a 5xx answer whose body parses as an envelope with a `data` array comes
+    /// back as `Ok(envelope)` (`http_status` ≥ 500): the spec puts the batch's `REJECTED`
+    /// rows there. A 5xx without such a body is still `Err` (server). Any other method or
+    /// path is refused before sending (`internal`).
+    ///
+    /// The default forwards to [`Self::send_json`] (a 5xx stays `Err`), which is the safe
+    /// reading for test doubles that don't model 5xx bodies.
+    async fn send_instruction_json(
+        &self,
+        path: &str,
+        body: Option<Value>,
+        guard: Option<&TradingGuard<'_>>,
+        timeout: Duration,
+    ) -> Result<Envelope<Value>, AppError> {
+        self.send_json(Method::POST, path, body, guard, timeout)
+            .await
+    }
 }
 
-/// True for the five order-changing endpoints of SAFETY.md S-1. `POST …/orders/preview`
-/// sends nothing and is not included. `path` may carry a query string.
+/// True for `POST /v1/accounts/{id}/positions/instructions` (same matching rules as
+/// [`is_order_mutation`]): the only request [`ClearStreetApi::send_instruction_json`]
+/// sends.
+pub fn is_instruction_submit(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && matches!(
+            segments(path)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["v1", "accounts", _, "positions", "instructions"]
+        )
+}
+
+/// Path segments for matching: query/fragment dropped, empty segments ignored, each
+/// percent-decoded and lower-cased.
+fn segments(path: &str) -> Vec<String> {
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| percent_decode(s).to_ascii_lowercase())
+        .collect()
+}
+
+/// True for the order-changing endpoints of SAFETY.md S-1 (orders and option
+/// instructions, including `DELETE …/positions/instructions/{id}`). `POST
+/// …/orders/preview` sends nothing and is not included. `path` may carry a query string.
 ///
 /// Errs on the side of "mutation": empty segments (`//`) are ignored, and each segment is
 /// percent-decoded and lower-cased before matching. `HttpClient` also runs this on the
 /// joined, dot-segment-normalised URL path.
 pub fn is_order_mutation(method: &Method, path: &str) -> bool {
-    let path = path.split(['?', '#']).next().unwrap_or(path);
-    let decoded: Vec<String> = path
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(|s| percent_decode(s).to_ascii_lowercase())
-        .collect();
+    let decoded = segments(path);
     let segs: Vec<&str> = decoded.iter().map(String::as_str).collect();
     match segs.as_slice() {
         ["v1", "accounts", _, "orders"] => *method == Method::POST || *method == Method::DELETE,
@@ -57,6 +98,12 @@ pub fn is_order_mutation(method: &Method, path: &str) -> bool {
             *id != "preview" && (*method == Method::PATCH || *method == Method::DELETE)
         }
         ["v1", "accounts", _, "positions", "instructions"] => *method == Method::POST,
+        // `DELETE …/positions/instructions/{id}` cancels an instruction (the spec has no
+        // PATCH/PUT there; they would change one too, so they count as well).
+        ["v1", "accounts", _, "positions", "instructions", _] => matches!(
+            *method,
+            Method::DELETE | Method::PATCH | Method::PUT | Method::POST
+        ),
         _ => false,
     }
 }
@@ -112,6 +159,25 @@ mod tests {
         assert!(is_order_mutation(
             &Method::POST,
             "/v1/accounts/19816/positions/instructions"
+        ));
+        for method in [Method::DELETE, Method::PATCH, Method::PUT] {
+            assert!(
+                is_order_mutation(&method, "/v1/accounts/19816/positions/instructions/abc-1"),
+                "{method}"
+            );
+        }
+        assert!(is_order_mutation(
+            &Method::DELETE,
+            "/V1/accounts/19816//positions/Instructions/%61bc?x=1"
+        ));
+        // Reading instructions is not a mutation.
+        assert!(!is_order_mutation(
+            &Method::GET,
+            "/v1/accounts/19816/positions/instructions"
+        ));
+        assert!(!is_order_mutation(
+            &Method::GET,
+            "/v1/accounts/19816/positions/instructions/abc-1"
         ));
     }
 

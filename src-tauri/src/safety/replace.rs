@@ -2,7 +2,8 @@
 //! §5.4 "Replace", §6.3 "Replace"; IPC.md).
 //!
 //! `preview_replace(orderId, changes)` reads the order fresh (GET), validates the changes
-//! against its type, builds the exact `PATCH` body and stores it under a one-time token
+//! against its type, re-runs the short checks when a SELL's quantity goes up (S-7, see
+//! [`check_sell_increase`]), builds the exact `PATCH` body and stores it under a one-time token
 //! (60 s, single use, one live token at a time, dropped on any account switch). It sends
 //! nothing. Like batch previews it is refused while a pasted key is being validated, and a
 //! token is tied to the [`PreviewStore`] generation: a session change while the preview is
@@ -42,15 +43,21 @@ use super::cancel::{Answer, ask, classify, fetch_order, not_sent, status_text, u
 use super::trading;
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{
-    Order, OrderStatus, OrderType, ReplaceOrderRequest, SecurityType, TrailingOffsetType,
+    Instrument, Order, OrderStatus, OrderType, PositionIntent, ReplaceOrderRequest, SecurityType,
+    Side, TrailingOffsetType,
 };
+use crate::commands::market::fetch_instrument;
 use crate::db::{AuditAction, Db};
-use crate::error::AppError;
+use crate::error::{AppError, ErrorKind};
 use crate::orders::summary::existing_order_line;
+use crate::orders::validate::looks_like_osi;
+use crate::orders::{
+    BlockReason, DraftQty, Holdings, SHORTS_ENABLED, ShortEligibility, plan_draft,
+};
 use crate::safety::audit;
 use crate::safety::dialog::ConfirmDialog;
 use crate::safety::live::LiveTrading;
-use crate::safety::preview::PreviewStore;
+use crate::safety::preview::{PreviewStore, fetch_account_context};
 use crate::session::SessionState;
 
 /// A replace token lives this long (same as batch previews, S-6).
@@ -73,6 +80,10 @@ const MSG_TRAILING: &str = "Required for trailing orders.";
 const MSG_LIMIT_OFFSET: &str = "Required for trailing stop-limit orders.";
 const MSG_DECIMALS: &str = "Too many decimal places.";
 const MSG_NOT_FOR_TYPE: &str = "This order type doesn't use this field.";
+/// A replace that raises a SELL beyond what is held while the account holds some of it
+/// long (S-7, §5): it can't be split into CLOSE + OPEN legs.
+pub const MSG_REPLACE_OVERSELL: &str =
+    "This replace would sell more than you hold. Cancel it and place a new order instead.";
 const MSG_ACCOUNT_CHANGED: &str =
     "The account changed while you were confirming. Nothing was sent.";
 
@@ -500,6 +511,13 @@ pub async fn preview_replace(
     let generation = previews.begin_preview()?;
     let order = fetch_order(api, account_id, order_id).await?;
     let req = build_replace(&order, changes)?;
+    // S-7: a SELL whose quantity goes up may now open (or grow) a short.
+    if let Some(new_quantity) = req.quantity
+        && order.side == Side::Sell
+        && new_quantity > order.quantity
+    {
+        check_sell_increase(api, account_id, &order, new_quantity).await?;
+    }
     let body = serde_json::to_value(&req)?;
     let before = existing_order_line(&order);
     let after = existing_order_line(&apply(&order, &req));
@@ -512,6 +530,101 @@ pub async fn preview_replace(
         before: stored.before.clone(),
         after: stored.after.clone(),
     })
+}
+
+/// The instrument `order` trades, fetched fresh, or `None` when it can't be read (or is a
+/// different symbol than the order's). Transport errors propagate (nothing is stored).
+async fn order_instrument(
+    api: &dyn ClearStreetApi,
+    order: &Order,
+) -> Result<Option<Instrument>, AppError> {
+    let symbol = order.symbol.as_deref().unwrap_or("");
+    let key = order
+        .instrument_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or(symbol);
+    if key.trim().is_empty() {
+        return Ok(None);
+    }
+    match fetch_instrument(api, key).await {
+        Ok(inst) if symbol.is_empty() || inst.symbol == symbol => Ok(Some(inst)),
+        Ok(_) => Ok(None),
+        Err(e) if matches!(e.kind, ErrorKind::Api | ErrorKind::Validation) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// S-7 for a replace that raises a SELL to `new_quantity` (SAFETY.md S-7, §5 "Replace").
+///
+/// Fresh positions, open orders (without this order's own leaves), balances and the
+/// instrument are read, and the order's new leaves are planned like a new SELL draft
+/// (§3). Nothing more to check when they still only close. Otherwise:
+/// - an option contract → `option_writing` (always refused);
+/// - the account holds some of it long → [`MSG_REPLACE_OVERSELL`]: the order is (or
+///   partly is) a CLOSE sell, and a replace can't be split into CLOSE + OPEN legs (the
+///   order's intent isn't in the API's `Order`, so a long holding is taken to mean the
+///   order closes it);
+/// - nothing held long → the order is an OPEN short sell and the increase must pass the
+///   full S-7 eligibility again (ETB, not prohibited, margin account, known
+///   shortability).
+async fn check_sell_increase(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+    order: &Order,
+    new_quantity: Decimal,
+) -> Result<(), AppError> {
+    let (ctx, instrument) = tokio::try_join!(
+        fetch_account_context(api, account_id),
+        order_instrument(api, order),
+    )?;
+    let order_symbol = order.symbol.clone().unwrap_or_default();
+    let symbol = instrument
+        .as_ref()
+        .map(|i| i.symbol.clone())
+        .unwrap_or_else(|| order_symbol.clone());
+    let instrument_id = instrument
+        .as_ref()
+        .map(|i| i.id.clone())
+        .or_else(|| order.instrument_id.clone())
+        .unwrap_or_default();
+    let others: Vec<Order> = ctx
+        .open_orders
+        .into_iter()
+        .filter(|o| o.id != order.id)
+        .collect();
+    let holdings = Holdings::for_instrument(&ctx.positions, &others, &instrument_id, &symbol);
+    let mut eligibility =
+        ShortEligibility::new(instrument.as_ref(), Some(ctx.margin_type), None, None);
+    eligibility.is_option |=
+        order.instrument_type == Some(SecurityType::Option) || looks_like_osi(&order_symbol);
+    let leaves = (new_quantity - order.filled_quantity).max(Decimal::ZERO);
+    let plan = plan_draft(
+        DraftQty {
+            side: Side::Sell,
+            quantity: leaves,
+        },
+        &holdings,
+        &eligibility,
+        SHORTS_ENABLED,
+    );
+    let opens = plan
+        .legs
+        .iter()
+        .any(|l| l.position_intent == PositionIntent::Open);
+    if !opens {
+        return Ok(());
+    }
+    if eligibility.is_option {
+        return Err(BlockReason::OptionWriting.to_error(&symbol));
+    }
+    if holdings.long_held > Decimal::ZERO {
+        return Err(AppError::blocked(MSG_REPLACE_OVERSELL));
+    }
+    match plan.blocked() {
+        Some(reason) => Err(reason.to_error(&symbol)),
+        None => Ok(()),
+    }
 }
 
 pub struct ReplaceDeps<'a> {
@@ -1243,5 +1356,208 @@ mod tests {
             serde_json::to_value(&req).expect("json"),
             json!({ "trailing_offset": "2.00", "trailing_offset_type": "BPS" })
         );
+    }
+    // --- S-7: raising a SELL's quantity --------------------------------------------------
+
+    const GME_ID: &str = "c4c5c6c7-d4d5-e4e5-f4f5-a6a7a8a9aaab";
+    const OSI: &str = "TSLA  270115C00250000";
+    const OSI_ID: &str = "d4d5d6d7-e4e5-f4f5-a4a5-a6a7a8a9aaab";
+
+    fn sell(symbol: &str, qty: &str) -> Value {
+        let mut o = order("ip-1", symbol, "SELL", qty, "NEW");
+        o["limit_price"] = json!("48.00");
+        o
+    }
+
+    fn qty(q: &str) -> ReplaceChanges {
+        ReplaceChanges {
+            quantity: Some(q.into()),
+            ..Default::default()
+        }
+    }
+
+    fn short_fact_calls(api: &FakeApi) -> usize {
+        api.calls()
+            .iter()
+            .filter(|c| {
+                c.path.ends_with("/positions")
+                    || c.path.ends_with("/balances")
+                    || c.path.starts_with("/v1/instruments/")
+                    || (c.path.ends_with("/orders") && c.method == Method::GET)
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn s7_replace_cannot_increase_close_sell_into_short() {
+        use crate::testing::fake_api::{AAPL_ID, position};
+        // Hold 10 AAPL, SELL 10 working (a CLOSE): raising it to 15 would open 5 short.
+        // AAPL is easy to borrow on a margin account, so a new short order would be
+        // allowed; the replace is still refused because it can't be split into CLOSE + OPEN.
+        let h = H::new(
+            FakeApi::new()
+                .with_positions(vec![position("AAPL", AAPL_ID, "10", true)])
+                .with_open_orders(vec![sell("AAPL", "10")]),
+            true,
+        )
+        .await;
+        let err = h.preview(qty("15")).await.expect_err("oversell");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, MSG_REPLACE_OVERSELL);
+        assert!(h.store.is_empty(), "no token is stored");
+        assert!(h.api.mutations().is_empty());
+        // Within the long (hold 20, other SELL 5 working → 15 available), raising to 15 is
+        // a plain close and allowed.
+        let mut other = order("ip-2", "AAPL", "SELL", "5", "NEW");
+        other["id"] = json!("broker-ip-2");
+        let h = H::new(
+            FakeApi::new()
+                .with_positions(vec![position("AAPL", AAPL_ID, "20", true)])
+                .with_open_orders(vec![sell("AAPL", "10"), other.clone()]),
+            true,
+        )
+        .await;
+        h.preview(qty("15")).await.expect("still closes");
+        // 16 would be one more than the 15 available.
+        let h = H::new(
+            FakeApi::new()
+                .with_positions(vec![position("AAPL", AAPL_ID, "20", true)])
+                .with_open_orders(vec![sell("AAPL", "10"), other]),
+            true,
+        )
+        .await;
+        let err = h.preview(qty("16")).await.expect_err("oversell");
+        assert_eq!(err.message, MSG_REPLACE_OVERSELL);
+    }
+
+    #[tokio::test]
+    async fn s7_replace_cannot_increase_option_sell_into_write() {
+        use crate::testing::fake_api::option_position;
+        let mut inst = crate::testing::fake_api::instrument(OSI, OSI_ID);
+        inst["instrument_type"] = json!("OPTION");
+        inst["is_fractionable"] = json!(false);
+        let mut o = sell(OSI, "1");
+        o["instrument_id"] = json!(OSI_ID);
+        o["instrument_type"] = json!("OPTION");
+        // Hold 1 contract long, SELL 1 working: raising to 2 would write one.
+        for positions in [vec![option_position(OSI, OSI_ID, "1", true)], vec![]] {
+            let h = H::new(
+                FakeApi::new()
+                    .with_instrument(inst.clone())
+                    .with_positions(positions)
+                    .with_open_orders(vec![o.clone()]),
+                true,
+            )
+            .await;
+            let err = h.preview(qty("2")).await.expect_err("writing");
+            assert_eq!(err.kind, ErrorKind::Blocked);
+            assert_eq!(err.message, BlockReason::OptionWriting.message(OSI));
+            assert!(
+                err.message.contains("TSLA  270115C00250000"),
+                "OSI kept exact"
+            );
+            assert!(h.store.is_empty());
+        }
+        // Option detection doesn't depend on the instrument fetch: an unknown instrument is
+        // still refused as writing (not as unknown shortability).
+        let h = H::new(FakeApi::new().with_open_orders(vec![o.clone()]), true).await;
+        let err = h.preview(qty("2")).await.expect_err("writing");
+        assert_eq!(err.message, BlockReason::OptionWriting.message(OSI));
+        // Within the long it's a close: hold 3, raise SELL 1 to 3.
+        let h = H::new(
+            FakeApi::new()
+                .with_instrument(inst)
+                .with_positions(vec![option_position(OSI, OSI_ID, "3", true)])
+                .with_open_orders(vec![o]),
+            true,
+        )
+        .await;
+        h.preview(qty("3")).await.expect("closes");
+    }
+
+    #[tokio::test]
+    async fn s7_replace_increase_open_short_rechecks_eligibility() {
+        // Nothing held: the working SELL is a short. Hard to borrow → refused.
+        let mut gme = crate::testing::fake_api::instrument("GME", GME_ID);
+        gme["shortable_attribute"] = json!("HARD_TO_BORROW");
+        let h = H::new(
+            FakeApi::new()
+                .with_instrument(gme)
+                .with_open_orders(vec![sell("GME", "10")]),
+            true,
+        )
+        .await;
+        let err = h.preview(qty("20")).await.expect_err("htb");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, BlockReason::HardToBorrow.message("GME"));
+        assert!(h.store.is_empty());
+
+        // Easy to borrow on a margin account → allowed (also when adding to a short held).
+        use crate::testing::fake_api::{AAPL_ID, position};
+        for positions in [vec![], vec![position("AAPL", AAPL_ID, "30", false)]] {
+            let h = H::new(
+                FakeApi::new()
+                    .with_positions(positions)
+                    .with_open_orders(vec![sell("AAPL", "10")]),
+                true,
+            )
+            .await;
+            let p = h.preview(qty("20")).await.expect("etb margin");
+            assert_eq!(p.after, "SELL 20 AAPL LMT 48.00 DAY");
+        }
+
+        // Cash account → refused; instrument unknown → unknown shortability.
+        let h = H::new(
+            FakeApi::new()
+                .with_balances("CashAccountBalances")
+                .with_open_orders(vec![sell("AAPL", "10")]),
+            true,
+        )
+        .await;
+        let err = h.preview(qty("20")).await.expect_err("cash");
+        assert_eq!(err.message, BlockReason::CashAccount.message("AAPL"));
+        let h = H::new(
+            FakeApi::new().with_open_orders(vec![sell("ZZZZ", "10")]),
+            true,
+        )
+        .await;
+        let err = h.preview(qty("20")).await.expect_err("unknown");
+        assert_eq!(
+            err.message,
+            BlockReason::UnknownShortability.message("ZZZZ")
+        );
+    }
+
+    #[tokio::test]
+    async fn replace_sell_decrease_needs_no_short_check() {
+        let mut gme = crate::testing::fake_api::instrument("GME", GME_ID);
+        gme["shortable_attribute"] = json!("HARD_TO_BORROW");
+        let h = H::new(
+            FakeApi::new()
+                .with_instrument(gme)
+                .with_balances("CashAccountBalances")
+                .with_open_orders(vec![sell("GME", "10")]),
+            true,
+        )
+        .await;
+        let p = h.preview(qty("5")).await.expect("decrease");
+        assert_eq!(p.after, "SELL 5 GME LMT 48.00 DAY");
+        // A price-only change doesn't check either.
+        h.preview(change_price("47")).await.expect("price only");
+        assert_eq!(short_fact_calls(&h.api), 0);
+    }
+
+    #[tokio::test]
+    async fn replace_buy_increase_unaffected() {
+        let h = H::new(
+            FakeApi::new()
+                .with_balances("CashAccountBalances")
+                .with_open_orders(vec![limit_order("NEW")]),
+            true,
+        )
+        .await;
+        let p = h.preview(qty("200")).await.expect("buy increase");
+        assert_eq!(p.after, "BUY 200 TSLA LMT 48.00 DAY");
+        assert_eq!(short_fact_calls(&h.api), 0);
     }
 }

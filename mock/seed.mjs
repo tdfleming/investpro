@@ -779,6 +779,22 @@ function makeWatchlists() {
   ];
 }
 
+/**
+ * Cached locate borrow rates (GET /v1/locates/rates/{id}), keyed by instrument id. As in
+ * the spec, `rate` is a decimal fraction ("0.0030" = 0.30 %). Instruments without an entry
+ * answer 404 ("no rate cached"), e.g. NOSH, PROH and the option contract.
+ */
+function makeBorrowRates() {
+  const asOf = "2026-12-09T14:00:00Z";
+  const rate = (id, r) => ({ instrument_id: id, rate: r, as_of: asOf });
+  return {
+    [INSTRUMENT_IDS.AAPL]: rate(INSTRUMENT_IDS.AAPL, "0.0025"),
+    [INSTRUMENT_IDS.XLE]: rate(INSTRUMENT_IDS.XLE, "0.0030"),
+    [INSTRUMENT_IDS.TSLA]: rate(INSTRUMENT_IDS.TSLA, "0.0040"),
+    [INSTRUMENT_IDS.GME]: rate(INSTRUMENT_IDS.GME, "0.4500"),
+  };
+}
+
 export function createSeedState() {
   const chain = makeOptionChain();
   const accounts = makeAccounts();
@@ -792,6 +808,7 @@ export function createSeedState() {
     // Seeded snapshots win over generated chain snapshots (keeps the TSLA_CALL quote).
     snapshots: { ...chain.snapshots, ...makeSnapshots() },
     optionContracts: chain.contracts,
+    borrowRates: makeBorrowRates(),
     // Stateful trading data (task P3-01): every account starts with none.
     orders: [],
     executions: [],

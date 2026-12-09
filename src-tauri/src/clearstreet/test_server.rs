@@ -30,6 +30,15 @@ impl Reply {
         }
     }
 
+    /// A non-JSON body (e.g. a proxy's HTML error page).
+    pub fn text(status: u16, body: &str) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type".into(), "text/html".into())],
+            body: body.into(),
+        }
+    }
+
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.into(), value.into()));
         self

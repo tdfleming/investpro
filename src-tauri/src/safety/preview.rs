@@ -33,7 +33,7 @@ use crate::clearstreet::models::{
     Position, PositionIntent, Side,
 };
 use crate::commands::accounts::{fetch_balances, fetch_positions};
-use crate::commands::market::fetch_instrument;
+use crate::commands::market::{fetch_borrow_rate_percent, fetch_instrument};
 use crate::db::{AuditAction, Db};
 use crate::error::{AppError, ErrorKind};
 use crate::orders::draft::parse_decimal;
@@ -43,6 +43,7 @@ use crate::orders::{
     ShortEligibility, ValidationContext, plan_batch, plan_draft, validate_fields,
 };
 use crate::pollers::orders::fetch_open_orders;
+use crate::pollers::quotes::fetch_snapshots;
 use crate::safety::audit;
 use crate::safety::live::KEY_CHECK_MESSAGE;
 use crate::session::SessionState;
@@ -723,6 +724,49 @@ fn quantity(draft: &OrderDraft) -> Option<Decimal> {
 }
 
 // ---------------------------------------------------------------------------------------
+// Short decorations: Rule 201 and borrow rate (SAFETY.md §3)
+// ---------------------------------------------------------------------------------------
+
+/// Display-only facts about a short. Neither ever blocks (SAFETY.md §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ShortFacts {
+    /// Snapshot `short_sale_restricted`; `None` when unknown (null, missing snapshot or a
+    /// failed fetch), which the UI shows as a warning just like `true`.
+    pub rule201: Option<bool>,
+    /// Borrow rate in percent; `None` when ClearStreet has no rate or the fetch failed.
+    pub borrow_rate: Option<Decimal>,
+}
+
+/// Fetches Rule 201 from a **fresh** snapshot (never the quote cache) and the borrow rate,
+/// together. Both are plain GETs through the shared rate limiter. A failure never blocks
+/// and never errors: the value is just unknown.
+pub async fn fetch_short_facts(api: &dyn ClearStreetApi, instrument_id: &str) -> ShortFacts {
+    let ids = [instrument_id.to_string()];
+    let (snapshots, rate) = tokio::join!(
+        fetch_snapshots(api, &ids),
+        fetch_borrow_rate_percent(api, instrument_id),
+    );
+    let rule201 = match snapshots {
+        Ok(list) => list
+            .into_iter()
+            .find(|s| s.instrument_id == instrument_id)
+            .and_then(|s| s.short_sale_restricted),
+        Err(e) => {
+            tracing::warn!(error = %e.message, request_id = ?e.request_id, "Rule 201 snapshot fetch failed");
+            None
+        }
+    };
+    let borrow_rate = rate.unwrap_or_else(|e| {
+        tracing::warn!(error = %e.message, request_id = ?e.request_id, "borrow rate fetch failed");
+        None
+    });
+    ShortFacts {
+        rule201,
+        borrow_rate,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // validate_order
 // ---------------------------------------------------------------------------------------
 
@@ -756,10 +800,8 @@ pub async fn validate_order(
     let ctx = cache.account(api, account_id).await?;
     let holdings =
         Holdings::for_instrument(&ctx.positions, &ctx.open_orders, &inst.id, &inst.symbol);
-    // Rule 201 and the borrow rate only decorate an allowed short; every short is blocked
-    // until Phase 6 (SHORTS_ENABLED), so they aren't fetched yet.
     let eligibility = ShortEligibility::new(Some(&inst), Some(ctx.margin_type), None, None);
-    let plan = plan_draft(
+    let mut plan = plan_draft(
         DraftQty {
             side: draft.side,
             quantity: qty,
@@ -768,6 +810,16 @@ pub async fn validate_order(
         &eligibility,
         SHORTS_ENABLED,
     );
+    // Rule 201 and the borrow rate only decorate an allowed short (UI_SPEC §5.4 item 9),
+    // so they are fetched only then: never for closes, buys or blocked shorts.
+    if let Some(short) = plan.short.as_mut()
+        && short.allowed
+        && short.short_qty > Decimal::ZERO
+    {
+        let facts = fetch_short_facts(api, &inst.id).await;
+        short.rule201 = facts.rule201;
+        short.borrow_rate = facts.borrow_rate;
+    }
     let ok = field_errors.is_empty() && plan.blocked().is_none() && !plan.legs.is_empty();
     let mut planned_orders = vec![];
     if ok {
@@ -887,6 +939,9 @@ pub async fn preview_batch(
             .ok_or_else(|| AppError::internal("Validated draft without an instrument."))?;
         let holdings =
             Holdings::for_instrument(&ctx.positions, &ctx.open_orders, &inst.id, &inst.symbol);
+        // Rule 201 and the borrow rate never block and `PreviewResult` carries no short
+        // analysis, so preview doesn't fetch them (the ticket's `validate_order` does, from
+        // a fresh snapshot, and the broker applies Rule 201 itself).
         let eligibility = ShortEligibility::new(Some(inst), Some(ctx.margin_type), None, None);
         let qtys: Vec<DraftQty> = idx
             .iter()
@@ -1203,13 +1258,16 @@ mod tests {
         api.set_positions(vec![position("AAPL", AAPL_ID, "40", true)]);
         api.set_open_orders(vec![order("ip-other", "AAPL", "SELL", "40", "NEW")]);
         let before = api.calls_to(Method::GET, "/positions").len();
-        let err = preview(&api, &store, &[draft("d1", "AAPL", Side::Sell, "40")])
+        // Fresh data: nothing is left to close, so the whole SELL opens an (easy-to-borrow)
+        // short instead of closing the long the cache still shows.
+        let res = preview(&api, &store, &[draft("d1", "AAPL", Side::Sell, "40")])
             .await
-            .expect_err("would open a short");
-        assert_eq!(err.kind, ErrorKind::Blocked);
+            .expect("an allowed short");
+        assert_eq!(res.entries.len(), 1);
+        let batch = store.begin_submit(&res.token, ACCOUNT).expect("valid");
         assert_eq!(
-            err.message,
-            "Can't short AAPL: short selling arrives in Phase 6."
+            batch.orders[0].request.position_intent,
+            Some(PositionIntent::Open)
         );
         assert_eq!(
             api.calls_to(Method::GET, "/positions").len(),
@@ -1222,10 +1280,12 @@ mod tests {
             q.iter()
                 .any(|(k, v)| k == "status" && *v == OPEN_STATUSES.join(","))
         );
+        // Preview never fetches Rule 201 / borrow rate (no consumer; validate_order does).
         assert!(
-            api.calls_to(Method::POST, "/orders/preview").is_empty(),
-            "nothing previewed"
+            api.calls_to(Method::GET, "/market-data/snapshot")
+                .is_empty()
         );
+        assert!(api.calls().iter().all(|c| !c.path.contains("/locates/")));
     }
 
     #[tokio::test]
@@ -1401,13 +1461,18 @@ mod tests {
         )
         .await
         .expect("validate");
-        assert!(!v.ok, "opens a short");
+        assert!(v.ok, "an easy-to-borrow short in a margin account");
         assert!(v.field_errors.is_empty());
-        assert!(v.planned.is_empty());
+        assert_eq!(v.planned.len(), 2, "split: CLOSE 40 + OPEN 60");
+        assert_eq!(v.planned[0].position_intent, PositionIntent::Close);
+        assert_eq!(v.planned[1].position_intent, PositionIntent::Open);
         let short = v.short.expect("analysis");
         assert_eq!(short.short_qty, dec!(60));
         assert_eq!(short.close_qty, dec!(40));
-        assert!(!short.allowed);
+        assert!(short.allowed);
+        // The fake has no snapshot and no cached rate: unknown, still allowed.
+        assert_eq!(short.rule201, None);
+        assert_eq!(short.borrow_rate, None);
 
         let mut market = draft("d2", "XLE", Side::Sell, "40");
         market.order_type = OrderType::Market;
@@ -1466,6 +1531,246 @@ mod tests {
             err.details.expect("details")["d1.symbol"],
             "Choose a tradable symbol."
         );
+    }
+
+    // ---- Shorts (P6-03, SAFETY.md §3, TESTING.md §6 step 5) ----
+
+    const GME_ID: &str = "c3c4c5c6-d3d4-e3e4-f3f4-f5f6f7f8f9fa";
+    const OSI: &str = "TSLA  270115C00250000";
+    const OSI_ID: &str = "d4d5d6d7-e4e5-f4f5-a4a5-a6a7a8a9aaab";
+
+    fn gme_htb() -> serde_json::Value {
+        let mut v = crate::testing::fake_api::instrument("GME", GME_ID);
+        v["shortable_attribute"] = serde_json::json!("HARD_TO_BORROW");
+        v
+    }
+
+    fn tsla_call() -> serde_json::Value {
+        let mut v = crate::testing::fake_api::instrument(OSI, OSI_ID);
+        v["instrument_type"] = serde_json::json!("OPTION");
+        v["is_fractionable"] = serde_json::json!(false);
+        v["shortable_attribute"] = serde_json::json!("NOT_SHORTABLE");
+        v
+    }
+
+    async fn validate(api: &FakeApi, d: &OrderDraft) -> ValidationResult {
+        validate_order(api, &ContextCache::new(), ACCOUNT, d, Utc::now())
+            .await
+            .expect("validate")
+    }
+
+    fn market_fact_calls(api: &FakeApi) -> (usize, usize) {
+        let calls = api.calls();
+        (
+            calls
+                .iter()
+                .filter(|c| c.path.ends_with("/market-data/snapshot"))
+                .count(),
+            calls
+                .iter()
+                .filter(|c| c.path.starts_with("/v1/locates/rates/"))
+                .count(),
+        )
+    }
+
+    #[tokio::test]
+    async fn s7_adding_to_a_short_shows_fresh_rule201_and_borrow_rate() {
+        // Mock smoke step 5: hold −40 XLE, SELL 100 → adds a short of 100.
+        let api = FakeApi::new()
+            .with_positions(vec![position("XLE", XLE_ID, "40", false)])
+            .with_snapshot(XLE_ID, Some(false))
+            .with_borrow_rate(XLE_ID, "0.0030");
+        let cache = ContextCache::new();
+        let d = draft("d1", "XLE", Side::Sell, "100");
+        let v = validate_order(&api, &cache, ACCOUNT, &d, Utc::now())
+            .await
+            .expect("validate");
+        assert!(v.ok);
+        assert_eq!(v.planned.len(), 1);
+        assert_eq!(v.planned[0].position_intent, PositionIntent::Open);
+        let s = v.short.clone().expect("analysis");
+        assert!(s.allowed);
+        assert_eq!((s.short_qty, s.close_qty), (dec!(100), dec!(0)));
+        assert_eq!(s.rule201, Some(false));
+        assert_eq!(s.borrow_rate, Some(dec!(0.3)));
+        let json = serde_json::to_value(&v).expect("json");
+        assert_eq!(json["short"]["borrowRate"], "0.3");
+        assert_eq!(json["short"]["rule201"], false);
+
+        // The snapshot is asked for this instrument only, and again on the next validate
+        // (fresh, not cached), while positions come from the 5 s cache.
+        let snaps = api.calls_to(Method::GET, "/market-data/snapshot");
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(
+            snaps[0].query,
+            vec![("instrument_ids".to_string(), XLE_ID.to_string())]
+        );
+        validate_order(&api, &cache, ACCOUNT, &d, Utc::now())
+            .await
+            .expect("again");
+        assert_eq!(market_fact_calls(&api), (2, 2));
+        assert_eq!(api.calls_to(Method::GET, "/positions").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn s7_rule201_true_null_and_unknown_warn_but_never_block() {
+        let cases: [(FakeApi, Option<bool>); 4] = [
+            (FakeApi::new().with_snapshot(XLE_ID, Some(true)), Some(true)),
+            (FakeApi::new().with_snapshot(XLE_ID, None), None),
+            // No snapshot for the instrument at all.
+            (FakeApi::new(), None),
+            // The snapshot (and rate) fetch fails.
+            (FakeApi::new().fail_market_facts(AppError::server()), None),
+        ];
+        for (api, want) in cases {
+            let v = validate(&api, &draft("d1", "XLE", Side::Sell, "10")).await;
+            assert!(v.ok, "{want:?}");
+            let s = v.short.expect("analysis");
+            assert!(s.allowed);
+            assert_eq!(s.rule201, want);
+        }
+    }
+
+    #[tokio::test]
+    async fn s7_borrow_rate_failure_or_absence_does_not_block() {
+        for api in [
+            FakeApi::new().with_snapshot(XLE_ID, Some(false)),
+            FakeApi::new().fail_market_facts(AppError::network("dropped")),
+        ] {
+            let v = validate(&api, &draft("d1", "XLE", Side::Sell, "10")).await;
+            assert!(v.ok);
+            let s = v.short.expect("analysis");
+            assert_eq!(s.borrow_rate, None);
+            let json = serde_json::to_value(&s).expect("json");
+            assert!(json.get("borrowRate").is_none(), "absent, not null");
+        }
+    }
+
+    #[tokio::test]
+    async fn short_facts_are_fetched_only_for_an_allowed_short() {
+        let api = FakeApi::new()
+            .with_positions(vec![position("AAPL", AAPL_ID, "100", true)])
+            .with_instrument(gme_htb());
+        // A buy, a closing sell, and a blocked short: no snapshot, no rate.
+        for d in [
+            draft("d1", "AAPL", Side::Buy, "10"),
+            draft("d2", "AAPL", Side::Sell, "100"),
+            draft("d3", "GME", Side::Sell, "10"),
+        ] {
+            validate(&api, &d).await;
+        }
+        assert_eq!(market_fact_calls(&api), (0, 0));
+        // A normal preview doesn't fetch them either.
+        let (store, _) = store();
+        preview(&api, &store, &[draft("d1", "AAPL", Side::Buy, "1")])
+            .await
+            .expect("preview");
+        assert_eq!(market_fact_calls(&api), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn s7_hard_to_borrow_blocked_in_validate_and_preview() {
+        // Mock smoke step 5: SELL 10 GME → blocked (hard to borrow).
+        let api = FakeApi::new().with_instrument(gme_htb());
+        let v = validate(&api, &draft("d1", "GME", Side::Sell, "10")).await;
+        assert!(!v.ok);
+        assert!(v.planned.is_empty());
+        let s = v.short.expect("analysis");
+        assert!(!s.allowed);
+        assert_eq!(
+            s.block_reason,
+            Some(crate::orders::BlockReason::HardToBorrow)
+        );
+        let (store, _) = store();
+        let err = preview(&api, &store, &[draft("d1", "GME", Side::Sell, "10")])
+            .await
+            .expect_err("blocked");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Can't short GME: it's hard to borrow (locates aren't supported)."
+        );
+        assert!(api.calls_to(Method::POST, "/orders/preview").is_empty());
+        assert!(store.is_empty());
+    }
+
+    #[tokio::test]
+    async fn s7_cash_account_blocks_any_short() {
+        // Mock smoke step 5: account 22070 (cash) → any short blocked.
+        let api = FakeApi::new().with_balances("CashAccountBalances");
+        let v = validate(&api, &draft("d1", "XLE", Side::Sell, "1")).await;
+        assert!(!v.ok);
+        assert_eq!(
+            v.short.expect("analysis").block_reason,
+            Some(crate::orders::BlockReason::CashAccount)
+        );
+        let (store, _) = store();
+        let err = preview(&api, &store, &[draft("d1", "XLE", Side::Sell, "1")])
+            .await
+            .expect_err("blocked");
+        assert_eq!(err.message, "Can't short XLE: this is a cash account.");
+        assert!(api.calls_to(Method::POST, "/orders/preview").is_empty());
+        // Buying still works in a cash account.
+        preview(&api, &store, &[draft("d1", "XLE", Side::Buy, "1")])
+            .await
+            .expect("buy");
+    }
+
+    #[tokio::test]
+    async fn s7_option_writing_blocked_closing_sells_and_buys_allowed() {
+        let api = FakeApi::new()
+            .with_instrument(tsla_call())
+            .with_positions(vec![position(OSI, OSI_ID, "1", true)]);
+        let (store, _) = store();
+
+        // Hold 1, sell 3: the whole draft is refused, no partial CLOSE order.
+        let v = validate(&api, &draft("d1", OSI, Side::Sell, "3")).await;
+        assert!(!v.ok);
+        assert!(v.planned.is_empty());
+        let s = v.short.expect("analysis for a write");
+        assert_eq!(
+            s.block_reason,
+            Some(crate::orders::BlockReason::OptionWriting)
+        );
+        assert_eq!((s.close_qty, s.short_qty), (dec!(1), dec!(2)));
+        let err = preview(&api, &store, &[draft("d1", OSI, Side::Sell, "3")])
+            .await
+            .expect_err("writing");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Can't sell TSLA  270115C00250000 to open: writing options isn't supported in InvestPro."
+        );
+        assert!(api.calls_to(Method::POST, "/orders/preview").is_empty());
+
+        // Sell the 1 held: a plain CLOSE, no analysis (IPC.md: short null for options).
+        let v = validate(&api, &draft("d2", OSI, Side::Sell, "1")).await;
+        assert!(v.ok);
+        assert!(v.short.is_none());
+        assert_eq!(v.planned[0].position_intent, PositionIntent::Close);
+        let res = preview(&api, &store, &[draft("d2", OSI, Side::Sell, "1")])
+            .await
+            .expect("close");
+        let batch = store.begin_submit(&res.token, ACCOUNT).expect("valid");
+        assert_eq!(
+            batch.orders[0].request.symbol.as_deref(),
+            Some(OSI),
+            "OSI kept exact"
+        );
+        assert_eq!(
+            batch.orders[0].request.position_intent,
+            Some(PositionIntent::Close)
+        );
+        store.cancel_submit(&res.token);
+
+        // Buying to cover a short option position is fine.
+        api.set_positions(vec![position(OSI, OSI_ID, "2", false)]);
+        let v = validate(&api, &draft("d3", OSI, Side::Buy, "2")).await;
+        assert!(v.ok);
+        assert!(v.short.is_none());
+        assert_eq!(v.planned[0].position_intent, PositionIntent::Close);
+        // Nothing about an option fetched Rule 201 or a borrow rate.
+        assert_eq!(market_fact_calls(&api), (0, 0));
     }
 
     // ---- token store (S-6) ----
@@ -1662,5 +1967,111 @@ mod tests {
             }]
         );
         assert!(store.begin_submit(&second, ACCOUNT).is_ok());
+    }
+
+    /// TESTING.md §6 step 5 over HTTP against the local mock (`pnpm mock`, port 4011), with
+    /// the real client and rate limiter. Ignored by default (needs the mock running):
+    /// `cargo test mock_smoke -- --ignored`. Only GETs and `POST …/orders/preview` (which
+    /// sends nothing); never compiled into a prod-feature build, never pointed elsewhere.
+    #[cfg(not(feature = "prod"))]
+    #[tokio::test]
+    #[ignore = "needs `pnpm mock` on localhost:4011"]
+    async fn mock_smoke_step5_shorts_over_http() {
+        use crate::clearstreet::client::HttpClient;
+        use crate::clearstreet::rate_limit::RateLimiter;
+        use crate::orders::BlockReason;
+        use secrecy::SecretString;
+
+        assert_eq!(crate::config::BASE_URL, "http://localhost:4011");
+        // Another local mock port may be given (e.g. when 4011 is taken), but only a
+        // loopback http:// URL: this test never talks to anything else.
+        let base = std::env::var("INVESTPRO_SMOKE_MOCK_URL")
+            .unwrap_or_else(|_| crate::config::BASE_URL.to_string());
+        assert!(
+            base.starts_with("http://localhost:") || base.starts_with("http://127.0.0.1:"),
+            "local mock only: {base}"
+        );
+        let api = HttpClient::new(
+            &base,
+            Arc::new(|| Some(SecretString::from("mock-key".to_string()))),
+            Arc::new(RateLimiter::default()),
+        )
+        .expect("client");
+        const MARGIN: i64 = 19816;
+        const CASH: i64 = 22070;
+        let validate = |account: i64, d: OrderDraft| {
+            let api = &api;
+            async move {
+                validate_order(api, &ContextCache::new(), account, &d, Utc::now())
+                    .await
+                    .expect("validate")
+            }
+        };
+
+        // SELL 100 XLE while short 40: adds a short of 100, allowed, with Rule 201 (seeded
+        // false) and the borrow rate (0.0030 → 0.3 %).
+        let v = validate(MARGIN, draft("d1", "XLE", Side::Sell, "100")).await;
+        let s = v.short.clone().expect("analysis");
+        assert!(v.ok && s.allowed, "{v:?}");
+        assert_eq!((s.short_qty, s.close_qty), (dec!(100), dec!(0)));
+        assert_eq!(s.rule201, Some(false));
+        assert_eq!(s.borrow_rate, Some(dec!(0.3)));
+        let (store, _) = store();
+        let deps = PreviewDeps {
+            api: &api,
+            store: &store,
+            db: None,
+        };
+        let res = preview_batch(
+            &deps,
+            MARGIN,
+            &[draft("d1", "XLE", Side::Sell, "100")],
+            Utc::now(),
+        )
+        .await
+        .expect("preview");
+        assert_eq!(res.entries.len(), 1);
+        let batch = store.begin_submit(&res.token, MARGIN).expect("stored");
+        assert_eq!(
+            batch.orders[0].request.position_intent,
+            Some(PositionIntent::Open)
+        );
+        store.cancel_submit(&res.token);
+
+        // SELL 10 GME: hard to borrow → blocked, in validate and in preview.
+        let v = validate(MARGIN, draft("d2", "GME", Side::Sell, "10")).await;
+        assert_eq!(
+            v.short.expect("analysis").block_reason,
+            Some(BlockReason::HardToBorrow)
+        );
+        let err = preview_batch(
+            &deps,
+            MARGIN,
+            &[draft("d2", "GME", Side::Sell, "10")],
+            Utc::now(),
+        )
+        .await
+        .expect_err("blocked");
+        assert_eq!(
+            err.message,
+            "Can't short GME: it's hard to borrow (locates aren't supported)."
+        );
+
+        // Account 22070 (cash): any short blocked.
+        let v = validate(CASH, draft("d3", "XLE", Side::Sell, "1")).await;
+        assert_eq!(
+            v.short.expect("analysis").block_reason,
+            Some(BlockReason::CashAccount)
+        );
+
+        // Selling the seeded option contract beyond the 2 held long is writing.
+        let osi = "TSLA  270115C00250000";
+        let v = validate(MARGIN, draft("d4", osi, Side::Sell, "3")).await;
+        assert_eq!(
+            v.short.expect("analysis").block_reason,
+            Some(BlockReason::OptionWriting)
+        );
+        let v = validate(MARGIN, draft("d5", osi, Side::Sell, "2")).await;
+        assert!(v.ok && v.short.is_none(), "{v:?}");
     }
 }

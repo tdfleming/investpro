@@ -39,6 +39,7 @@ vi.mock("../../lib/ipc", () => ({
   getLiveTrading: vi.fn(),
   searchInstruments: vi.fn(() => Promise.resolve([])),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
+  listOptionInstructions: vi.fn(() => Promise.resolve({ remote: [], localRejected: [] })),
 }));
 
 const validateOrder = vi.mocked(ipc.validateOrder);
@@ -318,8 +319,8 @@ describe("Rust validation (validate_order)", () => {
       shortQty: "10",
       closeQty: "0",
       allowed: false,
-      blockReason: "shorts_disabled",
-      shortableAttribute: null,
+      blockReason: "hard_to_borrow",
+      shortableAttribute: "HARD_TO_BORROW",
       rule201: null,
     };
     validateOrder.mockImplementation((d) =>
@@ -328,9 +329,9 @@ describe("Rust validation (validate_order)", () => {
     renderPage({ symbol: "XLE", instrumentId: XLE_ID, instrument: instrument(), side: "SELL" });
     await screen.findByTestId("ticket-symbol");
     await userEvent.type(field("Quantity") as HTMLInputElement, "10");
-    const alert = await screen.findByText(/short selling arrives in Phase 6/);
+    const alert = await screen.findByText(/hard to borrow/);
     expect(alert.closest("[role=alert]")).toHaveTextContent(
-      "Can't short XLE: short selling arrives in Phase 6.",
+      "Can't short XLE: it's hard to borrow (locates aren't supported).",
     );
     expect(screen.getByRole("button", { name: "Preview batch" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Add to batch" })).toBeDisabled();

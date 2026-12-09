@@ -79,6 +79,12 @@ fn nth_weekday(year: i32, month: u32, weekday: Weekday, n: u8) -> Option<NaiveDa
 /// Today's date in America/New_York. Uses the US DST rule (second Sunday of March 2:00
 /// local to first Sunday of November 2:00 local) so no time-zone database is needed.
 pub fn new_york_date(now: DateTime<Utc>) -> NaiveDate {
+    new_york_local(now).date()
+}
+
+/// Local wall-clock date and time in America/New_York, by the same US DST rule as
+/// [`new_york_date`] (in force since 2007; no time-zone database needed).
+pub fn new_york_local(now: DateTime<Utc>) -> NaiveDateTime {
     let year = now.year();
     // 2:00 EST = 07:00 UTC (DST start); 2:00 EDT = 06:00 UTC (DST end).
     let at_utc = |d: Option<NaiveDate>, hour: u32| -> Option<DateTime<Utc>> {
@@ -89,7 +95,7 @@ pub fn new_york_date(now: DateTime<Utc>) -> NaiveDate {
     let dst_end = at_utc(nth_weekday(year, 11, Weekday::Sun, 1), 6);
     let in_dst = matches!((dst_start, dst_end), (Some(s), Some(e)) if now >= s && now < e);
     let offset_hours = if in_dst { 4 } else { 5 };
-    (now - Duration::hours(offset_hours)).date_naive()
+    (now - Duration::hours(offset_hours)).naive_utc()
 }
 
 fn selected_account(state: &AppState) -> Result<i64, AppError> {
