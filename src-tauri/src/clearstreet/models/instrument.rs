@@ -72,7 +72,9 @@ pub struct OptionExpiryDate {
     pub has_settles_on_open: bool,
 }
 
-/// `LocateRate` (GET /v1/locates/rates/{instrument_id}); `rate` is a percent string.
+/// `LocateRate` (GET /v1/locates/rates/{instrument_id}); `rate` is the spec's decimal
+/// fraction (`"0.037012"` = 3.7012 %). The ×100 to percent happens in
+/// `commands::market::fetch_borrow_rate_percent`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocateRate {
     pub instrument_id: String,
