@@ -79,6 +79,24 @@ describe("omni turns", () => {
     expect(c[0]).toMatchObject({ interrupted: false, errorMessage: "Omni is down." });
   });
 
+  it("shows Rust's give-up message even when the last status was steered", () => {
+    const local = pendingTurn("hi", "t-1");
+    let turns = attachSend([local], local.turnId, { threadId: "t-1", responseId: "r-1" });
+    turns = applyOmniResponse(
+      turns,
+      ev({
+        status: "steered",
+        final: true,
+        error: { code: "timeout", message: "Omni took too long to answer. Try again." },
+      }),
+    );
+    expect(turns[0]).toMatchObject({
+      final: true,
+      interrupted: false,
+      errorMessage: "Omni took too long to answer. Try again.",
+    });
+  });
+
   it("marks a rejected send as final with its error", () => {
     const local = pendingTurn("hi", null);
     const turns = failSend([local], local.turnId, { kind: "network", message: "Can't reach." });

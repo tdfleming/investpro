@@ -23,9 +23,9 @@ export type OmniTurn = {
   final: boolean;
   /** Steered/merged: the poller continues in this response. */
   continuedIn?: string;
-  /** `failed` with `execution_interrupted` (or no error detail). */
+  /** `execution_interrupted`, or `failed` with no error detail. */
   interrupted: boolean;
-  /** `failed` with another error code. */
+  /** Any other error Rust attached (`failed`, or a give-up while steered/running). */
   errorMessage?: string;
   /** `omni_send` itself was rejected (nothing is being polled). */
   sendError?: AppError;
@@ -53,7 +53,9 @@ export function pendingTurn(text: string, threadId: string | null): OmniTurn {
 function eventFields(ev: OmniResponseEvent): Partial<OmniTurn> {
   const failed = ev.status === "failed";
   const code = ev.error?.code;
-  const interrupted = failed && (code === undefined || code === "execution_interrupted");
+  // Rust may end a steered/merged response with an error (hop limit, time limit), so the
+  // message is shown whatever the status; only a bare `failed` falls back to "interrupted".
+  const interrupted = code === "execution_interrupted" || (failed && code === undefined);
   return {
     threadId: ev.threadId,
     responseId: ev.responseId,
@@ -62,7 +64,7 @@ function eventFields(ev: OmniResponseEvent): Partial<OmniTurn> {
     final: ev.final,
     continuedIn: ev.continuedInResponseId,
     interrupted,
-    errorMessage: failed && !interrupted ? ev.error?.message : undefined,
+    errorMessage: !interrupted ? ev.error?.message : undefined,
   };
 }
 
