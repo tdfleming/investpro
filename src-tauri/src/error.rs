@@ -50,8 +50,9 @@ pub struct AppError {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<BTreeMap<String, String>>,
     /// HTTP status of the ClearStreet response that caused this error, when there was one.
-    /// Internal only (not part of the IPC shape); lets services treat e.g. a 404 as "none".
-    #[serde(skip)]
+    /// Lets services treat e.g. a 404 as "none", and the UI tell a 409 "already exists"
+    /// apart without matching message text (IPC.md § Errors `httpStatus`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
 }
 
@@ -223,6 +224,16 @@ mod tests {
         assert_eq!(
             v["details"]["limitPrice"],
             json!("Required for limit orders.")
+        );
+    }
+
+    #[test]
+    fn http_status_is_sent_when_known() {
+        let v = serde_json::to_value(AppError::api("Already there").with_http_status(409))
+            .expect("serialisable");
+        assert_eq!(
+            v,
+            json!({ "kind": "api", "message": "Already there", "httpStatus": 409 })
         );
     }
 

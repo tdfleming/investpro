@@ -41,6 +41,7 @@ type AppError = {
     | 'internal';
   message: string;          // user-facing sentence, no jargon
   requestId?: string;       // ClearStreet metadata.request_id when there was a response
+  httpStatus?: number;      // ClearStreet's HTTP status when a response caused it (e.g. 409)
   details?: Record<string, string>; // e.g. { limitPrice: 'Required for LIMIT orders' }
 };
 ```
@@ -180,7 +181,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `get_option_chain` | `underlyingId: string, expiry: string` | `{ contracts: OptionsContract[]; snapshots: MarketDataSnapshot[] }` | contracts + snapshot with `underlying_instrument_id`+`expiry` |
 | `get_market_status` | — | `MarketHoursDetail` | `GET /v1/calendars/market-hours` |
 | `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}` |
-| `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. |
+| `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. Owner `"alerts"` is reserved: the alerts engine sets it from Rust. While the main window is hidden in tray mode only `"alerts"` is polled (see `trayMode`). |
 
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
@@ -221,6 +222,48 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 `list_saved_screeners() → ScreenerEntry[]`, `save_screener(req: CreateScreenerRequest) → ScreenerEntry`,
 `update_saved_screener(id, req: PatchScreenerRequest) → ScreenerEntry`,
 `delete_saved_screener(id) → void`.
+
+**As built (P5-01, P5-02).** None of these touch orders; POSTs/PATCH/DELETE go through
+`send_json` (never retried, 15 s timeout). `req` objects use the spec's snake_case shapes
+(`filters`, `sorts`, `columns`, `page_size`, `page_token`, `sort_case_sensitive`), so a
+saved screener or an Omni `open_screener` action can be forwarded unchanged.
+
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `get_screener_catalog` | — | `Catalog` (spec shape) | `GET /v1/screener/catalog`, cached in memory 24 h (one fetch at a time; a failed fetch isn't cached). Struct-of-arrays made consistent (cut to the shortest array, fields with an out-of-range `kind` dropped). |
+| `run_screener` | `req: ScreenerSearchRequest` | `{ rows: ScreenerColumn[][]; nextPageToken?: string; totalItems?: number }` | **Not a bare `ScreenerRowList`**: the spec pages results (`metadata.next_page_token`, `total_items`), so Rust returns one page plus paging. `page_size` default 100, max 500; with `pageToken` no `page_size` is sent (spec). Each row starts with the `instrument_id` column. |
+| `list_saved_screeners` | — | `ScreenerEntry[]` | `GET /v1/saved-screeners` (not paginated in the spec). |
+| `save_screener` | `req: CreateScreenerRequest` | `ScreenerEntry` | `POST /v1/saved-screeners`. `name` trimmed, 1–64 chars. |
+| `update_saved_screener` | `id: string, req: PatchScreenerRequest` | `ScreenerEntry` | `PATCH /v1/saved-screeners/{id}`: only fields given are sent; `[]` clears (spec). Nothing given → `validation` `details.changes`. |
+| `delete_saved_screener` | `id: string` | `void` | Reads the screener (`GET …/{id}`) for the **native confirm** "Delete screener “{name}”?" (safe button → `cancelled_by_user`), then `DELETE …/{id}`. |
+
+- **Validation (Rust is authoritative).** `run_screener`, `save_screener` and
+  `update_saved_screener` check the request against the catalog before sending: field
+  exists; at most one of `period`/`lookback` and only an offered combination; operator
+  known and listed in `operators_by_value_type` for the field's value type (a value type
+  with no entry there can't be filtered: "{Field} can't be filtered."; the builder offers
+  no operator for it); value count
+  (`BETWEEN`/`NOT_BETWEEN` 2, `ONE_OF` ≥ 1, `IS_NULL`/`IS_NOT_NULL` 0, others 1); each
+  `right` entry is exactly one of `value`/`variable`; literals non-empty, ≤ 256 chars,
+  plain decimals for `DECIMAL` (no exponent, grouping or spaces), whole numbers for
+  `INTEGER`, `YYYY-MM-DD` for `DATE` (text operators take any text); variables are
+  built-ins or catalog fields, and a variable's `modifier.name` must be in the catalog's
+  `enums.modifier_op`. `page_token` (sent in the JSON body, never a URL) is any printable
+  non-space ASCII, 1–512 characters. Limits: 50 filters, 5 sorts, 60 columns. Errors →
+  `validation` with `details` keyed `filters.<i>`, `sorts.<i>`, `columns.<i>`, `name`,
+  `pageSize`, `pageToken`.
+- **Numbers.** Filter literals (`FilterValue.value`) and result cells
+  (`ScreenerColumn.value`) are always strings to the UI: a JSON number from ClearStreet
+  becomes decimal text (`1000000000.0` → `"1000000000"`). Limit: integers that fit 64
+  bits are exact; a non-integer JSON number has already been parsed as an `f64` by
+  `serde_json` (no `arbitrary_precision`), so its text is the shortest that round-trips
+  that `f64`: exact up to ~15 significant digits, rounded to ~17 beyond. Values sent as
+  JSON strings are kept exactly. Literals are always
+  **sent** as strings (the spec allows number or string; its `OpenScreenerAction` example
+  sends a string). Response-only `value_type` is stripped from references before sending,
+  and an empty `right` on `IS_NULL`/`IS_NOT_NULL` is omitted.
+- Omni `open_screener` actions get the same number → string rewrite in Rust
+  (`filters[].right[].value`), so the UI never sees a float there.
 
 ### `commands/research.rs`
 `get_research(instrumentId, kind: 'fundamentals'|'income'|'balance'|'cashflow'|'analysts'|'transcripts'|'events') → unknown JSON typed per kind`,
@@ -307,7 +350,93 @@ As built (Phase 4):
 
 ### `commands/alerts.rs`
 `list_alerts() → AlertRule[]`, `save_alert(rule: AlertRuleInput) → AlertRule`,
-`delete_alert(id) → void`. Types in `DB_SCHEMA.md` (`alert_rules`).
+`delete_alert(id) → void` (native confirm). Types in `DB_SCHEMA.md` (`alert_rules`).
+
+As built (Phase 5, P5-03):
+
+```ts
+type AlertKind = 'price_above' | 'price_below' | 'pct_move' | 'position_pnl_above' | 'position_pnl_below';
+type AlertRule = {
+  id: string;                 // uuid v7, generated by Rust
+  instrumentId?: string;      // absent = whole portfolio (P&L kinds only)
+  symbol?: string;            // exact (OSI spaces kept); present when instrumentId is
+  kind: AlertKind;
+  value: string;              // canonical decimal string
+  repeat: 'once' | 'every_time';
+  enabled: boolean;
+  lastFiredAt?: string;       // RFC 3339
+  lastValue?: string;         // the observed value that fired it
+  createdAt: string;
+  updatedAt: string;
+  quoteUnavailable?: boolean; // true: ClearStreet refuses quotes for its instrument now
+};
+type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt, lastFired*)
+  id?: string; instrumentId?: string; symbol?: string;
+  kind: AlertKind; value: string; repeat: 'once' | 'every_time';
+  enabled?: boolean;          // omitted: create → true; edit → keep the rule's current state
+};
+```
+
+- **Alert rules are not tied to an account. P&L rules follow the selected account**: a
+  position or portfolio P&L rule always checks the account currently selected in the top
+  bar, so switching accounts switches what it watches. To avoid a fire just because of the
+  switch, on **every account switch and every `session-changed`** (lock, 401, reconnect)
+  every P&L rule is disarmed (it fires only after a poll where its condition was false)
+  and the first `position-update` after the change is not evaluated. Every position
+  update is also checked against the selected account (the poller passes the polled
+  account id inside Rust; it isn't in the event payload), so a late update for the
+  previous account is never evaluated. Price / % move rules keep their state.
+
+- `save_alert` validates (field errors in `details`, keys `kind`, `value`, `repeat`,
+  `instrumentId`, `symbol`, `id`): `instrumentId`, when given, must be a hyphenated UUID
+  ("Choose a symbol."); price kinds need `instrumentId` + `symbol` and a value
+  `> 0` with ≤ 4 decimals; `pct_move` needs them too and a value `> 0` with ≤ 2 decimals
+  ("5" = 5 %); P&L kinds take any sign, ≤ 2 decimals, and `instrumentId` is optional
+  (blank = portfolio). An unknown `id` → `validation` (`details.id` "This alert no longer
+  exists."). At most 200 rules. Enable/disable is a `save_alert` with `enabled` given.
+  An edit writes only the editable columns (`instrumentId`, `symbol`, `kind`, `value`,
+  `repeat`, `enabled`), never `lastFiredAt` / `lastValue`, so a fire recorded while the
+  form was open is kept; with `enabled` omitted a `once` rule that fired meanwhile stays
+  off (the form never sends `enabled` on an edit; the row's Turn on / Turn off does).
+- `delete_alert` reads the rule and raises the **native confirm** from Rust: title
+  "Delete alert “{SYMBOL} {CONDITION}”?" (e.g. "Delete alert “AAPL Price above 215.00”?"),
+  body "You won't be notified for it any more. Deleting it can't be undone.", buttons
+  "Keep alert" (safe → `cancelled_by_user`, nothing deleted) / "Delete alert". An unknown id
+  succeeds with no dialog.
+- If the rules can't be read at startup the app still starts (error logged, no rules
+  active); `list_alerts` / `save_alert` / `delete_alert` retry the read and return its
+  error until it works (the Alerts screen shows the error with Retry).
+- Engine (`src-tauri/src/alerts.rs`): price kinds compare the snapshot's last trade price
+  (else the quote midpoint); `pct_move` compares `session.change_percent` (else computed
+  from `previous_close`) by absolute value, so it fires on a move either way; P&L kinds
+  compare the position's `unrealized_pnl` (portfolio: the sum over positions; if any
+  position has no `unrealized_pnl` the total is unknown and the rule isn't evaluated) from
+  the selected account's `position-update`. Rules are evaluated only while the session is
+  `connected`: a poll that lands after a lock / forget / 401 is dropped. "Above"/"below" include the threshold. A poll
+  with no data for a rule changes nothing. `once` → disabled when it fires;
+  `every_time` → fires again only after a poll where the condition was false. The armed
+  flag is memory only: on app start a rule that has fired before starts disarmed (no
+  re-fire just because the app restarted while the price is still past the line).
+  Saving a rule re-arms it. An `every_time` rule also never fires within **5 minutes**
+  of its `lastFiredAt` (`REFIRE_GAP`, counted from the stored time, so across restarts and
+  edits too; a `lastFiredAt` in the future, e.g. after the clock was set back, counts as
+  the gap having passed); a crossing inside the gap keeps it armed, so it fires on the
+  first poll after the gap if the condition still holds.
+- Enabled price / % move rules subscribe their instruments to the quote poller as owner
+  `"alerts"` (`set_quote_subscriptions` semantics, set from Rust). The poller fetches the
+  alerts owner's ids that no view also shows in **separate chunks** after the views' ones:
+  if those fail, the views' quotes are still emitted and the failure is only logged; if
+  only alert ids are subscribed, the failure backs the poller off. If ClearStreet
+  **refuses** the alerts chunk (4xx), the alert ids are fetched one by one (at most once
+  every 10 polls): the ones that work are delivered, and each refused id is left out for
+  20 polls, then tried again; its rules list with `quoteUnavailable: true` meanwhile.
+  Network / 5xx / 429 failures get no single fetches. All read-only GETs.
+- A fire whose rule was deleted meanwhile (no row to record it on) is not delivered.
+- A fire writes `last_fired_at` / `last_value` (`mark_alert_fired`), then emits
+  `alert-fired` to the `main` window and, when `notificationsAlerts` is on, shows an OS
+  notification titled "InvestPro alert" with the same message. `notificationsAlerts: false`
+  silences only the OS notification; rules still fire in the app.
+- Alerts never place, cancel or change an order (the engine has no API client).
 
 ### `commands/app.rs`
 `get_settings() → Settings`, `update_settings(patch: Partial<Settings>) → Settings`,
@@ -329,6 +458,31 @@ type Settings = {
 ```
 `liveTrading` is deliberately **not** in Settings.
 
+**Single instance (prod build only).** In the `prod` build a second launch exits and the
+running app shows and focuses its main window (also from the tray). Mock/dev builds have
+no guard: they share the app identifier with prod, so a guard there would make
+`pnpm tauri dev` focus a running prod app instead, or make two dev worktrees block each
+other.
+
+`trayMode` (as built, P5-04): on → a tray / menu-bar icon with "Show InvestPro" and
+"Quit"; closing the main window hides it instead of closing, and the pollers keep
+running while it is hidden (so alerts fire). While the main window is hidden (to the
+tray, or minimized) the **quote poller polls only the `"alerts"` owner's instruments**;
+the views' subscriptions stay registered but are skipped, and they poll again at once
+when the window is shown. The portfolio poller keeps running (P&L rules). Hiding the
+window to the tray also switches live trading off (SAFETY.md §7; `live-trading-changed`
+is emitted); showing it again leaves it off. While hidden in tray mode, when alert
+checking stops because the session leaves `connected` (401 / expired, locked, needs
+passphrase, no key) or the client backs off after a 429, Rust sends **one** OS
+notification per pause episode (title "InvestPro"; body "Alerts paused: reconnect
+InvestPro" for a session stop, "Alerts paused: ClearStreet rate limit. InvestPro will
+retry." for a 429; only when `notificationsAlerts` is on), and never more than one per
+30 minutes overall. Hiding the window while already paused sends it too. The episode
+ends when the session is `connected` again, or for a 429 once quote / portfolio polls
+have succeeded for 3 minutes. On macOS clicking the Dock icon also shows it again. Off →
+no icon; closing behaves as before. `update_settings` creates or removes the icon at
+once.
+
 ---
 
 ## Events (Rust → UI, `app.emit(name, payload)`)
@@ -346,7 +500,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |
 | `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string }` | every poller | Status bar. |
 | `rate-limited` | `{ until: string }` | client | Banner. |
-| `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine | Highlight row, live region. (OS notification is sent from Rust.) |
+| `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine (main window only; after `last_fired_at` is written) | Highlight row, live region, refetch `["alerts"]`. (OS notification is sent from Rust.) |
 | `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
 
 `omni-response` details (as built, Phase 4): emitted to the `main` window only.
@@ -373,6 +527,10 @@ hook in `src/lib/events.ts`).
 `src-tauri/capabilities/main.json` (window label `main`): core defaults, `dialog` is
 **not** granted to the webview (dialogs are raised from Rust only), `notification`
 not granted to the webview either, plus `allow-<command>` for every command above.
+As built (P5-04): "core defaults" is the list of `core:default`'s sets **minus
+`core:tray:default`** (`core:path`, `event`, `window`, `webview`, `app`, `image`,
+`resources`, `menu` defaults), because the `tray-icon` feature would otherwise let the
+webview create or remove tray icons; the tray is built from Rust only.
 
 `src-tauri/capabilities/chart.json` (window label `chart`): **no permissions at all**.
 

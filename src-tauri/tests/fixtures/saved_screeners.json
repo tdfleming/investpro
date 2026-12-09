@@ -1,0 +1,72 @@
+{
+  "SavedScreenerList": {
+    "data": [
+      {
+        "created_at": "2026-03-20T14:30:00.000Z",
+        "filters": [
+          {
+            "left": {
+              "name": "market_cap"
+            },
+            "op": {
+              "name": "GREATER_OR_EQUAL"
+            },
+            "right": [
+              {
+                "value": 1000000000.0
+              }
+            ]
+          }
+        ],
+        "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "name": "Tech Large Caps",
+        "shared": false,
+        "sorts": [
+          {
+            "direction": "DESC",
+            "field": {
+              "name": "market_cap"
+            }
+          }
+        ],
+        "updated_at": "2026-03-20T14:30:00.000Z"
+      },
+      {
+        "columns": [
+          {
+            "name": "symbol"
+          },
+          {
+            "name": "price"
+          },
+          {
+            "name": "volume"
+          }
+        ],
+        "created_at": "2026-03-21T09:00:00.000Z",
+        "filters": [
+          {
+            "left": {
+              "name": "volume"
+            },
+            "op": {
+              "name": "GREATER_OR_EQUAL"
+            },
+            "right": [
+              {
+                "value": 10000000.0
+              }
+            ]
+          }
+        ],
+        "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+        "name": "High Volume",
+        "shared": false,
+        "updated_at": "2026-03-21T09:00:00.000Z"
+      }
+    ],
+    "metadata": {
+      "request_id": "1a2b3c4d-5e6f-7890-1234-5a6b7c8d9e0f"
+    }
+  }
+}

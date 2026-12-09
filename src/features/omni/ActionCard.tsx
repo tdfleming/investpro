@@ -45,10 +45,12 @@ import {
   timeframeToInterval,
 } from "./actionFormat";
 import { useOmniStore } from "./omniStore";
+import { SCREENERS_PATH, omniScreenerState } from "../screener/omniHandoff";
 
 export const CARD_FOOTNOTE =
   "Omni only fills in the form. Nothing is sent without your preview and system confirmation.";
-export const SCREENER_SOON = "Screeners arrive in Phase 5";
+export const SCREENER_HINT =
+  "Opens the screener with these filters. Nothing runs until you press Run.";
 export const SUGGESTION_EXPIRED =
   "This suggestion is from an earlier session. Ask Omni again to use it.";
 export const ORDER_NOT_OPEN = "This order is no longer open.";
@@ -474,18 +476,18 @@ function ChartChip({ action }: { action: OpenChartAction }) {
   );
 }
 
-function ScreenerChip() {
-  // Screeners don't exist until Phase 5: visible, focusable, explains itself, does nothing.
+function ScreenerChip({ action }: { action: Record<string, unknown> }) {
+  // SAFETY.md §6: opens /screeners with the filters loaded, NOT run. Read-only: nothing
+  // is sent; the screener page maps the filters against the catalog.
+  const navigate = useNavigate();
   return (
     <button
       type="button"
-      aria-disabled="true"
-      title={SCREENER_SOON}
-      className={`${chipClass} cursor-not-allowed opacity-40 hover:bg-s2`}
-      onClick={(e) => e.preventDefault()}
+      className={chipClass}
+      title={SCREENER_HINT}
+      onClick={() => navigate(SCREENERS_PATH, { state: omniScreenerState(action) })}
     >
       Open screener
-      <span className="sr-only"> ({SCREENER_SOON})</span>
     </button>
   );
 }
@@ -561,7 +563,7 @@ export function ActionCard({ part, responseId, final }: ActionCardProps) {
     case "open_chart":
       return <ChartChip action={parsed.action} />;
     case "open_screener":
-      return <ScreenerChip />;
+      return <ScreenerChip action={parsed.action} />;
     case "open_entitlement_consent":
       return <ConsentCard action={parsed.action} />;
     default:

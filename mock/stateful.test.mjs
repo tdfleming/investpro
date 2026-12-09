@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 
 import { INSTRUMENT_IDS, TSLA_CALL_OSI, TSLA_OPTION_EXPIRIES, WATCHLIST_IDS } from "./seed.mjs";
 import { parseOrderText } from "./omni.mjs";
+import { toCents } from "./prices.mjs";
 import { RATE_LIMIT_RETRY_AFTER_SECS, createMockHandler } from "./stateful.mjs";
 
 /** Invokes the handler in-process without opening sockets. */
@@ -224,6 +225,7 @@ describe("rateLimit scenario (P1-05)", () => {
       instruction: "ok",
       rateLimit: true,
       omni: "auto",
+      prices: "static",
     });
 
     for (const url of ["/v1/accounts", "/v1/clock"]) {
@@ -253,6 +255,7 @@ describe("rateLimit scenario (P1-05)", () => {
       instruction: "ok",
       rateLimit: false,
       omni: "auto",
+      prices: "static",
     });
     const ok = await invoke(handler, { url: "/v1/accounts", headers: AUTH });
     assert.equal(ok.status, 200);
@@ -283,6 +286,7 @@ describe("rateLimit scenario (P1-05)", () => {
       instruction: "ok",
       rateLimit: false,
       omni: "auto",
+      prices: "static",
     });
   });
 });
@@ -1084,6 +1088,18 @@ describe("omni (P4)", () => {
     assert.deepEqual(actionOf(done), { open_chart: { symbol: "TSLA", timeframe: "1D" } });
   });
 
+  it("open_screener scenario returns an open_screener action (Phase 5)", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    await setScenario(handler, { omni: "open_screener" });
+    const sent = await send(handler, "show me big tech");
+    await poll(handler, sent.response_id);
+    const done = (await poll(handler, sent.response_id)).json.data;
+    const action = actionOf(done).open_screener;
+    assert.equal(action.filters.length, 3);
+    assert.equal(action.filters[1].right[0].value, 10000000000);
+    assert.deepEqual(action.sorts, [{ direction: "DESC", field: { name: "market_cap" } }]);
+  });
+
   it("steered scenario continues in another response that succeeds", async () => {
     const { handler } = createMockHandler(noOmniProxy);
     await setScenario(handler, { omni: "steered" });
@@ -1161,5 +1177,360 @@ describe("omni (P4)", () => {
     assert.deepEqual(getState().omni.threads, []);
     assert.equal(getState().omni.entitlements[19816], false);
     assert.equal(getScenario().omni, "auto");
+  });
+});
+
+describe("screeners (P5-01, P5-02)", () => {
+  const authed = (method, url, body) => {
+    const req = body === undefined ? withBody(method, url, "") : withBody(method, url, body);
+    req.headers = AUTH;
+    return req;
+  };
+  const noProxy = () => assert.fail("screener routes must not be proxied");
+  const symbols = (res) =>
+    res.json.data.map((row) => row.find((c) => c.field.name === "symbol").value);
+
+  it("serves a catalog whose struct-of-arrays line up", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const res = await invokeReq(handler, authed("GET", "/v1/screener/catalog"));
+    assert.equal(res.status, 200);
+    const { fields, kinds, operators_by_value_type: ops } = res.json.data;
+    assert.equal(fields.name.length, fields.display_name.length);
+    assert.equal(fields.name.length, fields.kind.length);
+    assert.ok(fields.kind.every((k) => k < kinds.length));
+    assert.ok(fields.name.includes("market_cap"));
+    assert.deepEqual(ops.ANALYST_RATING, ["EQUAL", "ONE_OF", "IS_NULL", "IS_NOT_NULL"]);
+  });
+
+  it("filters, sorts and prepends instrument_id; numbers stay strings", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const res = await invokeReq(
+      handler,
+      authed("POST", "/v1/screener", {
+        filters: [
+          {
+            left: { name: "market_cap" },
+            op: { name: "GREATER_OR_EQUAL" },
+            right: [{ value: "10000000000" }],
+          },
+        ],
+        sorts: [{ field: { name: "market_cap" }, direction: "DESC" }],
+        columns: [
+          { name: "symbol" },
+          { name: "market_cap" },
+          { name: "change_pct", lookback: "ONE_WEEK" },
+        ],
+      }),
+    );
+    assert.equal(res.status, 200);
+    assert.deepEqual(symbols(res), ["AAPL", "TSLA", "XLE", "GME"]);
+    const first = res.json.data[0];
+    assert.deepEqual(first[0], {
+      field: { name: "instrument_id" },
+      name: "Instrument ID",
+      value: INSTRUMENT_IDS.AAPL,
+    });
+    assert.equal(first[2].type, "CURR_USD");
+    assert.equal(first[2].value, "3150000000000");
+    assert.equal(first[3].name, "Change (Lookback) % (1w)");
+    assert.equal(first[3].field.lookback, "ONE_WEEK");
+    assert.equal(res.json.metadata.total_items, 4);
+    assert.equal(res.json.metadata.next_page_token, null);
+  });
+
+  it("never includes options and supports text, ONE_OF, BETWEEN and IS_NULL", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const run = (filters) =>
+      invokeReq(
+        handler,
+        authed("POST", "/v1/screener", {
+          filters,
+          sorts: [{ field: { name: "symbol" }, direction: "ASC" }],
+        }),
+      );
+    assert.ok(!symbols(await run([])).includes(TSLA_CALL_OSI));
+    assert.deepEqual(
+      symbols(
+        await run([
+          {
+            left: { name: "symbol" },
+            op: { name: "BEGINS_WITH", args: ["CASE_INSENSITIVE"] },
+            right: [{ value: "t" }],
+          },
+        ]),
+      ),
+      ["TSLA"],
+    );
+    assert.deepEqual(
+      symbols(
+        await run([
+          {
+            left: { name: "consensus_rating" },
+            op: { name: "ONE_OF" },
+            right: [{ value: "BUY" }, { value: "STRONG_BUY" }],
+          },
+        ]),
+      ),
+      ["AAPL", "TSLA"],
+    );
+    assert.deepEqual(
+      symbols(
+        await run([
+          {
+            left: { name: "price" },
+            op: { name: "BETWEEN" },
+            right: [{ value: "1" }, { value: "100" }],
+          },
+        ]),
+      ),
+      ["GME", "NOSH", "PROH", "XLE"],
+    );
+    assert.deepEqual(
+      symbols(await run([{ left: { name: "consensus_rating" }, op: { name: "IS_NULL" } }])),
+      ["XLE"],
+    );
+    // Unenabled filters are skipped.
+    assert.equal(symbols(await run([{ left: { name: "sector" } }])).length, 6);
+  });
+
+  it("pages with page_size and an opaque page_token", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const sorts = [{ field: { name: "symbol" }, direction: "ASC" }];
+    const p1 = await invokeReq(handler, authed("POST", "/v1/screener", { page_size: 4, sorts }));
+    assert.deepEqual(symbols(p1), ["AAPL", "GME", "NOSH", "PROH"]);
+    assert.equal(p1.json.metadata.total_items, 6);
+    const token = p1.json.metadata.next_page_token;
+    assert.ok(token);
+    const p2 = await invokeReq(
+      handler,
+      authed("POST", "/v1/screener", { page_token: token, sorts }),
+    );
+    assert.deepEqual(symbols(p2), ["TSLA", "XLE"]);
+    assert.equal(p2.json.metadata.next_page_token, null);
+  });
+
+  it("refuses unknown fields, wrong value counts and bad literals", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const run = (f) => invokeReq(handler, authed("POST", "/v1/screener", { filters: [f] }));
+    const status = async (f) => (await run(f)).status;
+    assert.equal(
+      await status({ left: { name: "nope" }, op: { name: "EQUAL" }, right: [{ value: "1" }] }),
+      400,
+    );
+    assert.equal(
+      await status({ left: { name: "price" }, op: { name: "BETWEEN" }, right: [{ value: "1" }] }),
+      400,
+    );
+    assert.equal(
+      await status({
+        left: { name: "symbol" },
+        op: { name: "GREATER_THAN" },
+        right: [{ value: "A" }],
+      }),
+      400,
+    );
+    assert.equal(
+      await status({ left: { name: "price" }, op: { name: "EQUAL" }, right: [{ value: "abc" }] }),
+      422,
+    );
+    assert.equal(
+      await status({
+        left: { name: "earnings_per_share", period: "ANNUAL" },
+        op: { name: "EQUAL" },
+        right: [{ value: "1" }],
+      }),
+      400,
+    );
+  });
+
+  it("saved screener CRUD persists until reset", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const list = await invokeReq(handler, authed("GET", "/v1/saved-screeners"));
+    assert.equal(list.status, 200);
+    assert.deepEqual(
+      list.json.data.map((s) => s.name),
+      ["Over $10B"],
+    );
+
+    const created = await invokeReq(
+      handler,
+      authed("POST", "/v1/saved-screeners", {
+        name: "Cheap",
+        filters: [{ left: { name: "price" }, op: { name: "LESS_THAN" }, right: [{ value: "50" }] }],
+        columns: [{ name: "symbol" }],
+      }),
+    );
+    assert.equal(created.status, 200);
+    const id = created.json.data.id;
+    assert.equal(created.json.data.shared, false);
+    assert.deepEqual(created.json.data.columns, [{ name: "symbol" }]);
+
+    const patched = await invokeReq(
+      handler,
+      authed("PATCH", `/v1/saved-screeners/${id}`, { name: "Cheap stocks", columns: [] }),
+    );
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.data.name, "Cheap stocks");
+    assert.equal(patched.json.data.columns, undefined);
+    assert.equal(patched.json.data.filters.length, 1, "absent = unchanged");
+
+    const patchStatus = async (body) =>
+      (await invokeReq(handler, authed("PATCH", `/v1/saved-screeners/${id}`, body))).status;
+    assert.equal(await patchStatus({ name: "" }), 400);
+    assert.equal(await patchStatus({ column: [] }), 422);
+    assert.equal((await invokeReq(handler, authed("GET", "/v1/saved-screeners/123"))).status, 400);
+    assert.equal(
+      (
+        await invokeReq(
+          handler,
+          authed("GET", "/v1/saved-screeners/00000000-0000-4000-8000-000000000000"),
+        )
+      ).status,
+      404,
+    );
+
+    assert.equal(
+      (await invokeReq(handler, authed("DELETE", `/v1/saved-screeners/${id}`))).status,
+      200,
+    );
+    assert.equal(
+      (await invokeReq(handler, authed("GET", `/v1/saved-screeners/${id}`))).status,
+      404,
+    );
+
+    await invokeReq(handler, authed("POST", "/v1/saved-screeners", { name: "Temp", filters: [] }));
+    await invoke(handler, { method: "POST", url: "/__mock/reset" });
+    const after = await invokeReq(handler, authed("GET", "/v1/saved-screeners"));
+    assert.deepEqual(
+      after.json.data.map((s) => s.name),
+      ["Over $10B"],
+    );
+  });
+
+  it("Phase 5 done-when: a saved screener's results land in a watchlist (duplicates skipped)", async () => {
+    const { handler } = createMockHandler({ proxy: noProxy });
+    const [saved] = (await invokeReq(handler, authed("GET", "/v1/saved-screeners"))).json.data;
+    const results = await invokeReq(
+      handler,
+      authed("POST", "/v1/screener", { filters: saved.filters, sorts: saved.sorts }),
+    );
+    const ids = results.json.data.map((row) => row[0].value);
+    assert.equal(ids.length, 4);
+    const statuses = [];
+    for (const id of ids) {
+      const r = await invokeReq(
+        handler,
+        authed("POST", `/v1/watchlists/${WATCHLIST_IDS.CORE}/items`, { instrument_id: id }),
+      );
+      statuses.push(r.status);
+    }
+    // Core already holds AAPL, XLE and TSLA: only GME is new.
+    assert.deepEqual(statuses, [409, 409, 409, 200]);
+    const detail = await invokeReq(handler, authed("GET", `/v1/watchlists/${WATCHLIST_IDS.CORE}`));
+    assert.ok(detail.json.data.items.some((it) => it.instrument?.symbol === "GME"));
+  });
+});
+
+describe("moving prices for alerts (P5-03)", () => {
+  const AAPL = INSTRUMENT_IDS.AAPL;
+  const snapshotUrl = `/v1/market-data/snapshot?instrument_ids=${AAPL}`;
+  const aaplSnap = async (handler) =>
+    (await invoke(handler, { url: snapshotUrl, headers: AUTH })).json.data[0];
+
+  it("static by default: repeated polls return the same price", async () => {
+    const { handler, getScenario } = createMockHandler();
+    assert.equal(getScenario().prices, "static");
+    assert.equal((await aaplSnap(handler)).last_trade.price, "210.12");
+    assert.equal((await aaplSnap(handler)).last_trade.price, "210.12");
+  });
+
+  it("done-when: ramp_up walks AAPL across a 214.00 alert threshold over successive polls", async () => {
+    const { handler, getState } = createMockHandler();
+    const set = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/scenario", { prices: "ramp_up" }),
+    );
+    assert.equal(set.status, 200);
+    // Step = 1 % of the 208.10 previous close = 2.08 per poll.
+    const seen = [];
+    for (let i = 0; i < 3; i += 1) {
+      seen.push((await aaplSnap(handler)).last_trade.price);
+    }
+    assert.deepEqual(seen, ["212.20", "214.28", "216.36"]);
+    const crossedAt = seen.findIndex((p) => toCents(p) >= toCents("214.00"));
+    assert.equal(crossedAt, 1, "below the threshold first, above it on a later poll");
+
+    const snap = await aaplSnap(handler); // 218.44
+    assert.equal(snap.session.change, "10.34");
+    assert.equal(snap.session.change_percent, "4.9688");
+    assert.equal(snap.last_quote.midpoint, "218.44");
+    assert.equal(snap.last_quote.bid, "218.42");
+    assert.equal(snap.session.high, "218.44");
+
+    // The AAPL position follows: 120 × 218.44 = 26212.80; P&L vs the 23820.00 cost.
+    const pos = getState().positions[19816].find((p) => p.instrument_id === AAPL);
+    assert.equal(pos.instrument_price, "218.44");
+    assert.equal(pos.market_value, "26212.80");
+    assert.equal(pos.unrealized_pnl, "2392.80");
+    // Option contracts are not moved.
+    assert.equal(getState().snapshots[INSTRUMENT_IDS.TSLA_CALL].last_trade.price, "4.00");
+  });
+
+  it("ramp_down moves the other way; reset restores the seed", async () => {
+    const { handler, getScenario } = createMockHandler();
+    await invokeReq(handler, withBody("POST", "/__mock/scenario", { prices: "ramp_down" }));
+    assert.equal((await aaplSnap(handler)).last_trade.price, "208.04");
+    await invoke(handler, { method: "POST", url: "/__mock/reset" });
+    assert.equal(getScenario().prices, "static");
+    assert.equal((await aaplSnap(handler)).last_trade.price, "210.12");
+  });
+
+  it("POST /__mock/price sets a stock's price (short position P&L included)", async () => {
+    const { handler, getState } = createMockHandler();
+    const ok = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/price", { symbol: "XLE", price: "90.5" }),
+    );
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.json, { ok: true, instrument_id: INSTRUMENT_IDS.XLE, price: "90.50" });
+    const xle = getState().positions[19816].find((p) => p.symbol === "XLE");
+    // −40 × 90.50 = −3620.00; P&L = −3620.00 − (−3780.00) = 160.00
+    assert.equal(xle.market_value, "-3620.00");
+    assert.equal(xle.unrealized_pnl, "160.00");
+    assert.equal(xle.unrealized_pnl_pct, "4.2328");
+
+    const byId = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/price", { instrument_id: AAPL, price: "199.99" }),
+    );
+    assert.equal(byId.status, 200);
+    assert.equal((await aaplSnap(handler)).session.change_percent, "-3.8972");
+
+    for (const body of [
+      { symbol: "AAPL", price: "1e3" },
+      { symbol: "AAPL", price: 5 },
+      { symbol: "AAPL", price: "0" },
+      "nope",
+    ]) {
+      const bad = await invokeReq(handler, withBody("POST", "/__mock/price", body));
+      assert.equal(bad.status, 400, JSON.stringify(body));
+    }
+    const option = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/price", { symbol: TSLA_CALL_OSI, price: "5.00" }),
+    );
+    assert.equal(option.status, 404);
+    const unknown = await invokeReq(
+      handler,
+      withBody("POST", "/__mock/price", { symbol: "ZZZZ", price: "5.00" }),
+    );
+    assert.equal(unknown.status, 404);
+  });
+
+  it("rejects unknown prices scenario values", async () => {
+    const { handler } = createMockHandler();
+    const bad = await invokeReq(handler, withBody("POST", "/__mock/scenario", { prices: "moon" }));
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error.message, /prices must be one of static, ramp_up, ramp_down/);
   });
 });

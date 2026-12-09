@@ -13,7 +13,7 @@ import {
   CARD_FOOTNOTE,
   LOADING_ORDERS,
   NO_LONGER_MATCHES,
-  SCREENER_SOON,
+  SCREENER_HINT,
   SUGGESTION_EXPIRED,
   TRY_AGAIN,
   UNSUPPORTED,
@@ -576,20 +576,42 @@ describe("chips", () => {
     expect(ipc.openChartWindow).toHaveBeenCalledWith("AAPL", "XNAS", "D");
   });
 
-  it("OPEN_SCREENER is a disabled chip until Phase 5", async () => {
+  it("OPEN_SCREENER opens /screeners with the action's filters (SAFETY.md §6), sending nothing", async () => {
     const user = userEvent.setup();
+    const action = {
+      filters: [
+        { left: { name: "sector" }, op: { name: "EQUAL" }, right: [{ value: "Technology" }] },
+      ],
+      sorts: [{ direction: "DESC", field: { name: "market_cap" } }],
+    };
     renderWithProviders(
       <ActionCard
-        part={{ action_id: "a-5", clicked: false, action: { open_screener: { filters: [] } } }}
+        part={{ action_id: "a-5", clicked: false, action: { open_screener: action } }}
         responseId="r-1"
         final
       />,
     );
-    const chip = screen.getByRole("button", { name: /Open screener/ });
-    expect(chip).toHaveAttribute("aria-disabled", "true");
-    expect(chip).toHaveAttribute("title", SCREENER_SOON);
+    const chip = screen.getByRole("button", { name: "Open screener" });
+    expect(chip).not.toHaveAttribute("aria-disabled");
+    expect(chip).toHaveAttribute("title", SCREENER_HINT);
     await user.click(chip);
-    expect(screen.getByTestId("location")).toHaveTextContent("/portfolio");
+    expect(screen.getByTestId("location")).toHaveTextContent("/screeners");
+    expect(JSON.parse(screen.getByTestId("location-state").textContent ?? "null")).toEqual({
+      omniScreener: action,
+    });
+    expectNothingSent();
+  });
+
+  it("OPEN_SCREENER without a filters list is an unsupported suggestion", () => {
+    renderWithProviders(
+      <ActionCard
+        part={{ action_id: "a-7", clicked: false, action: { open_screener: { sorts: [] } } }}
+        responseId="r-1"
+        final
+      />,
+    );
+    expect(screen.getByTestId("omni-unsupported")).toHaveTextContent(UNSUPPORTED);
+    expect(screen.queryByRole("button", { name: "Open screener" })).not.toBeInTheDocument();
   });
 
   it("OPEN_ENTITLEMENT_CONSENT opens the consent screen", async () => {

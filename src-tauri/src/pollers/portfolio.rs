@@ -27,6 +27,10 @@ pub const PORTFOLIO_INTERVALS: Intervals =
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PositionUpdateEvent {
+    /// The account these positions belong to. Rust-only (not in the event payload): the
+    /// alerts engine checks it against the selected account before evaluating P&L rules.
+    #[serde(skip)]
+    pub account_id: i64,
     pub at: String,
     pub balances: AccountBalances,
     pub positions: Vec<Position>,
@@ -56,6 +60,7 @@ pub async fn poll_once(
         return Ok(());
     }
     emit(&PositionUpdateEvent {
+        account_id,
         at: Utc::now().to_rfc3339(),
         balances,
         positions,
@@ -345,12 +350,14 @@ mod tests {
         let positions: Vec<Position> =
             serde_json::from_value(fixture("positions", "LongAndShortPositions")).expect("p");
         let v = serde_json::to_value(PositionUpdateEvent {
+            account_id: 19816,
             at: "2026-12-05T15:00:00+00:00".into(),
             balances,
             positions,
         })
         .expect("ser");
         assert_eq!(v["at"], "2026-12-05T15:00:00+00:00");
+        assert!(v.get("accountId").is_none(), "account id stays in Rust");
         assert_eq!(v["balances"]["account_id"], 19816);
         assert!(v["balances"]["buying_power"].is_string(), "money as string");
         assert!(v["positions"][0]["quantity"].is_string(), "qty as string");

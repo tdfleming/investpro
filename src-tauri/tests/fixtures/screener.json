@@ -1,0 +1,155 @@
+{
+  "TwoResults": {
+    "data": [
+      [
+        {
+          "field": {
+            "name": "instrument_id"
+          },
+          "name": "Instrument ID",
+          "value": "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8"
+        },
+        {
+          "field": {
+            "name": "symbol",
+            "value_type": "STRING"
+          },
+          "name": "Symbol",
+          "value": "AAPL"
+        },
+        {
+          "field": {
+            "name": "price",
+            "value_type": "DECIMAL"
+          },
+          "name": "Price",
+          "type": "CURR_USD",
+          "value": "305.91"
+        },
+        {
+          "field": {
+            "name": "market_cap",
+            "value_type": "DECIMAL"
+          },
+          "name": "Market Cap",
+          "type": "CURR_USD",
+          "value": "3561234567890"
+        },
+        {
+          "field": {
+            "name": "beta",
+            "value_type": "DECIMAL"
+          },
+          "name": "Beta",
+          "value": "1.20"
+        },
+        {
+          "field": {
+            "lookback": "ONE_WEEK",
+            "name": "change_pct",
+            "value_type": "DECIMAL"
+          },
+          "name": "Change (Lookback) % (1w)",
+          "type": "PERCENT",
+          "value": "2.35"
+        },
+        {
+          "field": {
+            "name": "consensus_rating",
+            "value_type": "ANALYST_RATING"
+          },
+          "name": "Consensus Rating",
+          "value": "STRONG_BUY"
+        },
+        {
+          "field": {
+            "name": "earnings_per_share",
+            "period": "QUARTER",
+            "value_type": "DECIMAL"
+          },
+          "name": "Earnings Per Share (q)",
+          "type": "CURR_USD",
+          "value": "1.55"
+        }
+      ],
+      [
+        {
+          "field": {
+            "name": "instrument_id"
+          },
+          "name": "Instrument ID",
+          "value": "b2b3b4b5-c2c3-d2d3-e2e3-e4e5e6e7e8e9"
+        },
+        {
+          "field": {
+            "name": "symbol",
+            "value_type": "STRING"
+          },
+          "name": "Symbol",
+          "value": "F"
+        },
+        {
+          "field": {
+            "name": "price",
+            "value_type": "DECIMAL"
+          },
+          "name": "Price",
+          "type": "CURR_USD",
+          "value": "12.50"
+        },
+        {
+          "field": {
+            "name": "market_cap",
+            "value_type": "DECIMAL"
+          },
+          "name": "Market Cap",
+          "type": "CURR_USD",
+          "value": "45000000000"
+        },
+        {
+          "field": {
+            "name": "beta",
+            "value_type": "DECIMAL"
+          },
+          "name": "Beta",
+          "value": "1.50"
+        },
+        {
+          "field": {
+            "lookback": "ONE_WEEK",
+            "name": "change_pct",
+            "value_type": "DECIMAL"
+          },
+          "name": "Change (Lookback) % (1w)",
+          "type": "PERCENT",
+          "value": "-0.85"
+        },
+        {
+          "field": {
+            "name": "consensus_rating",
+            "value_type": "ANALYST_RATING"
+          },
+          "name": "Consensus Rating",
+          "value": "HOLD"
+        },
+        {
+          "field": {
+            "name": "earnings_per_share",
+            "period": "QUARTER",
+            "value_type": "DECIMAL"
+          },
+          "name": "Earnings Per Share (q)",
+          "type": "CURR_USD",
+          "value": "0.23"
+        }
+      ]
+    ],
+    "metadata": {
+      "next_page_token": "AAAAAAAAAAoAAAAAAAAAAg",
+      "page_number": 1,
+      "request_id": "1a2b3c4d-5e6f-7890-1234-5a6b7c8d9e0f",
+      "total_items": 142,
+      "total_pages": 6
+    }
+  }
+}

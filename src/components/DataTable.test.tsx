@@ -54,6 +54,21 @@ describe("DataTable", () => {
     expect(screen.getAllByRole("row")[1].className).toContain("even:bg-row-alt");
   });
 
+  it("rowClassName replaces the zebra background for the rows it styles", () => {
+    render(
+      <DataTable
+        columns={COLUMNS}
+        rows={ROWS}
+        rowKey={(r) => r.id}
+        rowClassName={(r) => (r.id === "3" ? "bg-live-soft" : undefined)}
+      />,
+    );
+    const rows = screen.getAllByRole("row");
+    expect(rows[3].className).toContain("bg-live-soft");
+    expect(rows[3].className).not.toContain("even:bg-row-alt");
+    expect(rows[1].className).toContain("even:bg-row-alt");
+  });
+
   it("rows are not focusable when not clickable", () => {
     render(<DataTable columns={COLUMNS} rows={ROWS} rowKey={(r) => r.id} />);
     expect(screen.getAllByRole("row")[1]).not.toHaveAttribute("tabindex");

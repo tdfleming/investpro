@@ -56,6 +56,9 @@ pub const ALREADY_ASKING_MESSAGE: &str = "The live trading confirmation is alrea
 /// A pasted API key is being validated: no live trading, previews or order changes until
 /// it is accepted (or rejected).
 pub const KEY_CHECK_MESSAGE: &str = "Checking your new API key\u{2026}";
+/// Live trading was switched or forced off (e.g. the window was hidden to the tray) while
+/// the turn-on dialog was open.
+pub const FORCED_OFF_MESSAGE: &str = "Live trading was switched off while the confirmation was open (for example, the window was hidden). Turn it on again.";
 
 /// The account the dialog names: the selected account id and its subtype when known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +120,18 @@ struct Inner {
     /// Incremented by every key check, so a turn-on dialog that was open while a key was
     /// pasted (and validated) can't turn live trading back on afterwards.
     key_epoch: u64,
+    /// Incremented by every switch-off or force-off (even when already off: hide to tray,
+    /// 401, lock, account switch, the user's "off"), so a turn-on dialog open across one
+    /// can't turn live trading on afterwards (e.g. Windows/Linux, where the dialog isn't
+    /// modal to a window that was just hidden).
+    off_epoch: u64,
+}
+
+/// What `start_asking` saw; `turn_on` refuses if either changed while the dialog was open.
+#[derive(Debug, Clone, Copy)]
+struct AskEpochs {
+    key: u64,
+    off: u64,
 }
 
 /// The in-memory live trading switch, shared through `AppState`.
@@ -225,6 +240,7 @@ impl LiveTrading {
     }
 
     fn switch_off(&self, inner: &mut Inner, reason: &str, always_emit: bool) {
+        inner.off_epoch = inner.off_epoch.wrapping_add(1);
         let was_on_for = inner.on_for.take();
         self.on.store(false, Ordering::SeqCst);
         if was_on_for.is_some() || always_emit {
@@ -261,13 +277,16 @@ impl LiveTrading {
 
     /// After the confirm button: turns on for `account_id` unless the session moved on
     /// (or a key was pasted) while the dialog was open.
-    fn turn_on(&self, account_id: i64, key_epoch: u64) -> Result<bool, AppError> {
+    fn turn_on(&self, account_id: i64, epochs: AskEpochs) -> Result<bool, AppError> {
         let mut inner = self.lock();
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
         }
-        if inner.key_epoch != key_epoch || inner.session_account != Some(account_id) {
+        if inner.key_epoch != epochs.key || inner.session_account != Some(account_id) {
             return Err(AppError::blocked(SESSION_CHANGED_MESSAGE));
+        }
+        if inner.off_epoch != epochs.off {
+            return Err(AppError::blocked(FORCED_OFF_MESSAGE));
         }
         if inner.on_for == Some(account_id) {
             return Ok(true);
@@ -287,8 +306,8 @@ impl LiveTrading {
         Ok(true)
     }
 
-    /// Returns the guard and the current key epoch (checked again by `turn_on`).
-    fn start_asking(&self) -> Result<(AskingGuard<'_>, u64), AppError> {
+    /// Returns the guard and the current epochs (checked again by `turn_on`).
+    fn start_asking(&self) -> Result<(AskingGuard<'_>, AskEpochs), AppError> {
         let mut inner = self.lock();
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
@@ -297,7 +316,11 @@ impl LiveTrading {
             return Err(AppError::blocked(ALREADY_ASKING_MESSAGE));
         }
         inner.asking = true;
-        Ok((AskingGuard(self), inner.key_epoch))
+        let epochs = AskEpochs {
+            key: inner.key_epoch,
+            off: inner.off_epoch,
+        };
+        Ok((AskingGuard(self), epochs))
     }
 }
 
@@ -352,7 +375,7 @@ pub async fn set_live_trading(
         return Ok(true);
     }
     let account = account.ok_or_else(AppError::not_connected)?;
-    let (_asking, key_epoch) = live.start_asking()?;
+    let (_asking, epochs) = live.start_asking()?;
     let copy = turn_on_dialog_copy(account);
     let confirmed = tokio::task::spawn_blocking(move || {
         dialog.confirm(
@@ -375,7 +398,7 @@ pub async fn set_live_trading(
         );
         return Err(AppError::cancelled_by_user());
     }
-    live.turn_on(account.id, key_epoch)
+    live.turn_on(account.id, epochs)
 }
 
 #[cfg(test)]
@@ -733,6 +756,33 @@ mod tests {
             assert!(!live.is_on(), "validated={validated}");
             assert!(rec.emitted().is_empty(), "validated={validated}");
         }
+    }
+
+    /// Confirms, but live trading is forced off meanwhile (e.g. the window was hidden to
+    /// the tray, where `force_off` runs even though live trading was still off).
+    struct ForcedOffThenConfirms(Arc<LiveTrading>);
+    impl ConfirmDialog for ForcedOffThenConfirms {
+        fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+            self.0.force_off("window hidden to the tray");
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn s3_force_off_during_turn_on_dialog_keeps_live_off() {
+        let (live, rec) = live();
+        live.observe_session(&connected(MARGIN.id));
+        let dialog = Arc::new(ForcedOffThenConfirms(live.clone()));
+        let err = set_live_trading(&live, dialog, Some(MARGIN), true)
+            .await
+            .expect_err("forced off meanwhile");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, FORCED_OFF_MESSAGE);
+        assert!(!live.is_on());
+        assert!(rec.emitted().is_empty());
+        // The next attempt (a fresh dialog) works.
+        turn_on(&live).await;
+        assert!(live.is_on());
     }
 
     /// Never answers until told to: lets the test fire a second request meanwhile.

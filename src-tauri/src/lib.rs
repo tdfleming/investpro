@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod chart;
 pub mod clearstreet;
 pub mod commands;
@@ -16,6 +17,7 @@ pub mod settings;
 pub mod state;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod tray;
 
 use std::sync::{Arc, OnceLock};
 
@@ -125,6 +127,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     })));
 
+    // "Alerts paused" (tray mode): one OS notification per pause episode while the window
+    // is hidden and alert checking stops (session or 429). Respects notificationsAlerts.
+    let pause_handle = handle.clone();
+    let pause_settings = settings.clone();
+    let alert_pause = Arc::new(alerts::AlertsPauseNotifier::new(Arc::new(move |reason| {
+        if !pause_settings.get().notifications_alerts {
+            return;
+        }
+        use tauri_plugin_notification::NotificationExt as _;
+        if let Err(e) = pause_handle
+            .notification()
+            .builder()
+            .title(alerts::PAUSED_TITLE)
+            .body(reason.message())
+            .show()
+        {
+            tracing::warn!(error = %e, "couldn't show the alerts-paused notification");
+        }
+    })));
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
@@ -135,8 +157,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Set once the reconciler exists (it needs the HTTP client, which needs the session).
     let reconciler_cell: Arc<OnceLock<Arc<Reconciler>>> = Arc::new(OnceLock::new());
     let emit_reconciler = reconciler_cell.clone();
+    // Set once the alerts engine exists. P&L rules follow the selected account: every
+    // session change disarms them and drops in-flight results (alerts.rs).
+    let alerts_cell: Arc<OnceLock<Arc<alerts::AlertService>>> = Arc::new(OnceLock::new());
+    let emit_alerts = alerts_cell.clone();
+    let emit_pause = alert_pause.clone();
     let emit: Emitter = Arc::new(move |state| {
         session::apply_state_effects(state, &emit_pollers, &emit_live);
+        if let Some(alerts) = emit_alerts.get() {
+            alerts.observe_session(state);
+        }
+        emit_pause.observe_session(state, emit_pollers.runs_hidden(), std::time::Instant::now());
         emit_previews.observe_session(state);
         emit_replaces.observe_session(state);
         emit_omni.observe_session(state);
@@ -213,7 +244,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = reconciler_cell.set(reconciler.clone());
 
     let rl_handle = handle.clone();
+    let rl_pause = alert_pause.clone();
+    let rl_pollers = pollers.clone();
     api.set_on_rate_limited(Arc::new(move |pause| {
+        rl_pause.paused(
+            alerts::PauseReason::RateLimited,
+            rl_pollers.runs_hidden(),
+            std::time::Instant::now(),
+        );
         let event = session::rate_limited_event(chrono::Utc::now(), pause);
         if let Err(e) = rl_handle.emit("rate-limited", event) {
             tracing::warn!(error = %e, "couldn't emit rate-limited");
@@ -231,13 +269,48 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
+
+    // Alerts engine (P5-03): checks rules on every quote / portfolio poll. Fires are sent
+    // to the main window as `alert-fired` plus an OS notification (if the setting is on).
+    // It only notifies: it has no API client and never touches an order.
+    let alert_handle = handle.clone();
+    let alert_settings = settings.clone();
+    let alerts = Arc::new(alerts::AlertService::load(
+        db.clone(),
+        Arc::new(move |event| {
+            if alert_settings.get().notifications_alerts {
+                use tauri_plugin_notification::NotificationExt as _;
+                if let Err(e) = alert_handle
+                    .notification()
+                    .builder()
+                    .title(alerts::NOTIFICATION_TITLE)
+                    .body(&event.message)
+                    .show()
+                {
+                    tracing::warn!(error = %e, "couldn't show alert notification");
+                }
+            }
+            if let Err(e) = alert_handle.emit_to("main", "alert-fired", event) {
+                tracing::warn!(error = %e, "couldn't emit alert-fired");
+            }
+        }),
+        quotes.clone(),
+        pollers.clone(),
+    ));
+    let _ = alerts_cell.set(alerts.clone());
+
     let portfolio_handle = handle.clone();
     let portfolio_session = session.clone();
+    let portfolio_alerts = alerts.clone();
+    let portfolio_pause = alert_pause.clone();
     pollers::portfolio::register_portfolio_poller(
         &pollers,
         api.clone(),
         Arc::new(move || portfolio_session.selected_account_id()),
         Arc::new(move |update| {
+            portfolio_pause.poll_succeeded(std::time::Instant::now());
+            portfolio_alerts.on_positions(update.account_id, &update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }
@@ -259,13 +332,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
-    let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
     let quotes_handle = handle.clone();
+    let quotes_alerts = alerts.clone();
+    let quotes_pause = alert_pause.clone();
     pollers::quotes::register_quote_poller(
         &pollers,
         api.clone(),
         quotes.clone(),
         Arc::new(move |event| {
+            quotes_pause.poll_succeeded(std::time::Instant::now());
+            quotes_alerts.on_market_data(&event.snapshots);
             if let Err(e) = quotes_handle.emit("market-data", event) {
                 tracing::warn!(error = %e, "couldn't emit market-data");
             }
@@ -273,6 +349,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     pollers::omni::register_omni_poller(&pollers, api.clone(), omni.clone());
+
+    // Tray mode (P5-04): the icon exists only while the setting is on.
+    if let Err(e) = tray::sync(&handle, settings.get().tray_mode) {
+        tracing::warn!(error = %e, "couldn't create the tray icon");
+    }
 
     app.manage(AppState {
         session,
@@ -288,6 +369,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         pollers,
         quotes,
         omni,
+        alerts,
+        alert_pause,
         uses_key_file,
     });
     Ok(())
@@ -295,7 +378,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Single instance, **prod build only**: the guard is keyed on the app identifier,
+    // which the mock and prod builds share, so in every build it would let a prod window
+    // in the tray swallow `pnpm tauri dev` (the user would land on prod thinking it's the
+    // mock) and make two dev worktrees block each other. Mock/dev builds never block each
+    // other or prod. It must be the first plugin (plugins run in registration order). A
+    // second prod launch exits at once; the running app shows and focuses its main window
+    // (also when hidden to the tray). The second launch's argv and cwd are ignored and
+    // never logged.
+    #[cfg(feature = "prod")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        tracing::info!("another launch was started; showing the running window");
+        tray::show_main(app);
+    }));
+    builder
         // Plugins are used from Rust only. None of their permissions are granted to a
         // webview (capabilities/main.json): dialogs must come from the core so the UI
         // can't fake or skip a confirm, notifications come from the alerts engine, and
@@ -315,11 +412,24 @@ pub fn run() {
                 return;
             };
             match event {
-                tauri::WindowEvent::Focused(true) => state.pollers.set_window_hidden(false),
+                // Tray mode (P5-04): closing hides the window; pollers keep running. Only
+                // when the tray icon really exists, so the window can always come back.
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if tray::close_action(
+                        state.settings.get().tray_mode
+                            && window.app_handle().tray_by_id(tray::TRAY_ID).is_some(),
+                    ) == tray::CloseAction::HideToTray =>
+                {
+                    api.prevent_close();
+                    tray::hide_main(window);
+                }
+                tauri::WindowEvent::Focused(true) => {
+                    pollers::quotes::set_window_hidden(&state.quotes, &state.pollers, false)
+                }
                 tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Resized(_) => {
                     let hidden = !window.is_visible().unwrap_or(true)
                         || window.is_minimized().unwrap_or(false);
-                    state.pollers.set_window_hidden(hidden);
+                    pollers::quotes::set_window_hidden(&state.quotes, &state.pollers, hidden);
                 }
                 tauri::WindowEvent::Destroyed => state.pollers.pause_all(),
                 _ => {}
@@ -369,6 +479,12 @@ pub fn run() {
             commands::watchlists::delete_watchlist,
             commands::watchlists::add_watchlist_item,
             commands::watchlists::remove_watchlist_item,
+            commands::screeners::get_screener_catalog,
+            commands::screeners::run_screener,
+            commands::screeners::list_saved_screeners,
+            commands::screeners::save_screener,
+            commands::screeners::update_saved_screener,
+            commands::screeners::delete_saved_screener,
             commands::omni::omni_entitlement_status,
             commands::omni::omni_agreements,
             commands::omni::omni_enable,
@@ -379,9 +495,20 @@ pub fn run() {
             commands::omni::omni_cancel,
             commands::omni::omni_feedback,
             commands::omni::omni_action_to_drafts,
+            commands::alerts::list_alerts,
+            commands::alerts::save_alert,
+            commands::alerts::delete_alert,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _event| {
+            // macOS: clicking the Dock icon while the window is hidden to the tray brings
+            // it back (P5-04).
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show_main(_app);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -453,9 +580,25 @@ mod capability_tests {
     fn main_window_gets_no_plugin_permissions() {
         let main = capability(include_str!("../capabilities/main.json"));
         assert_eq!(main["windows"], serde_json::json!(["main"]));
-        for p in permissions(&main) {
+        // `core:default` minus `core:tray:default`: the tray icon (P5-04) is built from
+        // Rust only, so the webview can't add or remove tray icons.
+        const CORE: &[&str] = &[
+            "core:path:default",
+            "core:event:default",
+            "core:window:default",
+            "core:webview:default",
+            "core:app:default",
+            "core:image:default",
+            "core:resources:default",
+            "core:menu:default",
+        ];
+        let perms = permissions(&main);
+        for core in CORE {
+            assert!(perms.iter().any(|p| p == core), "missing {core}");
+        }
+        for p in perms {
             assert!(
-                p == "core:default" || p.starts_with("allow-"),
+                CORE.contains(&p.as_str()) || p.starts_with("allow-"),
                 "unexpected permission {p}"
             );
         }

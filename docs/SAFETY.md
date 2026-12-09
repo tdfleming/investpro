@@ -194,7 +194,7 @@ moment they arrive.
 | `prefill_order` `CANCEL` | Shows a card listing the orders; "Review cancel…" calls `cancel_order` per order. | Native dialog per cancel. |
 | any other `action_type` / malformed action | A neutral "Unsupported suggestion." line; never an order card. | — |
 | `open_chart` | `open_chart_window(symbol, …, timeframe→interval)` | none (read-only) |
-| `open_screener` | Navigates to `/screeners` with filters loaded, not run. | none |
+| `open_screener` | Navigates to `/screeners` with filters loaded, not run (as built: the action travels as router state; the page maps it against the catalog and lists what it dropped; `src/features/omni` may import only the IPC-free `screener/omniHandoff`, checked in `imports.test.ts`). | none |
 | `open_entitlement_consent` | Opens the consent screen. | Enabling calls `omni_enable` after the user presses "Enable". |
 
 Omni-originated drafts get a small "From Omni" badge in the batch and in the native
@@ -231,6 +231,21 @@ still needs `preview_replace` → `submit_replace` (native dialog), cancel still
 - `set_live_trading(false)`: store `false`, emit, audit `live_off`, invalidate nothing
   (previews just can't be submitted).
 - On 401, account switch, or `forget_key`: set to `false`.
+- When the main window is **hidden to the tray** (tray mode, closing the window): set to
+  `false` through the same force-off path (emits `live-trading-changed {on:false}`, audits
+  `live_off` if it was on; `tray::on_hidden_to_tray`). Showing the window again does **not**
+  turn it back on. **Only closing the window to the tray does this**: minimizing it, or
+  hiding it with macOS Hide (Cmd+H) while tray mode is on, leaves live trading as it was
+  (the pollers still switch to alerts-only and the "Alerts paused" notification still
+  applies, because the window isn't visible).
+- Every switch-off or force-off (user "off", 401, lock, account switch, key paste, hide to
+  the tray), **even when live trading is already off**, invalidates an open turn-on
+  dialog: confirming it afterwards is refused with `blocked` "Live trading was switched off
+  while the confirmation was open (for example, the window was hidden). Turn it on again."
+  and nothing changes (`off_epoch` in `live.rs`). On Windows/Linux the native dialog isn't
+  modal to the main window, so the window can be closed to the tray while it is open.
+  Submit and replace re-check live trading after their dialogs, so a hide during those
+  dialogs sends nothing.
 - On any API key paste (`connect_account`), even of the same key for the same account:
   set to `false` (and drop preview tokens) before the pasted key is validated (user
   decision, Phase 3). Until the pasted key is accepted or rejected, turning live trading

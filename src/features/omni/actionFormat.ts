@@ -136,7 +136,7 @@ export function timeframeToInterval(timeframe: string | null | undefined): strin
 export type ParsedAction =
   | { kind: "prefill_order"; action: PrefillOrderAction }
   | { kind: "open_chart"; action: OpenChartAction }
-  | { kind: "open_screener" }
+  | { kind: "open_screener"; action: Record<string, unknown> }
   | { kind: "open_entitlement_consent"; action: OpenEntitlementConsentAction }
   | { kind: "unsupported" };
 
@@ -218,7 +218,14 @@ export function parseAction(action: unknown): ParsedAction {
       ? { kind: "open_chart", action: c as OpenChartAction }
       : { kind: "unsupported" };
   }
-  if ("open_screener" in action) return { kind: "open_screener" };
+  if ("open_screener" in action) {
+    // Spec `OpenScreenerAction` requires `filters`; the screener page maps the rest
+    // defensively against the catalog (unknown parts are listed as ignored).
+    const s = action.open_screener;
+    return isObj(s) && Array.isArray(s.filters)
+      ? { kind: "open_screener", action: s }
+      : { kind: "unsupported" };
+  }
   if ("open_entitlement_consent" in action) {
     const c = action.open_entitlement_consent;
     return isObj(c) && isStr(c.reason)

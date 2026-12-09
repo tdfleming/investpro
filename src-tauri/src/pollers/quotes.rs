@@ -6,6 +6,7 @@
 //! per poll. With nothing subscribed it makes no API call at all.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use serde::Serialize;
 
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::MarketDataSnapshot;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorKind};
 use crate::pollers::{Intervals, PollFn, PollerHub, PollerKind};
 
 /// Open-market quote interval. PLAN.md §11 allows 2–5 s; change it here (and in
@@ -55,6 +56,45 @@ pub type MarketDataEmitter = Arc<dyn Fn(&MarketDataEvent) + Send + Sync>;
 #[derive(Debug, Default)]
 pub struct QuoteSubscriptions {
     owners: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// True while the main window is hidden (tray mode): only the alerts engine's ids are
+    /// polled; the views' subscriptions stay registered but are skipped until it is shown.
+    alerts_only: AtomicBool,
+    /// Alert ids ClearStreet refused on their own (see [`AlertQuoteHealth`]).
+    alert_health: Mutex<AlertQuoteHealth>,
+}
+
+/// After a refused (4xx) alerts chunk, the poller fetches the alert ids one by one, at most
+/// once every this many polls, to find the id(s) ClearStreet refuses.
+pub const ALERT_FALLBACK_EVERY_POLLS: u64 = 10;
+/// An alert id refused on its own is left out of the alerts chunk for this many polls,
+/// then tried again.
+pub const ALERT_BENCH_POLLS: u64 = 20;
+
+/// Per-id back-off for alert instruments ClearStreet refuses (e.g. delisted): one bad id
+/// would otherwise fail the whole alerts chunk every poll and stop every price alert.
+#[derive(Debug, Default)]
+struct AlertQuoteHealth {
+    /// Polls run so far.
+    poll: u64,
+    /// Poll of the last one-by-one fallback.
+    last_fallback: Option<u64>,
+    /// Refused id → poll from which it is tried again.
+    benched: BTreeMap<String, u64>,
+}
+
+/// What one poll fetches: the views' ids, and the alerts engine's ids that no view also
+/// holds. They are fetched in separate chunks so a bad alert id can't break the quotes on
+/// every screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PollPlan {
+    pub views: Vec<String>,
+    pub alerts: Vec<String>,
+}
+
+impl PollPlan {
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty() && self.alerts.is_empty()
+    }
 }
 
 impl QuoteSubscriptions {
@@ -92,6 +132,89 @@ impl QuoteSubscriptions {
     /// Owners that currently hold at least one id.
     pub fn owners(&self) -> Vec<String> {
         self.lock().keys().cloned().collect()
+    }
+
+    /// Hidden-to-tray mode on/off. Returns true when it changed.
+    pub fn set_alerts_only(&self, on: bool) -> bool {
+        self.alerts_only.swap(on, Ordering::SeqCst) != on
+    }
+
+    pub fn is_alerts_only(&self) -> bool {
+        self.alerts_only.load(Ordering::SeqCst)
+    }
+
+    fn health(&self) -> std::sync::MutexGuard<'_, AlertQuoteHealth> {
+        // Plain counters and a map; a poisoned lock is still consistent.
+        self.alert_health.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Alert instrument ids ClearStreet currently refuses (left out of polling for a while).
+    /// Shown on the rule in the Alerts list.
+    pub fn unquotable_alert_ids(&self) -> BTreeSet<String> {
+        self.health().benched.keys().cloned().collect()
+    }
+
+    /// Starts a poll: counts it, forgets benched ids nobody watches any more, and drops
+    /// from `alerts` the ids still benched (a bench that ran out is tried again).
+    fn begin_alert_poll(&self, alerts: Vec<String>) -> Vec<String> {
+        let mut h = self.health();
+        h.poll += 1;
+        let poll = h.poll;
+        h.benched.retain(|id, _| alerts.contains(id));
+        h.benched.retain(|_, until| *until > poll);
+        alerts
+            .into_iter()
+            .filter(|id| !h.benched.contains_key(id))
+            .collect()
+    }
+
+    /// Whether this poll may fetch alert ids one by one (bounded, see
+    /// [`ALERT_FALLBACK_EVERY_POLLS`]); records it if so.
+    fn take_fallback(&self) -> bool {
+        let mut h = self.health();
+        let poll = h.poll;
+        let allowed = h
+            .last_fallback
+            .is_none_or(|last| poll >= last + ALERT_FALLBACK_EVERY_POLLS);
+        if allowed {
+            h.last_fallback = Some(poll);
+        }
+        allowed
+    }
+
+    pub(crate) fn bench(&self, id: &str) {
+        let mut h = self.health();
+        let until = h.poll + ALERT_BENCH_POLLS;
+        h.benched.insert(id.to_string(), until);
+    }
+
+    /// The ids the next poll fetches (see [`PollPlan`]). While alerts-only, the views'
+    /// ids are skipped.
+    pub fn plan(&self) -> PollPlan {
+        let alerts_only = self.is_alerts_only();
+        let owners = self.lock();
+        let views: BTreeSet<&String> = if alerts_only {
+            BTreeSet::new()
+        } else {
+            owners
+                .iter()
+                .filter(|(owner, _)| owner.as_str() != crate::alerts::QUOTE_OWNER)
+                .flat_map(|(_, ids)| ids)
+                .collect()
+        };
+        let alerts: Vec<String> = owners
+            .get(crate::alerts::QUOTE_OWNER)
+            .map(|ids| {
+                ids.iter()
+                    .filter(|id| !views.contains(id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        PollPlan {
+            views: views.into_iter().cloned().collect(),
+            alerts,
+        }
     }
 }
 
@@ -148,18 +271,71 @@ pub async fn fetch_snapshots(
     Ok(out)
 }
 
-/// One poll: snapshots for the union of all subscriptions, emitted as `market-data`.
-/// Does nothing (no API call, no event) when nobody is subscribed.
+/// One poll: snapshots for the [`PollPlan`], emitted as `market-data`. Does nothing (no
+/// API call, no event) when nothing is to be polled.
+///
+/// The views' ids are fetched first; a failure there fails the poll (back-off). The alerts
+/// engine's own ids are fetched in their own chunks afterwards: if that fails while views
+/// were polled, the views' quotes are still emitted and the failure is only logged (so one
+/// bad or unknown alert id can't stop the quotes on every screen).
+///
+/// If ClearStreet *refuses* the alerts chunk (a 4xx), the alert ids are fetched one by one
+/// (at most once every [`ALERT_FALLBACK_EVERY_POLLS`] polls): the ones that work are
+/// delivered, and each refused id is benched for [`ALERT_BENCH_POLLS`] polls (left out of
+/// the chunk, shown on its rule) so the other price alerts keep working. Other failures
+/// (network, 5xx, 429) are not followed by single fetches. These are read-only GETs; no
+/// order endpoint is involved.
 pub async fn poll_once(
     api: &dyn ClearStreetApi,
     subs: &QuoteSubscriptions,
     emit: &MarketDataEmitter,
 ) -> Result<(), AppError> {
-    let ids = subs.union();
-    if ids.is_empty() {
+    let mut plan = subs.plan();
+    plan.alerts = subs.begin_alert_poll(plan.alerts);
+    if plan.is_empty() {
         return Ok(());
     }
-    let snapshots = fetch_snapshots(api, &ids).await?;
+    let mut snapshots = fetch_snapshots(api, &plan.views).await?;
+    match fetch_snapshots(api, &plan.alerts).await {
+        Ok(more) => snapshots.extend(more),
+        Err(e) if e.kind == ErrorKind::Api && subs.take_fallback() => {
+            tracing::warn!(
+                error = %e.message,
+                request_id = ?e.request_id,
+                ids = plan.alerts.len(),
+                "alert quotes refused; fetching alert instruments one by one"
+            );
+            let mut any_ok = false;
+            for id in &plan.alerts {
+                match fetch_snapshots(api, std::slice::from_ref(id)).await {
+                    Ok(one) => {
+                        any_ok = true;
+                        snapshots.extend(one);
+                    }
+                    Err(e) if e.kind == ErrorKind::Api => {
+                        tracing::warn!(
+                            error = %e.message,
+                            request_id = ?e.request_id,
+                            "ClearStreet refused quotes for an alert instrument; leaving it out for a while"
+                        );
+                        subs.bench(id);
+                    }
+                    // Network / 5xx / 429 / 401: stop; the poll's normal error handling applies.
+                    Err(e) if plan.views.is_empty() && !any_ok => return Err(e),
+                    Err(_) => break,
+                }
+            }
+        }
+        Err(e) if !plan.views.is_empty() => {
+            tracing::warn!(
+                error = %e.message,
+                request_id = ?e.request_id,
+                ids = plan.alerts.len(),
+                "couldn't fetch quotes for alert rules; skipped this poll"
+            );
+        }
+        Err(e) => return Err(e),
+    }
     emit(&MarketDataEvent {
         at: Utc::now().to_rfc3339(),
         snapshots,
@@ -183,6 +359,16 @@ pub fn register_quote_poller(
     hub.register(PollerKind::Quotes, QUOTE_INTERVALS, run_once);
 }
 
+/// The main window was hidden or shown. While hidden (in tray mode; with tray mode off
+/// the poller is paused anyway) only the alerts engine's ids are polled; on show the
+/// views' ids poll again at once.
+pub fn set_window_hidden(subs: &QuoteSubscriptions, hub: &PollerHub, hidden: bool) {
+    hub.set_window_hidden(hidden);
+    if subs.set_alerts_only(hidden) && !hidden {
+        hub.trigger(PollerKind::Quotes);
+    }
+}
+
 /// Service behind `set_quote_subscriptions`: validate, update the registry, and poll at
 /// once when a new id appeared (so a new view doesn't wait up to 60 s for its first quote).
 pub fn set_subscriptions(
@@ -192,6 +378,12 @@ pub fn set_subscriptions(
     ids: Vec<String>,
 ) -> Result<(), AppError> {
     validate_subscription(owner, &ids)?;
+    // The alerts engine owns its subscription (set from Rust); a view can't replace it.
+    if owner == crate::alerts::QUOTE_OWNER {
+        let mut details = BTreeMap::new();
+        details.insert("owner".to_string(), "This owner is reserved.".to_string());
+        return Err(AppError::validation(details));
+    }
     if subs.set(owner, ids) {
         hub.trigger(PollerKind::Quotes);
     }
@@ -221,6 +413,8 @@ mod tests {
     struct FakeSnapshotApi {
         calls: Mutex<Vec<Vec<String>>>,
         fail: AtomicBool,
+        /// A call naming any of these ids is refused with a 400 (like an unknown id).
+        bad: Mutex<Vec<String>>,
     }
 
     impl FakeSnapshotApi {
@@ -228,6 +422,7 @@ mod tests {
             Self {
                 calls: Mutex::new(vec![]),
                 fail: AtomicBool::new(false),
+                bad: Mutex::new(vec![]),
             }
         }
 
@@ -263,6 +458,10 @@ mod tests {
             self.calls.lock().expect("lock").push(requested.clone());
             if self.fail.load(Ordering::SeqCst) {
                 return Err(AppError::network("offline"));
+            }
+            let bad = self.bad.lock().expect("lock").clone();
+            if requested.iter().any(|id| bad.contains(id)) {
+                return Err(AppError::api("Invalid instrument id").with_http_status(400));
             }
             let template = example_snapshot();
             let data: Vec<Value> = requested
@@ -543,6 +742,13 @@ mod tests {
         let calls_before = h.api.calls().len();
         advance(Duration::from_secs(600)).await;
         assert_eq!(h.api.calls().len(), calls_before);
+
+        // The alerts engine's owner can't be set or cleared from the UI.
+        h.subs.set(crate::alerts::QUOTE_OWNER, ids(&["AAPL-ID"]));
+        let err = set_subscriptions(&h.subs, &h.hub, crate::alerts::QUOTE_OWNER, vec![])
+            .expect_err("reserved owner");
+        assert_eq!(err.kind, crate::error::ErrorKind::Validation);
+        assert_eq!(h.subs.union(), ids(&["AAPL-ID"]));
     }
 
     #[tokio::test(start_paused = true)]
@@ -573,6 +779,192 @@ mod tests {
         // Recovered: back to every 3 s.
         advance(Duration::from_secs(3)).await;
         assert_eq!(event_count(&h), 2);
+    }
+
+    // ---- alerts owner and tray mode ----
+
+    const ALERTS: &str = crate::alerts::QUOTE_OWNER;
+
+    #[test]
+    fn plan_keeps_alert_only_ids_apart_and_skips_views_while_alerts_only() {
+        let subs = QuoteSubscriptions::new();
+        subs.set("watchlist:1", ids(&["A", "B"]));
+        subs.set(ALERTS, ids(&["B", "C"]));
+        assert_eq!(
+            subs.plan(),
+            PollPlan {
+                views: ids(&["A", "B"]),
+                alerts: ids(&["C"]),
+            },
+            "B is fetched with the views, C on its own"
+        );
+
+        assert!(subs.set_alerts_only(true));
+        assert!(!subs.set_alerts_only(true), "no change");
+        assert_eq!(
+            subs.plan(),
+            PollPlan {
+                views: vec![],
+                alerts: ids(&["B", "C"]),
+            }
+        );
+        assert_eq!(
+            subs.owners(),
+            ids(&[ALERTS, "watchlist:1"]),
+            "views stay registered"
+        );
+
+        assert!(subs.set_alerts_only(false));
+        assert_eq!(subs.plan().views, ids(&["A", "B"]));
+    }
+
+    fn recorder() -> (MarketDataEmitter, Arc<Mutex<Vec<MarketDataEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::<MarketDataEvent>::new()));
+        let seen = events.clone();
+        let emit: MarketDataEmitter = Arc::new(move |e| seen.lock().expect("lock").push(e.clone()));
+        (emit, events)
+    }
+
+    fn last_ids(events: &Arc<Mutex<Vec<MarketDataEvent>>>) -> Vec<String> {
+        events
+            .lock()
+            .expect("lock")
+            .last()
+            .expect("event")
+            .snapshots
+            .iter()
+            .map(|s| s.instrument_id.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_refused_alert_id_is_found_benched_and_the_other_alerts_keep_working() {
+        let api = FakeSnapshotApi::new();
+        api.bad.lock().expect("lock").push("BAD".into());
+        let subs = QuoteSubscriptions::new();
+        subs.set("watchlist:1", ids(&["A"]));
+        subs.set(ALERTS, ids(&["BAD", "C"]));
+        let (emit, events) = recorder();
+
+        // Poll 1: the alerts chunk is refused → one by one: C works, BAD is benched.
+        poll_once(&api, &subs, &emit).await.expect("poll");
+        assert_eq!(
+            api.calls(),
+            vec![ids(&["A"]), ids(&["BAD", "C"]), ids(&["BAD"]), ids(&["C"])]
+        );
+        assert_eq!(last_ids(&events), ids(&["A", "C"]));
+        assert_eq!(subs.unquotable_alert_ids(), ["BAD".to_string()].into());
+
+        // Following polls leave BAD out until its bench runs out.
+        for _ in 1..ALERT_BENCH_POLLS {
+            poll_once(&api, &subs, &emit).await.expect("poll");
+            assert_eq!(api.calls().last(), Some(&ids(&["C"])));
+        }
+        // Bench over: BAD is tried again in the chunk, refused, and benched again.
+        poll_once(&api, &subs, &emit).await.expect("poll");
+        let calls = api.calls();
+        assert_eq!(
+            calls[calls.len() - 3..],
+            [ids(&["BAD", "C"]), ids(&["BAD"]), ids(&["C"])]
+        );
+        assert_eq!(last_ids(&events), ids(&["A", "C"]));
+
+        // Unsubscribing forgets the bench.
+        subs.set(ALERTS, ids(&["C"]));
+        poll_once(&api, &subs, &emit).await.expect("poll");
+        assert!(subs.unquotable_alert_ids().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_by_one_fallback_runs_at_most_once_every_n_polls() {
+        let api = FakeSnapshotApi::new();
+        let subs = QuoteSubscriptions::new();
+        subs.set("watchlist:1", ids(&["A"]));
+        subs.set(ALERTS, ids(&["C"]));
+        let (emit, _) = recorder();
+        poll_once(&api, &subs, &emit).await.expect("poll 1");
+
+        // Now the whole chunk is refused but each id on its own works (e.g. a transient
+        // refusal): the first refusal falls back, the next ones within N polls don't.
+        api.bad.lock().expect("lock").push("C".into());
+        let before = api.calls().len();
+        poll_once(&api, &subs, &emit).await.expect("poll 2");
+        assert_eq!(api.calls().len() - before, 3, "views, chunk, single");
+        assert_eq!(subs.unquotable_alert_ids(), ["C".to_string()].into());
+        subs.set(ALERTS, ids(&["D"]));
+        api.bad.lock().expect("lock").push("D".into());
+        let before = api.calls().len();
+        poll_once(&api, &subs, &emit).await.expect("poll 3");
+        assert_eq!(api.calls().len() - before, 2, "no fallback within N polls");
+    }
+
+    #[tokio::test]
+    async fn alert_only_network_failure_backs_off_without_single_fetches() {
+        let api = FakeSnapshotApi::new();
+        api.fail.store(true, Ordering::SeqCst);
+        let subs = QuoteSubscriptions::new();
+        subs.set(ALERTS, ids(&["C", "D"]));
+        let (emit, _) = recorder();
+        let err = poll_once(&api, &subs, &emit).await.expect_err("fails");
+        assert_eq!(err.kind, ErrorKind::Network);
+        assert_eq!(api.calls(), vec![ids(&["C", "D"])]);
+        assert!(subs.unquotable_alert_ids().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_alerts_chunk_without_fallback_still_emits_the_views() {
+        let api = FakeSnapshotApi::new();
+        api.bad
+            .lock()
+            .expect("lock")
+            .extend(["C".to_string(), "E".to_string()]);
+        let subs = QuoteSubscriptions::new();
+        subs.set("watchlist:1", ids(&["A"]));
+        subs.set(ALERTS, ids(&["C"]));
+        let (emit, events) = recorder();
+        poll_once(&api, &subs, &emit)
+            .await
+            .expect("poll 1 falls back");
+        assert_eq!(last_ids(&events), ids(&["A"]));
+
+        // Another refused alert id within the fallback window: logged and skipped.
+        subs.set(ALERTS, ids(&["E"]));
+        poll_once(&api, &subs, &emit)
+            .await
+            .expect("views still polled");
+        assert_eq!(api.calls().last(), Some(&ids(&["E"])));
+        assert_eq!(last_ids(&events), ids(&["A"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hidden_to_tray_polls_only_alert_ids_and_showing_resumes_views_at_once() {
+        let h = harness(false);
+        h.hub.set_tray_mode(true);
+        h.subs.set("watchlist:1", ids(&["A"]));
+        h.subs.set(ALERTS, ids(&["C"]));
+        advance(Duration::ZERO).await;
+        assert_eq!(h.api.calls(), vec![ids(&["A"]), ids(&["C"])]);
+
+        set_window_hidden(&h.subs, &h.hub, true);
+        assert_eq!(
+            h.hub.is_paused(PollerKind::Quotes),
+            Some(false),
+            "tray mode keeps polling"
+        );
+        advance(Duration::from_secs(60)).await;
+        assert_eq!(
+            h.api.calls().last(),
+            Some(&ids(&["C"])),
+            "only the alert id"
+        );
+        assert_eq!(h.api.calls().len(), 3);
+
+        // Shown again: the views poll at once, no 60 s wait.
+        set_window_hidden(&h.subs, &h.hub, false);
+        advance(Duration::ZERO).await;
+        let calls = h.api.calls();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(calls[3..], [ids(&["A"]), ids(&["C"])]);
     }
 
     #[test]

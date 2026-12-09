@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountBalances,
+  AlertRule,
+  AlertRuleInput,
   CancelAllResult,
   EntitlementAgreement,
   ExecutionPage,
@@ -36,6 +38,12 @@ import type {
   ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
+  CreateScreenerRequest,
+  PatchScreenerRequest,
+  ScreenerCatalog,
+  ScreenerEntry,
+  ScreenerPage,
+  ScreenerSearchRequest,
 } from "./types";
 
 export type BuildInfo = {
@@ -174,6 +182,23 @@ export const addWatchlistItem = (watchlistId: string, instrumentIdOrSymbol: stri
 export const removeWatchlistItem = (watchlistId: string, itemId: string) =>
   invoke<void>("remove_watchlist_item", { watchlistId, itemId });
 
+// commands/screeners.rs (read-only searches and saved-screener CRUD; nothing touches orders)
+/** The field catalog; Rust caches it for 24 h. */
+export const getScreenerCatalog = () => invoke<ScreenerCatalog>("get_screener_catalog");
+/**
+ * One page of results. Rust checks the request against the catalog first and rejects with
+ * `validation` (details keyed `filters.<i>`, `sorts.<i>`, `columns.<i>`, `pageSize`).
+ */
+export const runScreener = (req: ScreenerSearchRequest) =>
+  invoke<ScreenerPage>("run_screener", { req });
+export const listSavedScreeners = () => invoke<ScreenerEntry[]>("list_saved_screeners");
+export const saveScreener = (req: CreateScreenerRequest) =>
+  invoke<ScreenerEntry>("save_screener", { req });
+export const updateSavedScreener = (id: string, req: PatchScreenerRequest) =>
+  invoke<ScreenerEntry>("update_saved_screener", { id, req });
+/** Rust raises a native confirm first; the safe button rejects with `cancelled_by_user`. */
+export const deleteSavedScreener = (id: string) => invoke<void>("delete_saved_screener", { id });
+
 // commands/omni.rs (nothing here sends, cancels or changes an order: SAFETY.md S-13).
 // `accountId` is the account the UI believes is selected; Rust refuses (validation)
 // before any API call when it isn't.
@@ -202,3 +227,9 @@ export const omniFeedback = (messageId: string, rating: "up" | "down", comment?:
  */
 export const omniActionToDrafts = (accountId: number, responseId: string, actionId: string) =>
   invoke<OmniActionResult>("omni_action_to_drafts", { accountId, responseId, actionId });
+
+// commands/alerts.rs (alerts only notify: nothing here touches an order)
+export const listAlerts = () => invoke<AlertRule[]>("list_alerts");
+/** Creates (no `id`) or edits a rule. Rejects with `validation` (details keyed by field). */
+export const saveAlert = (rule: AlertRuleInput) => invoke<AlertRule>("save_alert", { rule });
+export const deleteAlert = (id: string) => invoke<void>("delete_alert", { id });

@@ -79,6 +79,11 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 - `keyring` (OS keychain); `argon2` + `chacha20poly1305` + `secrecy` (Linux fallback);
   `tauri-plugin-dialog` (native order confirm)
 - `tauri-plugin-store` (non-secret settings); `tauri-plugin-notification` (alerts)
+- `tauri-plugin-single-instance` (one running instance; a second launch focuses the
+  first, so two copies never poll or notify twice). User-approved 2026-12-08. **Prod
+  build only** (optional dependency enabled by the `prod` feature): the guard is keyed on
+  the app identifier, which mock and prod share, so mock/dev builds must never be
+  swallowed by a running prod app or block each other.
 - `rusqlite` (bundled SQLite) for local records (§5 Local persistence)
 - Also: `uuid` (v7 client IDs), `chrono`, `base64` (JWT `exp`), `zeroize`, `rand`,
   `async-trait`, `url`, `tracing-subscriber`, `tracing-appender`. Exact list:

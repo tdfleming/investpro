@@ -117,8 +117,14 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
     - `risk_reject_first`: respond 400 with `details[0].subject = "order:<first id>"`,
       `type: "BUYING_POWER"`; store the other orders (so reconcile finds them).
     - `rateLimit: true`: every request returns 429 with `Retry-After: 5`.
-  - `POST /__mock/scenario` `{ "omni": "auto" | "modify" | "cancel" | "open_chart" | "steered" | "interrupted" }`
+  - `POST /__mock/scenario` `{ "omni": "auto" | "modify" | "cancel" | "open_chart" | "open_screener" | "steered" | "interrupted" }`
     picks what the next Omni answers contain (Phase 4; see below).
+  - `POST /__mock/scenario` `{ "prices": "static" | "ramp_up" | "ramp_down" }` (Phase 5,
+    `mock/prices.mjs`): while ramping, each snapshot request moves every requested seeded
+    stock by 1 % of its previous close (AAPL `210.12` → `212.20` → `214.28` → …); positions
+    (market value, P&L) follow. Options never move.
+  - `POST /__mock/price` `{ "symbol" | "instrument_id": "...", "price": "215.00" }` sets one
+    seeded stock's price at once (Phase 5).
   - `POST /__mock/fill` body `{ "client_order_id": "...", "quantity": "..." }` → partial/
     full fill, creates an execution and updates positions.
   - `POST /__mock/reset` → reseed.
@@ -138,7 +144,13 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
   `modify` / `cancel` target the account's open orders, `open_chart` returns an
   `open_chart` action, `steered` ends the first response `steered` with
   `continued_in_response_id`, `interrupted` ends `failed` with
-  `error.code = "execution_interrupted"`.
+  `error.code = "execution_interrupted"`, `open_screener` (Phase 5) returns an
+  `open_screener` action.
+
+- **Screeners** (`mock/screeners.mjs`, Phase 5): a fixed catalog over the seed's equities;
+  `POST /v1/screener` evaluates filters/sorts/columns and pages; saved screeners are
+  stateful (seeded with "Over $10B") until reset. Done-when check: run the saved screener,
+  "Send to watchlist…" → Core adds GME and skips AAPL, XLE, TSLA. See `mock/README.md`.
 
 Write a short `mock/README.md` listing the control endpoints with `curl` examples.
 
@@ -170,5 +182,20 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
 6. Cancel all → dialog lists open orders → all CANCELED.
 7. `curl -X POST localhost:4011/__mock/expire-key` → 401 banner, pollers stop, live
    trading turns off.
+8. (Phase 5) Alerts → New alert: AAPL, Price above `214.00`, Every time → `curl -X POST
+   localhost:4011/__mock/scenario -d '{"prices":"ramp_up"}'` → within a few quote polls one
+   OS notification like "AAPL is at 214.28, above 214.00.", the row highlights and LAST FIRED
+   fills in; no second notification while it stays above. `{"prices":"static"}`, then
+   `curl -X POST localhost:4011/__mock/price -d '{"symbol":"AAPL","price":"205.00"}'` and
+   `…"215.00"…` → fires again (hysteresis). With Settings → tray mode on, close the window
+   → tray icon stays, another crossing still notifies; tray "Show InvestPro" restores the
+   window, "Quit" exits.
+
+**Prod catalog check (user, once, before relying on screeners)**: check the real prod
+screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the
+prod build and look in the log for "screener catalog lists no operators") lists
+operators in `operators_by_value_type` for every value type. A type without an entry
+can't be filtered (Rust refuses it and the builder offers no operator; the spec's own
+example only lists `ANALYST_RATING`).
 
 **Live (user only, Phase 3)**: see SAFETY.md §8.

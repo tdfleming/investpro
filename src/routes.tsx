@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { AlertsPage } from "./features/alerts/AlertsPage";
 import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
@@ -7,6 +8,7 @@ import { InstrumentPage } from "./features/market/InstrumentPage";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
 import { OrdersPage } from "./features/orders/OrdersPage";
+import { ScreenerPage } from "./features/screener/ScreenerPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
 
@@ -50,13 +52,13 @@ export function AppRoutes() {
         <Route path="/instrument/:id" element={<InstrumentPage />} />
         <Route path="/watchlists" element={<WatchlistsPage />} />
         <Route path="/watchlists/:id" element={<WatchlistsPage />} />
-        <Route path="/screeners" element={<PlaceholderPage title="Screeners" />} />
-        <Route path="/screeners/:id" element={<PlaceholderPage title="Screener" />} />
+        <Route path="/screeners" element={<ScreenerPage />} />
+        <Route path="/screeners/:id" element={<ScreenerPage />} />
         <Route path="/options" element={<PlaceholderPage title="Options" />} />
         <Route path="/options/:underlyingId" element={<ChainPage />} />
         <Route path="/research" element={<PlaceholderPage title="Research" />} />
         <Route path="/research/:id" element={<PlaceholderPage title="Research" />} />
-        <Route path="/alerts" element={<PlaceholderPage title="Alerts" />} />
+        <Route path="/alerts" element={<AlertsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Route>
 

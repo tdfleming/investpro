@@ -112,6 +112,15 @@ outcome is known), unknown orders' rows become `checking` and reconciliation sta
 start every remaining `pending_send` row (the app stopped during the request) becomes
 `checking` (`recover_pending_sends`) and is reconciled once the session connects.
 
+### `alert_rules` as built (Phase 5, P5-03)
+
+No migration was needed: the table is in `0001_init.sql`. `value` is stored as the
+canonical decimal string (`rust_decimal` `to_string()`, scale kept: `"215.00"`).
+`last_fired_at` uses the same RFC 3339 millisecond format as every other timestamp.
+`mark_alert_fired` also disables `once` rules in the same statement. The `every_time`
+hysteresis flag ("armed") is **not** stored: it lives in memory in `alerts.rs`, and at app
+start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts.rs`).
+
 ## Where other data lives
 
 | Data | Where |

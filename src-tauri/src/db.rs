@@ -41,6 +41,13 @@ impl Db {
             .map_err(|_| AppError::internal("Local database lock was poisoned. Restart the app."))
     }
 
+    /// Runs raw SQL (tests only, e.g. to simulate an unreadable table).
+    #[cfg(test)]
+    pub(crate) fn execute_batch_for_test(&self, sql: &str) -> Result<(), AppError> {
+        self.conn()?.execute_batch(sql)?;
+        Ok(())
+    }
+
     /// In-memory database with migrations applied (tests).
     pub fn open_in_memory() -> Result<Self, AppError> {
         let mut conn = Connection::open_in_memory()?;
@@ -637,23 +644,54 @@ pub fn upsert_alert(db: &Db, rule: &AlertRule) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Saves an edit: only the user-editable columns (`instrument_id`, `symbol`, `kind`,
+/// `value`, `repeat`, `updated_at`, and `enabled` when `enabled` is `Some`).
+/// `last_fired_at` / `last_value` are never written here, so a fire recorded while the
+/// form was open isn't overwritten; with `enabled: None` the column is left as it is, in
+/// one statement, so a `once` rule disabled by a concurrent fire stays disabled. Returns
+/// false when the rule no longer exists.
+pub fn update_alert_definition(
+    db: &Db,
+    rule: &AlertRule,
+    enabled: Option<bool>,
+) -> Result<bool, AppError> {
+    let n = db.conn()?.execute(
+        "UPDATE alert_rules
+            SET instrument_id = ?2, symbol = ?3, kind = ?4, value = ?5, repeat = ?6,
+                enabled = COALESCE(?7, enabled), updated_at = ?8
+          WHERE id = ?1",
+        params![
+            rule.id,
+            rule.instrument_id,
+            rule.symbol,
+            rule.kind.as_str(),
+            rule.value,
+            rule.repeat.as_str(),
+            enabled,
+            ts(rule.updated_at),
+        ],
+    )?;
+    Ok(n > 0)
+}
+
 pub fn delete_alert(db: &Db, id: &str) -> Result<(), AppError> {
     db.conn()?
         .execute("DELETE FROM alert_rules WHERE id = ?1", [id])?;
     Ok(())
 }
 
-/// Records a fire; a `once` rule is disabled at the same time.
-pub fn mark_alert_fired(db: &Db, id: &str, at: &str, value: &str) -> Result<(), AppError> {
+/// Records a fire; a `once` rule is disabled at the same time. Returns false when the
+/// rule no longer exists (deleted while the fire was on its way).
+pub fn mark_alert_fired(db: &Db, id: &str, at: &str, value: &str) -> Result<bool, AppError> {
     let at = ts(parse_ts(at)?);
-    db.conn()?.execute(
+    let n = db.conn()?.execute(
         "UPDATE alert_rules
             SET last_fired_at = ?2, last_value = ?3, updated_at = ?2,
                 enabled = CASE WHEN repeat = 'once' THEN 0 ELSE enabled END
           WHERE id = ?1",
         params![id, at, value],
     )?;
-    Ok(())
+    Ok(n > 0)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1034,8 +1072,30 @@ mod tests {
         edited.value = "220.00".into();
         upsert_alert(&db, &edited).expect("update");
 
-        mark_alert_fired(&db, "a1", &ts(t(3)), "215.10").expect("fire once");
-        mark_alert_fired(&db, "a2", &ts(t(3)), "221.00").expect("fire every");
+        assert!(mark_alert_fired(&db, "a1", &ts(t(3)), "215.10").expect("fire once"));
+        assert!(mark_alert_fired(&db, "a2", &ts(t(3)), "221.00").expect("fire every"));
+        assert!(!mark_alert_fired(&db, "gone", &ts(t(3)), "1").expect("no row"));
+
+        // An edit writes only the editable columns: the fire above is kept.
+        let mut edit = alert("a2", AlertRepeat::EveryTime);
+        edit.value = "220.00".into();
+        edit.last_fired_at = None;
+        edit.last_value = None;
+        assert!(update_alert_definition(&db, &edit, None).expect("edit"));
+        assert!(
+            !update_alert_definition(&db, &alert("gone", AlertRepeat::Once), Some(true))
+                .expect("no row")
+        );
+        // `enabled: None` leaves a once rule that fired (now off) off.
+        let mut a1 = alert("a1", AlertRepeat::Once);
+        a1.value = "1".into();
+        assert!(update_alert_definition(&db, &a1, None).expect("edit a1"));
+        assert!(
+            !list_alerts(&db)
+                .expect("list")
+                .iter()
+                .any(|r| r.id == "a1" && r.enabled)
+        );
 
         let rules = list_alerts(&db).expect("list");
         assert_eq!(rules.len(), 2);

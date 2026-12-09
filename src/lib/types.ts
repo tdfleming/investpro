@@ -22,6 +22,8 @@ export type AppError = {
   message: string;
   /** ClearStreet metadata.request_id, when there was a response. */
   requestId?: string;
+  /** ClearStreet's HTTP status, when a response caused the error (e.g. 409 conflict). */
+  httpStatus?: number;
   /** e.g. { limitPrice: "Required for limit orders." } */
   details?: Record<string, string>;
 };
@@ -279,6 +281,46 @@ export type Settings = {
 };
 
 export type SettingsPatch = Partial<Settings>;
+
+/** Client-side alert rules (IPC.md `commands/alerts.rs`, DB_SCHEMA.md `alert_rules`). */
+export type AlertKind =
+  "price_above" | "price_below" | "pct_move" | "position_pnl_above" | "position_pnl_below";
+export type AlertRepeat = "once" | "every_time";
+
+export type AlertRule = {
+  id: string;
+  /** Absent for a portfolio-level P&L rule. */
+  instrumentId?: string;
+  /** Exact symbol (OSI symbols keep their spaces). */
+  symbol?: string;
+  kind: AlertKind;
+  /** Decimal string: price, percent ("5" = 5 %) or money. */
+  value: string;
+  repeat: AlertRepeat;
+  enabled: boolean;
+  lastFiredAt?: string;
+  /** The observed value that fired it. */
+  lastValue?: string;
+  createdAt: string;
+  updatedAt: string;
+  /** ClearStreet currently refuses quotes for this rule's instrument: it can't fire. */
+  quoteUnavailable?: boolean;
+};
+
+/** `save_alert` input: no `id` creates a rule; an `id` edits that rule. */
+export type AlertRuleInput = {
+  id?: string;
+  instrumentId?: string;
+  symbol?: string;
+  kind: AlertKind;
+  value: string;
+  repeat: AlertRepeat;
+  /** Omitted: a new rule is on; an edit keeps the rule's current state (IPC.md). */
+  enabled?: boolean;
+};
+
+/** IPC.md `alert-fired`. */
+export type AlertFiredEvent = { alertId: string; message: string; at: string };
 
 export type MarginType =
   | "OTHER"
@@ -827,3 +869,109 @@ export type OmniResponseEvent = {
    */
   error?: OmniError | null;
 };
+
+// ---- Screeners (commands/screeners.rs, Phase 5) ------------------------------------------
+// Spec shapes in snake_case, passed through Rust. Filter literals and result cells are
+// always strings here: Rust turns any JSON number into its exact decimal text.
+
+/** A screener field reference: base `name` plus at most one of `period` / `lookback`. */
+export type ScreenerFieldRef = {
+  name: string;
+  period?: string | null;
+  lookback?: string | null;
+  /** Only in responses; Rust strips it before sending. */
+  value_type?: string | null;
+};
+
+/** Variable modifier, passed through unchanged (the builder never edits it). */
+export type ScreenerModifier = { name: string; args: ReadonlyArray<string | number> };
+
+export type ScreenerVariable = {
+  name: string;
+  period?: string | null;
+  lookback?: string | null;
+  modifier?: ScreenerModifier | null;
+};
+
+/** One `right` entry: a literal (string) or a variable. */
+export type ScreenerFilterValue = { value?: string | null; variable?: ScreenerVariable | null };
+
+/** `op` and `right` both absent: an "unenabled" filter (kept, not applied). */
+export type ScreenerFilter = {
+  left: ScreenerFieldRef;
+  op?: { name: string; args?: string[] } | null;
+  right?: ScreenerFilterValue[] | null;
+};
+
+export type ScreenerSort = { field: ScreenerFieldRef; direction?: "ASC" | "DESC" | null };
+
+/** `run_screener` argument (spec `ScreenerSearchRequest`). */
+export type ScreenerSearchRequest = {
+  filters?: ScreenerFilter[];
+  sorts?: ScreenerSort[];
+  columns?: ScreenerFieldRef[];
+  page_size?: number;
+  page_token?: string;
+  sort_case_sensitive?: boolean;
+};
+
+/** One result cell. `type` is a format hint (`CURR_USD`, `PERCENT`, …). */
+export type ScreenerColumn = {
+  name: string;
+  field: ScreenerFieldRef;
+  type?: string | null;
+  value?: string | null;
+};
+
+/** `run_screener` result: one page. Each row starts with an `instrument_id` column. */
+export type ScreenerPage = {
+  rows: ScreenerColumn[][];
+  nextPageToken?: string;
+  totalItems?: number;
+};
+
+export type ScreenerCombination = { period?: string | null; lookback?: string | null };
+
+export type ScreenerFieldKind = {
+  category: string;
+  format: string;
+  value_type: string;
+  combinations: ScreenerCombination[];
+  default_combination: ScreenerCombination;
+};
+
+/** `get_screener_catalog` (spec `Catalog`). `fields` is struct-of-arrays. */
+export type ScreenerCatalog = {
+  default_response_fields: string[];
+  enums: Partial<Record<string, string[]>>;
+  fields: { kind: number[]; name: string[]; display_name: string[]; description: string[] };
+  kinds: ScreenerFieldKind[];
+  operators_by_value_type: Partial<Record<string, string[]>>;
+  suffixes: Partial<Record<string, string>>;
+  variables: { name: string; resolves_to: string; description: string }[];
+  rules?: unknown;
+  modifiers?: unknown[];
+};
+
+/** A saved screener (spec `ScreenerEntry`). */
+export type ScreenerEntry = {
+  id: string;
+  name: string;
+  filters: ScreenerFilter[];
+  columns?: ScreenerFieldRef[] | null;
+  sorts?: ScreenerSort[] | null;
+  shared: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CreateScreenerRequest = {
+  name: string;
+  filters: ScreenerFilter[];
+  columns?: ScreenerFieldRef[];
+  sorts?: ScreenerSort[];
+  shared?: boolean;
+};
+
+/** Absent = unchanged; `[]` clears. */
+export type PatchScreenerRequest = Partial<CreateScreenerRequest>;

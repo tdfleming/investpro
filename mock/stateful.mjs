@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 
 import { OMNI_SCENARIOS, createOmniRoutes } from "./omni.mjs";
 import { createOrderRoutes } from "./orders.mjs";
+import { createScreenerRoutes } from "./screeners.mjs";
+import { PRICE_SCENARIOS, setPriceFromBody, stepPrices } from "./prices.mjs";
 import { createSeedState } from "./seed.mjs";
 
 const DEFAULT_PORT = 4011;
@@ -144,10 +146,11 @@ export const SCENARIO_VALUES = {
   instruction: ["ok", "reject_duplicate", "timeout"],
   rateLimit: [false, true],
   omni: OMNI_SCENARIOS,
+  prices: PRICE_SCENARIOS,
 };
 
 function defaultScenario() {
-  return { submit: "ok", instruction: "ok", rateLimit: false, omni: "auto" };
+  return { submit: "ok", instruction: "ok", rateLimit: false, omni: "auto", prices: "static" };
 }
 
 /**
@@ -182,6 +185,15 @@ export function createMockHandler({
     readJsonBody,
   });
 
+  // Screener catalog/search and saved screeners (Phase 5): ./screeners.mjs.
+  const screenerRoutes = createScreenerRoutes({
+    getState: () => state,
+    envelope,
+    sendJson,
+    sendApiError,
+    readJsonBody,
+  });
+
   async function handleScenario(req, res) {
     let body;
     try {
@@ -199,7 +211,7 @@ export function createMockHandler({
       sendApiError(
         res,
         400,
-        `Unknown scenario keys: ${unknown.join(", ")} (expected submit, instruction, rateLimit, omni).`,
+        `Unknown scenario keys: ${unknown.join(", ")} (expected ${Object.keys(SCENARIO_VALUES).join(", ")}).`,
       );
       return;
     }
@@ -609,6 +621,8 @@ export function createMockHandler({
       if (ids.length === 0) {
         return false;
       }
+      // `prices` ramp scenarios move seeded stocks one step per poll (./prices.mjs).
+      stepPrices(state, scenario, ids);
       const matched = ids.map((id) => state.snapshots[id]).filter(Boolean);
       if (matched.length > 0) {
         sendJson(res, 200, envelope(matched));
@@ -635,6 +649,15 @@ export function createMockHandler({
         void orderRoutes.fill(req, res);
         return;
       }
+      if (method === "POST" && pathname === "/__mock/price") {
+        void readJsonBody(req)
+          .then((body) => setPriceFromBody(state, body))
+          .catch(() => ({ status: 400, error: "Body must be JSON." }))
+          .then((r) =>
+            r.error ? sendApiError(res, r.status, r.error) : sendJson(res, r.status, r.data),
+          );
+        return;
+      }
       if (!handleControl(method, pathname, res)) {
         sendApiError(res, 404, `Unknown mock control endpoint: ${method} ${pathname}`);
       }
@@ -658,6 +681,10 @@ export function createMockHandler({
     const segs = pathname.split("/").filter(Boolean);
     if (segs[0] === "v1" && segs[1] === "watchlists") {
       void handleWatchlists(method, segs, req, res);
+      return;
+    }
+
+    if (screenerRoutes.handle(method, segs, req, res)) {
       return;
     }
 

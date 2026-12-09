@@ -177,6 +177,13 @@ impl PollerHub {
         }
     }
 
+    /// True while the main window is hidden (or minimized) and tray mode keeps the
+    /// pollers running: the app is working in the background.
+    pub fn runs_hidden(&self) -> bool {
+        let inner = self.lock();
+        inner.window_hidden && inner.tray_mode
+    }
+
     pub fn is_paused(&self, kind: PollerKind) -> Option<bool> {
         self.lock().pollers.get(&kind).map(Poller::is_paused)
     }
@@ -286,6 +293,11 @@ mod tests {
         assert_eq!(hub.is_paused(PollerKind::Quotes), Some(true));
         advance(Duration::from_secs(30)).await;
         assert_eq!(quotes.load(Ordering::SeqCst), 2, "quotes paused again");
+
+        assert!(!hub.runs_hidden(), "hidden but tray mode off");
+        hub.set_tray_mode(true);
+        assert!(hub.runs_hidden());
+        hub.set_tray_mode(false);
 
         // Showing the window resumes quotes.
         hub.set_window_hidden(false);
