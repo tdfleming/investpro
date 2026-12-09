@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod app;
 pub mod live;
 pub mod market;
+pub mod omni;
 pub mod orders;
 pub mod session;
 pub mod watchlists;

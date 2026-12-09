@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::clearstreet::HttpClient;
 use crate::db::Db;
+use crate::omni::poller::OmniPoller;
 use crate::orders::reconcile::Reconciler;
 use crate::pollers::PollerHub;
 use crate::pollers::quotes::QuoteSubscriptions;
@@ -34,6 +35,8 @@ pub struct AppState {
     pub pollers: Arc<PollerHub>,
     /// What each view has on screen; read by the quote poller (P2-03).
     pub quotes: Arc<QuoteSubscriptions>,
+    /// Active Omni responses and their stored parts (P4-02, P4-03).
+    pub omni: Arc<OmniPoller>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

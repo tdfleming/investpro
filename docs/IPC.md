@@ -240,6 +240,30 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `omni_feedback` | `messageId: string, rating: 'up'\|'down', comment?: string` | `void` | `POST …/messages/{id}/feedback` |
 | `omni_action_to_drafts` | `responseId: string, actionId: string` | `OrderDraft[]` | Converts a stored PREFILL_ORDER (new) into drafts (`source:'omni'`). Modify/cancel variants return `{ kind:'modify'\|'cancel'; orderIds: string[] }` instead (see SAFETY.md §6). |
 
+As built (Phase 4):
+- Every Omni command needs a selected account (else `not_connected`) and uses it as
+  `account_id`. `omni_entitlement_status` reads that account's `omni.account_data` entry;
+  no entry → `enabled: false` (show consent rather than assume access).
+- `omni_enable` looks each key up in `GET …/entitlement-agreements` and sends one
+  `POST …/entitlements` per agreement (`agreement_id`, its `entitlement_codes`,
+  `account_ids: [selected]`). An unknown key → `validation` (`details.agreementKeys`).
+  `omni_agreements` returns `[]` when the API answers 404 (no signable agreements).
+- `omni_list_threads` / `omni_get_messages` return the first (latest) page of up to 100.
+  `omni_get_messages` drops assistant messages with outcome `merged` (the spec says to hide
+  them).
+- `omni_send`: `text` is sent exactly as typed; blank or over 8,000 characters →
+  `validation` (`details.text`). Not retried.
+- `omni_feedback`: `up` → score `1`, `down` → `-1`; a blank comment is omitted.
+- `omni_action_to_drafts`: NEW → a JSON **array** of `OrderDraft` (Rust generates each
+  `draftId`, uuid v7; fields the order type doesn't use are dropped; Omni's `id` and
+  `position_intent` are ignored). MODIFY / CANCEL → the `{ kind, orderIds }` **object**
+  (ids de-duplicated; an action for another account is refused). Any other action
+  (`open_chart`, …), an unknown action id, an unknown action type or a malformed order →
+  `validation` error with a user-facing `message`. When the response is no longer in
+  memory (the last 200 are kept) Rust re-reads it with `GET …/responses/{id}`. When Omni
+  names an instrument only by UUID, Rust looks up its symbol (`GET /v1/instruments/{id}`).
+  It never sends, cancels or replaces anything (SAFETY.md S-13).
+
 ### `commands/alerts.rs`
 `list_alerts() → AlertRule[]`, `save_alert(rule: AlertRuleInput) → AlertRule`,
 `delete_alert(id) → void`. Types in `DB_SCHEMA.md` (`alert_rules`).
@@ -276,13 +300,24 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `market-data` | `{ at: string; snapshots: MarketDataSnapshot[] }` | quote poller | `queryClient.setQueryData(['snapshot', id], …)` per snapshot. |
 | `position-update` | `{ at: string; balances: AccountBalances; positions: Position[] }` | portfolio poller | Update `['balances']`, `['positions']`. |
 | `order-update` | `{ at: string; accountId: number; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller (2 s while orders are open, else 30 s); reconciliation (on every unknown-order state change, for the selected account). Both build the same payload. `unknown` lists the account's `checking` and `not_found` rows and rows `found` in the last 5 min; `dismissed`/`resubmitted` rows are never listed. | Update `['orders','open',accountId]`, `['executions','today',accountId]` (fills since New York midnight), `['orders','unknown',accountId]`; announce status changes in the live region; invalidate `['orders','all',accountId]` when the open set changed. `accountId` keys the cache even when `open` is empty. |
-| `omni-response` | `{ responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string }` | Omni poller | Render parts; when `final` stop spinner. |
+| `omni-response` | `{ responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string; error?: { code: string; message: string } }` | Omni poller | Render parts; when `final` stop spinner. If `error` is present (only on a `final` event), show `error.message` (already a user-facing sentence). |
 | `market-status` | `{ at: string; isOpen: boolean; session: 'overnight'\|'pre_market'\|'regular'\|'after_hours'\|null; nextChange?: string }` | clock poller | Top-bar status; poll pacing. |
 | `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |
 | `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string }` | every poller | Status bar. |
 | `rate-limited` | `{ until: string }` | client | Banner. |
 | `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine | Highlight row, live region. (OS notification is sent from Rust.) |
 | `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+
+`omni-response` details (as built, Phase 4): `parts` are the API's parts unchanged
+(snake_case). Polls at 1 s, then ×1.5 up to 5 s; an event is emitted only when status,
+parts or `continuedInResponseId` changed, plus always for the final one. `steered` /
+`merged` with a continuation → `final: false` and `continuedInResponseId` set; events for
+the continuation's `responseId` follow at once (same `threadId`). An unknown API status is
+terminal and arrives as `"other"`. `error` codes: `execution_interrupted` (message "Omni was
+interrupted. Send your message again."), any other API failure code (message "Omni couldn't
+finish that answer. Try again."), `unavailable` (the response can't be read any more: 4xx,
+or a continuation loop; status `failed`), `timeout` (still not final after 15 min; polling
+stops; status `failed` if it was still running).
 
 The UI must call `unlisten()` for every `listen()` on unmount (wrap in a `useTauriEvent`
 hook in `src/lib/events.ts`).
