@@ -443,6 +443,15 @@ Not drawn on the canvas; build them from the same components:
   orders, or the order id) with its own "Open in replace" / "Review cancel…" button.
   Replace mode shows a "From Omni" badge and starts from Omni's values. A row whose order
   is no longer open reads "This order is no longer open." and its button is disabled.
+- Rows are checked before their button is enabled (SAFETY.md §6): a row waiting for
+  Rust reads "Checking the suggestion…", one waiting for open orders "Loading open
+  orders…", a mismatch "This suggestion no longer matches. Ask Omni again.", another
+  account "This suggestion is for account {n}. Switch to that account first.". Drafts and
+  targets are fetched only once the response is final.
+- An unknown or malformed action renders the muted line "Unsupported suggestion.".
+  Malformed parts are skipped; a part that still fails to render is replaced by "Omni's
+  answer couldn't be shown." (error boundary) without affecting the rest of the dock.
+- "Stop" shows `omni_cancel`'s error message under the indicator if it fails.
 - OPEN_SCREENER chip is `aria-disabled` with the tooltip "Screeners arrive in Phase 5".
 - OPEN_ENTITLEMENT_CONSENT renders a card "ACCOUNT ACCESS" with the action's `reason` and
   a "Review and enable…" button (it doesn't open the consent screen by itself).

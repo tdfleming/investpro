@@ -190,14 +190,36 @@ moment they arrive.
 | Action | What the app does | Gate after |
 |---|---|---|
 | `prefill_order` `action_type: NEW` | `omni_action_to_drafts` → drafts with `source:'omni'` loaded into the ticket batch. User must press Preview, then Submit. | Full §4 flow. Short checks apply (S-7). |
-| `prefill_order` `MODIFY` | Opens the ticket in replace mode for the named order with the suggested fields. | `preview_replace` → `submit_replace`. |
+| `prefill_order` `MODIFY` | Opens the ticket in replace mode for the named order with the suggested fields (string values only). | `preview_replace` → `submit_replace`. |
 | `prefill_order` `CANCEL` | Shows a card listing the orders; "Review cancel…" calls `cancel_order` per order. | Native dialog per cancel. |
+| any other `action_type` / malformed action | A neutral "Unsupported suggestion." line; never an order card. | — |
 | `open_chart` | `open_chart_window(symbol, …, timeframe→interval)` | none (read-only) |
 | `open_screener` | Navigates to `/screeners` with filters loaded, not run. | none |
 | `open_entitlement_consent` | Opens the consent screen. | Enabling calls `omni_enable` after the user presses "Enable". |
 
 Omni-originated drafts get a small "From Omni" badge in the batch and in the native
 dialog's order line (`… · from Omni`).
+
+**How MODIFY / CANCEL are checked (as built).** Neither sends anything by itself: replace
+still needs `preview_replace` → `submit_replace` (native dialog), cancel still needs
+`cancel_order` (native dialog). Before the card's button is enabled:
+
+- **Suggestion from a response polled this session** (it has a response id): once the
+  response is final, the UI calls `omni_action_to_drafts`. Rust refuses a response stored
+  under another account (or, after eviction, one whose thread isn't the selected
+  account's), refuses an action whose `account_id` is another account, and returns the
+  order ids. The button stays disabled unless the result is the same kind (`modify` /
+  `cancel`) and names that order. The suggested values for replace come from the part.
+- **Suggestion from thread history** (no response id: messages don't link to a response
+  Rust can read): the UI checks the action's `account_id` against the selected account
+  (CANCEL requires one; MODIFY may omit it, in which case the thread's account applies,
+  since history is only fetched for the selected account's threads). Another account →
+  disabled with "This suggestion is for account {n}. Switch to that account first."
+- In both cases the button stays disabled until the open orders have loaded and the
+  order is still open. Money and quantity fields must be strings: an action with a number
+  for any of them is "Unsupported suggestion." and never reaches the replace form.
+- Omni state is cleared on every account switch and session change (IPC.md
+  `omni_action_to_drafts` § Account scoping), so a suggestion can't outlive its account.
 
 ---
 
