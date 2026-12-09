@@ -24,9 +24,14 @@ use super::{dec, dec_opt, lenient_datetime};
 /// `InstrumentFundamentals`. Every field is optional in the spec.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fundamentals {
-    /// Average daily volume over 30 days (a share count, JSON integer in the spec).
-    #[serde(default)]
-    pub average_volume: Option<i64>,
+    /// Average daily volume over 30 days. A JSON integer in the spec; read as a whole
+    /// number and sent to the UI as a string like every other quantity.
+    #[serde(
+        default,
+        deserialize_with = "int_or_string_opt",
+        serialize_with = "dec_opt::serialize"
+    )]
+    pub average_volume: Option<Decimal>,
     #[serde(default, with = "dec_opt")]
     pub beta: Option<Decimal>,
     #[serde(default)]
@@ -186,6 +191,24 @@ impl<'de> Deserialize<'de> for StatementPeriod {
             accepted_date: header.accepted_date,
             values,
         })
+    }
+}
+
+/// A JSON integer (or decimal string) → `Decimal`. Non-integer JSON numbers are refused
+/// rather than read through a float.
+fn int_or_string_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>, D::Error> {
+    match Option::<Value>::deserialize(d)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .map(Decimal::from)
+            .or_else(|| n.as_u64().map(Decimal::from))
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("expected a whole number")),
+        Some(Value::String(s)) => parse_decimal(&s)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom("expected a decimal string")),
+        Some(_) => Err(serde::de::Error::custom("expected a number")),
     }
 }
 
@@ -376,7 +399,7 @@ mod tests {
     fn parses_fundamentals_and_keeps_decimal_text() {
         let f: Vec<Fundamentals> = data_of_all("research_fundamentals");
         let f = &f[0];
-        assert_eq!(f.average_volume, Some(76_000_000));
+        assert_eq!(f.average_volume, Some(Decimal::from(76_000_000)));
         assert_eq!(
             f.dividend_yield.map(|d| d.to_string()).as_deref(),
             Some("0.005")
@@ -389,12 +412,24 @@ mod tests {
         // Money goes to the UI as strings, never numbers.
         assert_eq!(v["fifty_two_week_high"], json!("230.00"));
         assert_eq!(v["beta"], json!("1.20"));
+        // The volume arrives as a JSON integer but leaves as a string.
+        assert_eq!(v["average_volume"], json!("76000000"));
+    }
+
+    #[test]
+    fn average_volume_refuses_fractional_json_numbers() {
+        let r: Result<Fundamentals, _> = serde_json::from_value(json!({ "average_volume": 1.5 }));
+        assert!(r.is_err());
+        let f: Fundamentals =
+            serde_json::from_value(json!({ "average_volume": "120" })).expect("parses");
+        assert_eq!(f.average_volume, Some(Decimal::from(120)));
     }
 
     #[test]
     fn fundamentals_all_null_parses() {
         let f: Fundamentals = serde_json::from_value(json!({ "beta": null })).expect("parses");
         assert_eq!(f.beta, None);
+        assert_eq!(f.average_volume, None);
         assert_eq!(f.sector, None);
     }
 
