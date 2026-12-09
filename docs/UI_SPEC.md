@@ -384,6 +384,22 @@ Not drawn on the canvas; build them from the same components:
   type (price above / price below / % move / position P&L), value, repeat once/every
   time. Fired alerts use the OS notification and a row highlight.
 
+  **As built (P5-03)** — `src/features/alerts/`: a muted line under the title: "Alerts are
+  checked while InvestPro is running. Turn on tray mode in Settings to keep them running
+  after you close the window." Table (caption "Alert rules", comfortable density):
+  SYMBOL (mono, `white-space: pre`; "Portfolio" for a portfolio P&L rule), CONDITION
+  ("Price above 215.00 · Once", "Moves 5% from previous close · Every time",
+  "P&L below −$500.00 · Once"), STATUS badge (On `gain`, Off `neutral`, Fired `info` = a
+  `once` rule that fired and turned itself off), LAST FIRED ("Dec 8 14:02:31 · 215.10" or
+  "—"), then row buttons "Edit", "Turn off"/"Turn on", "Delete" (aria-labels name the rule,
+  e.g. "Delete alert: AAPL Price above 215.00"; delete has no confirm). Empty: "No alerts
+  yet. Get notified when a price or P&L crosses a line." + "New alert". The form (Card
+  "New alert" / "Edit alert"): Type select (5 kinds: the two P&L directions are separate),
+  Symbol search (price / % kinds) or Position select ("Whole portfolio" + held positions,
+  P&L kinds), value (label "Price" / "Move (%)" / "P&L ($)", negative allowed only for
+  P&L), Repeat segmented Once / Every time, "Save alert" / "Cancel". On `alert-fired` the
+  message is announced in the polite live region and the row gets `--live-soft` for 10 s.
+
 ### 5.7 Option instruction (dialog in the main window, then native confirm)
 - Form: contract (read-only OSI), type radio: Exercise / Do not exercise / Contrary
   exercise, quantity (≤ held). Button "Review instruction…" → `submit_option_instruction`
@@ -472,6 +488,14 @@ density compact/comfortable, default order type, default TIF), Polling (show int
 read-only in v1), Notifications (alerts on/off, expiry-day reminders on/off, tray mode
 on/off), Omni (access status, opt-out), About (version, build profile, "Open logs
 folder").
+
+**As built (P5-03, P5-04)**: Notifications card with two checkboxes: "Show a desktop
+notification when an alert fires" (`notificationsAlerts`) and "Keep running in the tray
+when the window is closed" (`trayMode`) with the hint "Quotes and positions keep updating
+in the background so alerts still fire. Use the tray icon to show InvestPro again or
+quit." Expiry-day reminders join this card in P6-05. Tray menu items: "Show InvestPro",
+"Quit"; tooltip "InvestPro". Notification title "InvestPro alert", body = the alert
+message (e.g. "AAPL is at 215.10, above 215.00.").
 
 ---
 
