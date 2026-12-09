@@ -94,6 +94,13 @@ struct State {
     lookups: usize,
     fail_from: Option<(usize, AppError)>,
     calls: Vec<RecordedCall>,
+    /// Served by `GET /v1/market-data/snapshot` (matched by `instrument_ids`).
+    snapshots: Vec<Value>,
+    /// `(instrument id or symbol, LocateRate)` served by `GET /v1/locates/rates/{id}`;
+    /// anything else answers 404 (no cached rate).
+    borrow_rates: Vec<(String, Value)>,
+    /// When set, snapshot and borrow-rate GETs fail with this error.
+    market_facts_error: Option<AppError>,
 }
 
 /// Runs right before a guarded request would leave the "client" (before its precheck).
@@ -206,6 +213,9 @@ impl FakeApi {
                 lookups: 0,
                 fail_from: None,
                 calls: vec![],
+                snapshots: vec![],
+                borrow_rates: vec![],
+                market_facts_error: None,
             }),
             before_guarded_send: None,
             during_preview: None,
@@ -279,6 +289,41 @@ impl FakeApi {
     }
     pub fn set_positions(&self, positions: Vec<Value>) {
         self.st().positions = positions;
+    }
+    /// Adds (or replaces, by id) an instrument.
+    pub fn with_instrument(self, inst: Value) -> Self {
+        {
+            let mut st = self.st();
+            st.instruments.retain(|i| i["id"] != inst["id"]);
+            st.instruments.push(inst);
+        }
+        self
+    }
+    /// Balances from `tests/fixtures/balances.json` (e.g. `"CashAccountBalances"`).
+    pub fn with_balances(self, example: &str) -> Self {
+        self.st().balances = fixture("balances", example);
+        self
+    }
+    /// A snapshot for `instrument_id` with this `short_sale_restricted` (Rule 201).
+    pub fn with_snapshot(self, instrument_id: &str, short_sale_restricted: Option<bool>) -> Self {
+        let mut v = fixture("snapshot", "Snapshots")[0].clone();
+        v["instrument_id"] = json!(instrument_id);
+        v["short_sale_restricted"] = json!(short_sale_restricted);
+        self.st().snapshots.push(v);
+        self
+    }
+    /// A cached borrow rate (`rate` is the spec's fraction, e.g. "0.0030" = 0.30 %).
+    pub fn with_borrow_rate(self, instrument_id: &str, rate: &str) -> Self {
+        self.st().borrow_rates.push((
+            instrument_id.to_string(),
+            json!({ "instrument_id": instrument_id, "rate": rate, "as_of": "2026-12-09T14:00:00Z" }),
+        ));
+        self
+    }
+    /// Snapshot and borrow-rate GETs fail with `e`.
+    pub fn fail_market_facts(self, e: AppError) -> Self {
+        self.st().market_facts_error = Some(e);
+        self
     }
     pub fn set_open_orders(&self, orders: Vec<Value>) {
         self.st().open_orders = orders;
@@ -616,6 +661,35 @@ impl ClearStreetApi for FakeApi {
                 match found {
                     Some(i) => Ok(env(i, 200)),
                     None => Err(AppError::api("Instrument not found").with_http_status(404)),
+                }
+            }
+            ["v1", "market-data", "snapshot"] => {
+                let st = self.st();
+                if let Some(e) = &st.market_facts_error {
+                    return Err(e.clone());
+                }
+                let ids: Vec<String> = query
+                    .iter()
+                    .find(|(k, _)| *k == "instrument_ids")
+                    .map(|(_, v)| v.split(',').map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let found: Vec<Value> = st
+                    .snapshots
+                    .iter()
+                    .filter(|s| ids.iter().any(|id| s["instrument_id"].as_str() == Some(id)))
+                    .cloned()
+                    .collect();
+                Ok(env(Value::Array(found), 200))
+            }
+            ["v1", "locates", "rates", seg] => {
+                let key = decode(seg);
+                let st = self.st();
+                if let Some(e) = &st.market_facts_error {
+                    return Err(e.clone());
+                }
+                match st.borrow_rates.iter().find(|(id, _)| *id == key) {
+                    Some((_, rate)) => Ok(env(rate.clone(), 200)),
+                    None => Err(AppError::api("No rate cached").with_http_status(404)),
                 }
             }
             _ => panic!("FakeApi: unexpected GET {path}"),
