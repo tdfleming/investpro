@@ -374,15 +374,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        // Single instance: must be the first plugin (the plugin runs in registration
-        // order). A second launch exits at once; the running app shows and focuses its
-        // main window (also when it was hidden to the tray). The second launch's argv and
-        // cwd are ignored and never logged.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            tracing::info!("another launch was started; showing the running window");
-            tray::show_main(app);
-        }))
+    let builder = tauri::Builder::default();
+    // Single instance, **prod build only**: the guard is keyed on the app identifier,
+    // which the mock and prod builds share, so in every build it would let a prod window
+    // in the tray swallow `pnpm tauri dev` (the user would land on prod thinking it's the
+    // mock) and make two dev worktrees block each other. Mock/dev builds never block each
+    // other or prod. It must be the first plugin (plugins run in registration order). A
+    // second prod launch exits at once; the running app shows and focuses its main window
+    // (also when hidden to the tray). The second launch's argv and cwd are ignored and
+    // never logged.
+    #[cfg(feature = "prod")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        tracing::info!("another launch was started; showing the running window");
+        tray::show_main(app);
+    }));
+    builder
         // Plugins are used from Rust only. None of their permissions are granted to a
         // webview (capabilities/main.json): dialogs must come from the core so the UI
         // can't fake or skip a confirm, notifications come from the alerts engine, and

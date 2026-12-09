@@ -450,6 +450,12 @@ type Settings = {
 ```
 `liveTrading` is deliberately **not** in Settings.
 
+**Single instance (prod build only).** In the `prod` build a second launch exits and the
+running app shows and focuses its main window (also from the tray). Mock/dev builds have
+no guard: they share the app identifier with prod, so a guard there would make
+`pnpm tauri dev` focus a running prod app instead, or make two dev worktrees block each
+other.
+
 `trayMode` (as built, P5-04): on → a tray / menu-bar icon with "Show InvestPro" and
 "Quit"; closing the main window hides it instead of closing, and the pollers keep
 running while it is hidden (so alerts fire). While the main window is hidden (to the

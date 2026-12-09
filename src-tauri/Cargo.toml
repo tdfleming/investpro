@@ -11,8 +11,9 @@ name = "investpro_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# Production build profile: points the client at api.clearstreet.com (task P0-03).
-prod = []
+# Production build profile: points the client at api.clearstreet.com (task P0-03). It
+# also turns on the single-instance guard (mock/dev builds never block each other or prod).
+prod = ["dep:tauri-plugin-single-instance"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -23,8 +24,9 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
 tauri-plugin-notification = "2"
-# One running instance (a second launch focuses the first). User-approved 2026-12-08.
-tauri-plugin-single-instance = "2"
+# One running instance (a second launch focuses the first); prod builds only (see the
+# `prod` feature). User-approved 2026-12-08.
+tauri-plugin-single-instance = { version = "2", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "http2", "charset"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
