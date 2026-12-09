@@ -12,6 +12,15 @@
 //! exactly as ClearStreet sent them (JSON values), so a part type or action this app
 //! doesn't know yet never breaks polling.
 //!
+//! Every response is tracked under the account that was selected when it was sent, and
+//! that account travels in each `omni-response` event (`accountId`) and in the store. When
+//! the selected account changes, or the session leaves `Connected` (forget, lock, 401),
+//! [`OmniPoller::observe_session`] drops every active poll and the whole store; a pasted
+//! API key does the same through [`OmniPoller::clear`]. A poll already in flight when that
+//! happens is discarded (nothing stored, nothing emitted). Because pollers only pause
+//! while the session is not connected, which clears everything, [`MAX_LIFETIME`] never
+//! counts paused time.
+//!
 //! The poller itself is one hub poller (`PollerKind::Omni`, see `pollers/omni.rs`): it gets
 //! pause/resume, `poller-health` and error backoff from the scheduler. Its cadence is the
 //! time until the next response is due, or [`IDLE_INTERVAL`] when nothing is active.
@@ -28,6 +37,7 @@ use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{OmniError, ResponseStatus};
 use crate::commands::watchlists::id_segment;
 use crate::error::{AppError, ErrorKind};
+use crate::session::SessionState;
 
 /// First poll after a response starts.
 pub const FIRST_DELAY: Duration = Duration::from_secs(1);
@@ -112,6 +122,8 @@ pub struct OmniEventError {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OmniResponseEvent {
+    /// The account the response was sent for (the UI drops events for other accounts).
+    pub account_id: i64,
     pub response_id: String,
     pub thread_id: String,
     pub status: ResponseStatus,
@@ -129,6 +141,9 @@ pub type OmniEmitter = Arc<dyn Fn(&OmniResponseEvent) + Send + Sync>;
 /// What `omni_action_to_drafts` needs from a response.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredResponse {
+    /// The account selected when the response was sent (or, for a store miss, the account
+    /// whose thread list contains the response's thread).
+    pub account_id: i64,
     pub thread_id: String,
     pub parts: Vec<Value>,
 }
@@ -176,6 +191,11 @@ impl ResponseStore {
     pub fn is_empty(&self) -> bool {
         self.lock().is_empty()
     }
+
+    /// Drops every stored response.
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
 }
 
 /// What was last emitted for a response (to emit only on change).
@@ -188,6 +208,7 @@ struct Emitted {
 
 #[derive(Debug, Clone)]
 struct Active {
+    account_id: i64,
     response_id: String,
     thread_id: String,
     delay: Duration,
@@ -199,8 +220,9 @@ struct Active {
 }
 
 impl Active {
-    fn new(response_id: String, thread_id: String, now: Instant) -> Self {
+    fn new(account_id: i64, response_id: String, thread_id: String, now: Instant) -> Self {
         Self {
+            account_id,
             response_id,
             thread_id,
             delay: FIRST_DELAY,
@@ -222,6 +244,7 @@ impl Active {
             None => (ResponseStatus::Failed, vec![]),
         };
         OmniResponseEvent {
+            account_id: self.account_id,
             response_id: self.response_id.clone(),
             thread_id: self.thread_id.clone(),
             status,
@@ -291,6 +314,7 @@ fn apply_snapshot(
     store.insert(
         &a.response_id,
         StoredResponse {
+            account_id: a.account_id,
             thread_id: thread_id.clone(),
             parts: parts.clone(),
         },
@@ -310,6 +334,7 @@ fn apply_snapshot(
     );
 
     let mut event = OmniResponseEvent {
+        account_id: a.account_id,
         response_id: a.response_id.clone(),
         thread_id: thread_id.clone(),
         status: snapshot.status,
@@ -335,6 +360,7 @@ fn apply_snapshot(
             Next::Done
         } else {
             Next::Continue(Active {
+                account_id: a.account_id,
                 response_id: next_id,
                 thread_id,
                 delay: FIRST_DELAY,
@@ -369,9 +395,21 @@ fn apply_snapshot(
     (next, event)
 }
 
+/// Active polls plus what scopes them. One lock so a clear and a poll's result can't
+/// interleave.
+#[derive(Default)]
+struct Tracked {
+    active: Vec<Active>,
+    /// Bumped by every [`OmniPoller::clear`]; a poll started under an older generation is
+    /// discarded when it returns.
+    generation: u64,
+    /// The selected account last seen by [`OmniPoller::observe_session`].
+    session_account: Option<i64>,
+}
+
 /// Tracks active responses and the parts store; polled by the hub's Omni poller.
 pub struct OmniPoller {
-    active: Mutex<Vec<Active>>,
+    tracked: Mutex<Tracked>,
     store: ResponseStore,
     emit: OmniEmitter,
 }
@@ -379,44 +417,96 @@ pub struct OmniPoller {
 impl OmniPoller {
     pub fn new(emit: OmniEmitter) -> Self {
         Self {
-            active: Mutex::new(Vec::new()),
+            tracked: Mutex::new(Tracked::default()),
             store: ResponseStore::new(STORE_CAPACITY),
             emit,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<Active>> {
+    fn lock(&self) -> MutexGuard<'_, Tracked> {
         // Plain data; recovering from poisoning keeps polling working.
-        self.active.lock().unwrap_or_else(|p| p.into_inner())
+        self.tracked.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn store(&self) -> &ResponseStore {
         &self.store
     }
 
-    /// Starts polling `response_id` (first poll after [`FIRST_DELAY`]). Already tracked →
-    /// nothing changes. Call `PollerHub::trigger(PollerKind::Omni)` afterwards so the
-    /// poller picks up the new cadence.
-    pub fn track(&self, response_id: &str, thread_id: &str) {
-        let mut active = self.lock();
-        if active.iter().any(|a| a.response_id == response_id) {
+    /// Starts polling `response_id` for `account_id` (first poll after [`FIRST_DELAY`]).
+    /// Already tracked → nothing changes. Call `PollerHub::trigger(PollerKind::Omni)`
+    /// afterwards so the poller picks up the new cadence.
+    pub fn track(&self, response_id: &str, thread_id: &str, account_id: i64) {
+        let mut tracked = self.lock();
+        if tracked.active.iter().any(|a| a.response_id == response_id) {
             return;
         }
-        active.push(Active::new(
+        tracked.active.push(Active::new(
+            account_id,
             response_id.to_string(),
             thread_id.to_string(),
             Instant::now(),
         ));
     }
 
+    /// The account a response is being polled for, if it is being polled.
+    pub fn tracked_account(&self, response_id: &str) -> Option<i64> {
+        self.lock()
+            .active
+            .iter()
+            .find(|a| a.response_id == response_id)
+            .map(|a| a.account_id)
+    }
+
+    /// Drops every active poll and every stored response (account switch, session ended,
+    /// API key pasted). A poll in flight is discarded when it returns.
+    pub fn clear(&self) {
+        let mut tracked = self.lock();
+        tracked.active.clear();
+        tracked.generation = tracked.generation.wrapping_add(1);
+        // Under the same lock, so a poll can't store a result after this.
+        self.store.clear();
+    }
+
+    /// Called on every session state change: a different selected account, or any state
+    /// other than `Connected`, clears everything ([`OmniPoller::clear`]).
+    pub fn observe_session(&self, state: &SessionState) {
+        let changed = {
+            let mut tracked = self.lock();
+            match state {
+                SessionState::Connected {
+                    selected_account_id,
+                    ..
+                } => {
+                    let changed = tracked
+                        .session_account
+                        .is_some_and(|a| a != *selected_account_id);
+                    tracked.session_account = Some(*selected_account_id);
+                    changed
+                }
+                _ => {
+                    tracked.session_account = None;
+                    true
+                }
+            }
+        };
+        if changed {
+            self.clear();
+        }
+    }
+
     /// Response ids being polled (tests, diagnostics).
     pub fn active_ids(&self) -> Vec<String> {
-        self.lock().iter().map(|a| a.response_id.clone()).collect()
+        self.lock()
+            .active
+            .iter()
+            .map(|a| a.response_id.clone())
+            .collect()
     }
 
     /// The hub's cadence: time until the next response is due, or [`IDLE_INTERVAL`].
     pub fn cadence(&self, now: Instant) -> Duration {
         self.lock()
+            .active
             .iter()
             .map(|a| a.next_due.saturating_duration_since(now))
             .min()
@@ -426,15 +516,16 @@ impl OmniPoller {
 
     /// Polls every response that is due, emits events, and updates the active set.
     /// Returns the first error met (after handling every due response) so the hub shows
-    /// `backing_off` and slows down; transient errors keep the response active.
+    /// `backing_off` and slows down; transient errors keep the response active. If the
+    /// poller is cleared while a poll is in flight, the rest of the run is discarded.
     pub async fn poll_due(&self, api: &dyn ClearStreetApi) -> Result<(), AppError> {
         let now = Instant::now();
         let mut due: Vec<Active> = Vec::new();
         let mut expired: Vec<Active> = Vec::new();
-        {
-            let mut active = self.lock();
-            let mut keep = Vec::with_capacity(active.len());
-            for a in active.drain(..) {
+        let generation = {
+            let mut tracked = self.lock();
+            let mut keep = Vec::with_capacity(tracked.active.len());
+            for a in tracked.active.drain(..) {
                 if now.saturating_duration_since(a.started) > MAX_LIFETIME {
                     expired.push(a);
                 } else if a.next_due <= now {
@@ -443,8 +534,9 @@ impl OmniPoller {
                     keep.push(a);
                 }
             }
-            *active = keep;
-        }
+            tracked.active = keep;
+            tracked.generation
+        };
 
         for a in expired {
             tracing::warn!(response_id = %a.response_id, "omni response gave up after the time limit");
@@ -459,9 +551,17 @@ impl OmniPoller {
         let mut back: Vec<Active> = Vec::new();
         while let Some(mut a) = queue.pop_front() {
             let polled_at = Instant::now();
-            match fetch_response(api, &a.response_id).await {
+            let result = fetch_response(api, &a.response_id).await;
+            let tracked = self.lock();
+            if tracked.generation != generation {
+                // Cleared (account switch, session change) while this poll was in flight.
+                tracing::debug!(response_id = %a.response_id, "omni poll discarded after a session change");
+                return Ok(());
+            }
+            match result {
                 Ok(snapshot) => {
                     let (next, event) = apply_snapshot(a, snapshot, &self.store, polled_at);
+                    drop(tracked);
                     if let Some(event) = event {
                         (self.emit)(&event);
                     }
@@ -473,6 +573,7 @@ impl OmniPoller {
                     }
                 }
                 Err(err) if is_permanent(&err) => {
+                    drop(tracked);
                     tracing::warn!(
                         response_id = %a.response_id,
                         kind = ?err.kind,
@@ -486,6 +587,7 @@ impl OmniPoller {
                     first_error.get_or_insert(err);
                 }
                 Err(err) => {
+                    drop(tracked);
                     // Network, 5xx, 429, 401: try again later (the hub backs off and a
                     // 401 pauses every poller until the session reconnects).
                     tracing::debug!(response_id = %a.response_id, kind = ?err.kind, "omni poll failed");
@@ -498,10 +600,16 @@ impl OmniPoller {
         }
 
         if !back.is_empty() {
-            let mut active = self.lock();
-            for a in back {
-                if !active.iter().any(|x| x.response_id == a.response_id) {
-                    active.push(a);
+            let mut tracked = self.lock();
+            if tracked.generation == generation {
+                for a in back {
+                    if !tracked
+                        .active
+                        .iter()
+                        .any(|x| x.response_id == a.response_id)
+                    {
+                        tracked.active.push(a);
+                    }
                 }
             }
         }
@@ -518,6 +626,7 @@ mod tests {
     use crate::omni::fake::OmniFake;
     use serde_json::json;
 
+    const ACCOUNT: i64 = 19816;
     const THREAD: &str = "019dbae9-73b3-7fe0-bd14-25fe57e91475";
     const R1: &str = "019dbae9-73b4-7760-a947-8b4bcab57c49";
     const R2: &str = "019dbaec-8dd3-7fa3-89d0-5303609f125f";
@@ -581,7 +690,7 @@ mod tests {
         let poller = OmniPoller::new(emit);
         let api = OmniFake::new().get(&path(R1), snap(R1, "running", thinking()));
         let start = Instant::now();
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         assert_eq!(poller.cadence(start), FIRST_DELAY);
         let mut gaps = vec![];
         let mut last = start;
@@ -608,7 +717,7 @@ mod tests {
             .get(&path(R1), snap(R1, "running", thinking()))
             .get(&path(R1), snap(R1, "running", thinking()))
             .get(&path(R1), snap(R1, "succeeded", prefill()));
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         let results = drive(&poller, &api, 10).await;
         assert!(results.iter().all(Result::is_ok));
         assert!(poller.active_ids().is_empty(), "stopped on succeeded");
@@ -655,7 +764,7 @@ mod tests {
             json!({ "id": R1, "thread_id": THREAD, "status": "failed",
                     "error": { "code": "execution_interrupted", "message": "worker restarted" } }),
         );
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         drive(&poller, &api, 3).await;
         let events = events.lock().expect("lock").clone();
         assert_eq!(events.len(), 1);
@@ -680,7 +789,7 @@ mod tests {
             json!({ "id": R1, "thread_id": THREAD, "status": "failed",
                     "error": { "code": "model_error", "message": "internal detail" } }),
         );
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         drive(&poller, &api, 3).await;
         let e = events.lock().expect("lock")[0].clone();
         assert_eq!(e.error.expect("error").message, FAILED_MESSAGE);
@@ -693,7 +802,7 @@ mod tests {
         let api = OmniFake::new()
             .get(&path(R1), snap(R1, "running", thinking()))
             .get(&path(R1), snap(R1, "canceled", thinking()));
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         drive(&poller, &api, 5).await;
         let events = events.lock().expect("lock").clone();
         let last = events.last().expect("event");
@@ -708,7 +817,7 @@ mod tests {
         let (emit, events) = recorder();
         let poller = OmniPoller::new(emit);
         let api = OmniFake::new().get(&path(R1), snap(R1, "archived", json!([])));
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         drive(&poller, &api, 3).await;
         let e = events.lock().expect("lock")[0].clone();
         assert_eq!(e.status, ResponseStatus::Other);
@@ -729,7 +838,7 @@ mod tests {
                 )
                 .get(&path(R2), snap(R2, "running", thinking()))
                 .get(&path(R2), snap(R2, "succeeded", prefill()));
-            poller.track(R1, THREAD);
+            poller.track(R1, THREAD, ACCOUNT);
             advance(FIRST_DELAY).await;
             poller.poll_due(&api).await.expect("ok");
             // R1's poll and R2's first poll happen in the same run.
@@ -760,7 +869,7 @@ mod tests {
         let (emit, events) = recorder();
         let poller = OmniPoller::new(emit);
         let api = OmniFake::new().get(&path(R1), snap(R1, "steered", json!([])));
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         drive(&poller, &api, 3).await;
         let e = events.lock().expect("lock")[0].clone();
         assert!(e.is_final);
@@ -775,7 +884,7 @@ mod tests {
         let api = OmniFake::new()
             .get(&path(R1), json!({ "id": R1, "thread_id": THREAD, "status": "merged", "continued_in_response_id": R2 }))
             .get(&path(R2), json!({ "id": R2, "thread_id": THREAD, "status": "merged", "continued_in_response_id": R1 }));
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         advance(FIRST_DELAY).await;
         poller.poll_due(&api).await.expect("ok");
         assert_eq!(api.calls().len() as u32, MAX_HOPS + 1);
@@ -793,7 +902,7 @@ mod tests {
             .get_err(&path(R1), AppError::network("down"))
             .get_err(&path(R1), AppError::server())
             .get(&path(R1), snap(R1, "succeeded", prefill()));
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         let results = drive(&poller, &api, 5).await;
         assert_eq!(results.len(), 3);
         assert!(results[0].is_err() && results[1].is_err() && results[2].is_ok());
@@ -805,7 +914,7 @@ mod tests {
             &path(R1),
             AppError::api("Resource not found").with_http_status(404),
         );
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         let results = drive(&poller, &api, 5).await;
         assert_eq!(results.len(), 1);
         assert!(results[0].is_err());
@@ -822,7 +931,7 @@ mod tests {
         let (emit, events) = recorder();
         let poller = OmniPoller::new(emit);
         let api = OmniFake::new().get_err(&path(R1), AppError::unauthorized());
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         advance(FIRST_DELAY).await;
         assert!(poller.poll_due(&api).await.is_err());
         assert_eq!(poller.active_ids(), vec![R1.to_string()]);
@@ -834,7 +943,7 @@ mod tests {
         let (emit, events) = recorder();
         let poller = OmniPoller::new(emit);
         let api = OmniFake::new().get(&path(R1), snap(R1, "running", thinking()));
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
         advance(FIRST_DELAY).await;
         poller.poll_due(&api).await.expect("ok");
         advance(MAX_LIFETIME).await;
@@ -850,8 +959,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tracking_twice_is_a_no_op() {
         let poller = OmniPoller::new(recorder().0);
-        poller.track(R1, THREAD);
-        poller.track(R1, THREAD);
+        poller.track(R1, THREAD, ACCOUNT);
+        poller.track(R1, THREAD, ACCOUNT);
         assert_eq!(poller.active_ids().len(), 1);
     }
 
@@ -862,6 +971,7 @@ mod tests {
             store.insert(
                 &format!("r{i}"),
                 StoredResponse {
+                    account_id: ACCOUNT,
                     thread_id: "t".into(),
                     parts: vec![json!(i)],
                 },
@@ -873,6 +983,7 @@ mod tests {
         store.insert(
             "r2",
             StoredResponse {
+                account_id: ACCOUNT,
                 thread_id: "t".into(),
                 parts: vec![],
             },
@@ -880,6 +991,7 @@ mod tests {
         store.insert(
             "r5",
             StoredResponse {
+                account_id: ACCOUNT,
                 thread_id: "t".into(),
                 parts: vec![],
             },
@@ -887,5 +999,139 @@ mod tests {
         assert!(store.get("r2").is_some());
         assert!(store.get("r3").is_none());
         assert_eq!(STORE_CAPACITY, 200);
+    }
+
+    fn connected(account_id: i64) -> SessionState {
+        SessionState::Connected {
+            host: "localhost:4011".into(),
+            build: "mock".into(),
+            account_ids: vec![ACCOUNT, 22070],
+            selected_account_id: account_id,
+            key_expires_at: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_and_store_carry_the_account() {
+        let (emit, events) = recorder();
+        let poller = OmniPoller::new(emit);
+        let api = OmniFake::new().get(&path(R1), snap(R1, "succeeded", prefill()));
+        poller.track(R1, THREAD, ACCOUNT);
+        assert_eq!(poller.tracked_account(R1), Some(ACCOUNT));
+        assert_eq!(poller.tracked_account(R2), None);
+        drive(&poller, &api, 3).await;
+        let e = events.lock().expect("lock")[0].clone();
+        assert_eq!(e.account_id, ACCOUNT);
+        assert_eq!(
+            serde_json::to_value(&e).expect("json")["accountId"],
+            json!(ACCOUNT)
+        );
+        assert_eq!(poller.store().get(R1).expect("stored").account_id, ACCOUNT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn switching_account_or_leaving_connected_clears_polls_and_store() {
+        let (emit, events) = recorder();
+        let poller = OmniPoller::new(emit);
+        poller.observe_session(&connected(ACCOUNT));
+        let api = OmniFake::new()
+            .get(&path(R1), snap(R1, "succeeded", prefill()))
+            .get(&path(R2), snap(R2, "running", thinking()));
+        poller.track(R1, THREAD, ACCOUNT);
+        drive(&poller, &api, 3).await;
+        poller.track(R2, THREAD, ACCOUNT);
+        assert!(poller.store().get(R1).is_some());
+
+        // Same account again (e.g. an unrelated session event): nothing is dropped.
+        poller.observe_session(&connected(ACCOUNT));
+        assert_eq!(poller.active_ids(), vec![R2.to_string()]);
+
+        poller.observe_session(&connected(22070));
+        assert!(poller.active_ids().is_empty(), "active polls dropped");
+        assert!(poller.store().is_empty(), "stored parts dropped");
+        let before = events.lock().expect("lock").len();
+        advance(Duration::from_secs(30)).await;
+        poller.poll_due(&api).await.expect("ok");
+        assert_eq!(
+            events.lock().expect("lock").len(),
+            before,
+            "nothing emitted after"
+        );
+
+        for state in [
+            SessionState::NoKey,
+            SessionState::Locked,
+            SessionState::Expired,
+            SessionState::NeedsPassphrase,
+        ] {
+            poller.observe_session(&connected(ACCOUNT));
+            poller.track(R1, THREAD, ACCOUNT);
+            poller.store().insert(
+                R1,
+                StoredResponse {
+                    account_id: ACCOUNT,
+                    thread_id: THREAD.into(),
+                    parts: vec![],
+                },
+            );
+            poller.observe_session(&state);
+            assert!(poller.active_ids().is_empty(), "{state:?}");
+            assert!(poller.store().is_empty(), "{state:?}");
+        }
+
+        // A pasted key clears explicitly.
+        poller.track(R1, THREAD, ACCOUNT);
+        poller.clear();
+        assert!(poller.active_ids().is_empty() && poller.store().is_empty());
+    }
+
+    /// A ClearStreet fake that clears the poller while a poll is in flight.
+    struct ClearingApi {
+        inner: OmniFake,
+        poller: std::sync::OnceLock<Arc<OmniPoller>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ClearStreetApi for ClearingApi {
+        async fn get_json(
+            &self,
+            path: &str,
+            query: &[(&str, String)],
+        ) -> Result<crate::clearstreet::envelope::Envelope<Value>, AppError> {
+            if let Some(p) = self.poller.get() {
+                p.clear();
+            }
+            self.inner.get_json(path, query).await
+        }
+
+        async fn send_json(
+            &self,
+            method: reqwest::Method,
+            path: &str,
+            body: Option<Value>,
+            guard: Option<&crate::safety::TradingGuard<'_>>,
+            timeout: Duration,
+        ) -> Result<crate::clearstreet::envelope::Envelope<Value>, AppError> {
+            self.inner
+                .send_json(method, path, body, guard, timeout)
+                .await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_poll_in_flight_during_a_clear_is_discarded() {
+        let (emit, events) = recorder();
+        let poller = Arc::new(OmniPoller::new(emit));
+        let api = ClearingApi {
+            inner: OmniFake::new().get(&path(R1), snap(R1, "running", prefill())),
+            poller: std::sync::OnceLock::new(),
+        };
+        assert!(api.poller.set(poller.clone()).is_ok());
+        poller.track(R1, THREAD, ACCOUNT);
+        advance(FIRST_DELAY).await;
+        poller.poll_due(&api).await.expect("ok");
+        assert!(events.lock().expect("lock").is_empty(), "nothing emitted");
+        assert!(poller.store().is_empty(), "nothing stored");
+        assert!(poller.active_ids().is_empty(), "not re-tracked");
     }
 }

@@ -7,8 +7,8 @@
 use tauri::State;
 
 use crate::clearstreet::models::{EntitlementAgreementResource, Message, Thread};
-use crate::error::AppError;
-use crate::omni::actions::{ActionResult, action_to_drafts};
+use crate::error::{AppError, ErrorKind};
+use crate::omni::actions::{ActionResult, OTHER_ACCOUNT_MESSAGE, action_to_drafts};
 use crate::omni::{self, EntitlementStatus, SendResult};
 use crate::pollers::PollerKind;
 use crate::state::AppState;
@@ -75,14 +75,31 @@ pub async fn omni_send(
 ) -> Result<SendResult, AppError> {
     let account_id = selected_account(&state)?;
     let sent = omni::send(state.api.as_ref(), account_id, thread_id.as_deref(), &text).await?;
-    state.omni.track(&sent.response_id, &sent.thread_id);
-    state.pollers.trigger(PollerKind::Omni);
+    // The account changed while sending: don't poll the answer under the new account (the
+    // UI drops this result too).
+    if state.session.selected_account_id() == Some(account_id) {
+        state
+            .omni
+            .track(&sent.response_id, &sent.thread_id, account_id);
+        state.pollers.trigger(PollerKind::Omni);
+    }
     Ok(sent)
 }
 
 #[tauri::command]
 pub async fn omni_cancel(response_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
-    selected_account(&state)?;
+    let account_id = selected_account(&state)?;
+    // A response polled for another account can't be stopped from this one.
+    if state
+        .omni
+        .tracked_account(&response_id)
+        .is_some_and(|a| a != account_id)
+    {
+        return Err(AppError::new(
+            ErrorKind::Validation,
+            "That answer is for another account. Switch back to stop it.",
+        ));
+    }
     omni::cancel(state.api.as_ref(), &response_id).await?;
     // Pick up the `canceled` status promptly.
     state.pollers.trigger(PollerKind::Omni);
@@ -115,12 +132,17 @@ pub async fn omni_action_to_drafts(
     state: State<'_, AppState>,
 ) -> Result<ActionResult, AppError> {
     let account_id = selected_account(&state)?;
-    action_to_drafts(
+    let result = action_to_drafts(
         state.api.as_ref(),
         state.omni.store(),
         account_id,
         &response_id,
         &action_id,
     )
-    .await
+    .await?;
+    // The account changed while converting: the result belongs to the old account.
+    if state.session.selected_account_id() != Some(account_id) {
+        return Err(AppError::new(ErrorKind::Validation, OTHER_ACCOUNT_MESSAGE));
+    }
+    Ok(result)
 }

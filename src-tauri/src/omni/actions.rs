@@ -297,21 +297,48 @@ pub fn convert(part: &StructuredActionPart, selected: i64) -> Result<Converted, 
     }
 }
 
-/// The stored parts of `response_id`, fetched (read-only) and stored when not in memory
-/// (e.g. evicted, or the app restarted since).
+/// Refusal for a response that belongs to (or can't be shown to belong to) another account.
+pub const OTHER_ACCOUNT_MESSAGE: &str =
+    "This Omni suggestion isn't for the selected account. Ask Omni again.";
+
+fn other_account() -> AppError {
+    AppError::new(ErrorKind::Validation, OTHER_ACCOUNT_MESSAGE)
+}
+
+/// The stored parts of `response_id`, checked against the selected account. When not in
+/// memory (evicted), the response is fetched (read-only) and accepted only if its thread
+/// is one of the selected account's threads (`GET …/threads?account_id=`, latest 100):
+/// the response itself doesn't name an account.
 async fn stored_parts(
     api: &dyn ClearStreetApi,
     store: &ResponseStore,
+    selected: i64,
     response_id: &str,
 ) -> Result<Vec<Value>, AppError> {
     if let Some(stored) = store.get(response_id) {
+        if stored.account_id != selected {
+            tracing::info!(
+                response_id,
+                "omni action refused: stored under another account"
+            );
+            return Err(other_account());
+        }
         return Ok(stored.parts);
     }
     let snapshot = fetch_response(api, response_id).await?;
+    let threads = super::list_threads(api, selected).await?;
+    if !threads.iter().any(|t| t.id == snapshot.thread_id) {
+        tracing::info!(
+            response_id,
+            "omni action refused: thread not in the selected account"
+        );
+        return Err(other_account());
+    }
     let parts = snapshot.parts();
     store.insert(
         response_id,
         StoredResponse {
+            account_id: selected,
             thread_id: snapshot.thread_id.clone(),
             parts: parts.clone(),
         },
@@ -332,7 +359,7 @@ pub async fn action_to_drafts(
     if action_id.is_empty() || action_id.len() > MAX_ACTION_ID_LEN {
         return Err(unusable("the suggestion id isn't valid"));
     }
-    let parts = stored_parts(api, store, response_id).await?;
+    let parts = stored_parts(api, store, selected, response_id).await?;
     let part = find_action(&parts, action_id)?;
     match convert(&part, selected)? {
         Converted::Ready(result) => Ok(result),
@@ -375,6 +402,7 @@ mod tests {
         store.insert(
             RESPONSE,
             StoredResponse {
+                account_id: ACCOUNT,
                 thread_id: "t".into(),
                 parts,
             },
@@ -645,16 +673,58 @@ mod tests {
         assert!(fake.calls().is_empty());
     }
 
+    const THREAD: &str = "019dbae9-73b3-7fe0-bd14-25fe57e91475";
+
+    /// A store miss: the response lives in `thread`; the selected account owns [`THREAD`].
+    fn miss_fake(thread: &str) -> OmniFake {
+        OmniFake::new()
+            .get(
+                &format!("/v1/omni-ai/responses/{RESPONSE}"),
+                json!({ "id": RESPONSE, "thread_id": thread, "status": "succeeded", "content": { "parts": [
+                    action("a1", new_orders(json!([{ "symbol": "AAPL", "side": "BUY", "quantity": "1",
+                        "order_type": "LIMIT", "time_in_force": "DAY", "limit_price": "150" }])))
+                ]}}),
+            )
+            .get(
+                "/v1/omni-ai/threads",
+                json!([{ "id": THREAD, "title": "t", "created_at": "2026-12-08T10:00:00Z",
+                         "updated_at": "2026-12-08T10:00:00Z" }]),
+            )
+    }
+
+    #[tokio::test]
+    async fn a_response_stored_under_another_account_is_refused() {
+        let store = store_with(vec![action(
+            "a1",
+            new_orders(json!([{ "symbol": "AAPL", "side": "BUY", "quantity": "1",
+                "order_type": "MARKET", "time_in_force": "DAY" }])),
+        )]);
+        let fake = OmniFake::new();
+        let err = action_to_drafts(&fake, &store, 22070, RESPONSE, "a1")
+            .await
+            .expect_err("other account");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert_eq!(err.message, OTHER_ACCOUNT_MESSAGE);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_store_miss_for_a_thread_of_another_account_is_refused() {
+        let fake = miss_fake("019dbae9-0000-7000-8000-000000000000");
+        let store = ResponseStore::new(5);
+        let err = action_to_drafts(&fake, &store, ACCOUNT, RESPONSE, "a1")
+            .await
+            .expect_err("thread not listed for the account");
+        assert_eq!(err.message, OTHER_ACCOUNT_MESSAGE);
+        assert!(store.is_empty(), "not stored");
+        for c in fake.calls() {
+            assert_eq!(c.method, reqwest::Method::GET);
+        }
+    }
+
     #[tokio::test]
     async fn s13_missing_response_is_fetched_read_only_and_stored() {
-        let path = format!("/v1/omni-ai/responses/{RESPONSE}");
-        let fake = OmniFake::new().get(
-            &path,
-            json!({ "id": RESPONSE, "thread_id": "t", "status": "succeeded", "content": { "parts": [
-                action("a1", new_orders(json!([{ "symbol": "AAPL", "side": "BUY", "quantity": "1",
-                    "order_type": "LIMIT", "time_in_force": "DAY", "limit_price": "150" }])))
-            ]}}),
-        );
+        let fake = miss_fake(THREAD);
         let store = ResponseStore::new(5);
         action_to_drafts(&fake, &store, ACCOUNT, RESPONSE, "a1")
             .await
@@ -663,7 +733,19 @@ mod tests {
             .await
             .expect("ok");
         let calls = fake.calls();
-        assert_eq!(calls.len(), 1, "second lookup uses the store");
+        assert_eq!(
+            calls.len(),
+            2,
+            "response + thread list once; the second lookup uses the store"
+        );
+        assert_eq!(
+            calls[1].query,
+            vec![
+                ("account_id".to_string(), ACCOUNT.to_string()),
+                ("page_size".to_string(), "100".to_string())
+            ]
+        );
+        assert_eq!(store.get(RESPONSE).expect("stored").account_id, ACCOUNT);
         for c in calls {
             assert_eq!(c.method, reqwest::Method::GET);
             assert!(!is_order_mutation(&c.method, &c.path));

@@ -114,12 +114,24 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let replaces = Arc::new(ReplaceStore::new());
 
+    // Omni response poller (P4-02): polls responses started by `omni_send`. Its events go
+    // to the main window only (the chart window has no use for them). It is scoped to the
+    // selected account: the session emitter below clears it on an account switch or when
+    // the session leaves `Connected`.
+    let omni_handle = handle.clone();
+    let omni = Arc::new(omni::poller::OmniPoller::new(Arc::new(move |event| {
+        if let Err(e) = omni_handle.emit_to("main", "omni-response", event) {
+            tracing::warn!(error = %e, "couldn't emit omni-response");
+        }
+    })));
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
     let emit_live = live.clone();
     let emit_previews = previews.clone();
     let emit_replaces = replaces.clone();
+    let emit_omni = omni.clone();
     // Set once the reconciler exists (it needs the HTTP client, which needs the session).
     let reconciler_cell: Arc<OnceLock<Arc<Reconciler>>> = Arc::new(OnceLock::new());
     let emit_reconciler = reconciler_cell.clone();
@@ -127,6 +139,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         session::apply_state_effects(state, &emit_pollers, &emit_live);
         emit_previews.observe_session(state);
         emit_replaces.observe_session(state);
+        emit_omni.observe_session(state);
         // SAFETY.md §5 step 5: resume checking unknown orders once connected (app start
         // and every reconnect; rows already being checked are skipped).
         if matches!(state, session::SessionState::Connected { .. })
@@ -259,13 +272,6 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
-    // Omni response poller (P4-02): polls responses started by `omni_send`.
-    let omni_handle = handle.clone();
-    let omni = Arc::new(omni::poller::OmniPoller::new(Arc::new(move |event| {
-        if let Err(e) = omni_handle.emit("omni-response", event) {
-            tracing::warn!(error = %e, "couldn't emit omni-response");
-        }
-    })));
     pollers::omni::register_omni_poller(&pollers, api.clone(), omni.clone());
 
     app.manage(AppState {

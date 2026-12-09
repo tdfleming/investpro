@@ -84,7 +84,7 @@ mod tests {
         settle(Duration::ZERO).await;
         assert!(api.calls().is_empty(), "idle: nothing to poll");
 
-        omni.track(R1, THREAD);
+        omni.track(R1, THREAD, 19816);
         hub.trigger(PollerKind::Omni);
         settle(Duration::ZERO).await;
         settle(Duration::from_secs(1)).await;
