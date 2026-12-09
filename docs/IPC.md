@@ -382,8 +382,10 @@ type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt,
   bar, so switching accounts switches what it watches. To avoid a fire just because of the
   switch, on **every account switch and every `session-changed`** (lock, 401, reconnect)
   every P&L rule is disarmed (it fires only after a poll where its condition was false)
-  and the first `position-update` after the change is not evaluated. Price / % move rules
-  keep their state.
+  and the first `position-update` after the change is not evaluated. Every position
+  update is also checked against the selected account (the poller passes the polled
+  account id inside Rust; it isn't in the event payload), so a late update for the
+  previous account is never evaluated. Price / % move rules keep their state.
 
 - `save_alert` validates (field errors in `details`, keys `kind`, `value`, `repeat`,
   `instrumentId`, `symbol`, `id`): `instrumentId`, when given, must be a hyphenated UUID

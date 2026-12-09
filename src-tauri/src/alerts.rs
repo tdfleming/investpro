@@ -593,6 +593,9 @@ struct EngineState {
     engine: AlertEngine,
     /// Rules are evaluated only while the session is `Connected`.
     connected: bool,
+    /// The selected account of the last `Connected` state; position updates for any other
+    /// account (in flight across a switch) are not evaluated.
+    selected_account: Option<i64>,
     /// True when the rules couldn't be read at startup; the next list/save/delete retries.
     unloaded: bool,
 }
@@ -648,6 +651,7 @@ impl AlertService {
             engine: Mutex::new(EngineState {
                 engine: AlertEngine::new(rules),
                 connected: false,
+                selected_account: None,
                 unloaded,
             }),
             deliver,
@@ -696,7 +700,14 @@ impl AlertService {
     /// (P&L rules follow the selected account).
     pub fn observe_session(&self, state: &SessionState) {
         let mut st = self.state();
-        st.connected = matches!(state, SessionState::Connected { .. });
+        st.selected_account = match state {
+            SessionState::Connected {
+                selected_account_id,
+                ..
+            } => Some(*selected_account_id),
+            _ => None,
+        };
+        st.connected = st.selected_account.is_some();
         st.engine.reset_for_session_change();
     }
 
@@ -716,12 +727,18 @@ impl AlertService {
         self.dispatch(firings)
     }
 
-    /// Called with every `position-update` poll (the selected account's). Nothing is
-    /// evaluated unless connected.
-    pub fn on_positions(&self, positions: &[Position]) -> Option<tokio::task::JoinHandle<()>> {
+    /// Called with every `position-update` poll for `account_id`. Nothing is evaluated
+    /// unless connected and `account_id` is the selected account (besides the skipped
+    /// first poll after a session change, this drops an update for the previous account
+    /// that lands late).
+    pub fn on_positions(
+        &self,
+        account_id: i64,
+        positions: &[Position],
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let firings = {
             let mut st = self.state();
-            if !st.connected {
+            if !st.connected || st.selected_account != Some(account_id) {
                 return None;
             }
             st.engine.observe_positions(positions, Utc::now())
@@ -1842,7 +1859,7 @@ mod tests {
             svc.on_market_data(&[snap(AAPL, Some("216"), None)])
                 .is_none()
         );
-        assert!(svc.on_positions(&[pos(AAPL, Some("1"))]).is_none());
+        assert!(svc.on_positions(19816, &[pos(AAPL, Some("1"))]).is_none());
         assert!(delivered.lock().expect("lock").is_empty());
 
         svc.observe_session(&connected(19816));
@@ -1863,18 +1880,41 @@ mod tests {
         pf.repeat = "every_time".into();
         svc.save(&pf, t(0)).expect("save");
         // `service()` connected the session, so the first poll is skipped.
-        assert!(svc.on_positions(&[pos(AAPL, Some("150"))]).is_none());
-        assert!(svc.on_positions(&[pos(AAPL, Some("50"))]).is_none());
-        svc.on_positions(&[pos(AAPL, Some("150"))])
+        assert!(svc.on_positions(19816, &[pos(AAPL, Some("150"))]).is_none());
+        assert!(svc.on_positions(19816, &[pos(AAPL, Some("50"))]).is_none());
+        svc.on_positions(19816, &[pos(AAPL, Some("150"))])
             .expect("fires in A")
             .await
             .expect("join");
         // Switch to B and back to A, where it is still above.
         svc.observe_session(&connected(20001));
-        assert!(svc.on_positions(&[pos(AAPL, Some("0"))]).is_none());
+        assert!(svc.on_positions(20001, &[pos(AAPL, Some("0"))]).is_none());
         svc.observe_session(&connected(19816));
-        assert!(svc.on_positions(&[pos(AAPL, Some("150"))]).is_none());
-        assert!(svc.on_positions(&[pos(AAPL, Some("150"))]).is_none());
+        assert!(svc.on_positions(19816, &[pos(AAPL, Some("150"))]).is_none());
+        assert!(svc.on_positions(19816, &[pos(AAPL, Some("150"))]).is_none());
+        assert_eq!(delivered.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_position_update_for_another_account_is_not_evaluated() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let (svc, delivered, _) = service(db);
+        let mut pf = input("position_pnl_above", "100");
+        pf.instrument_id = None;
+        pf.symbol = None;
+        svc.save(&pf, t(0)).expect("save");
+        svc.observe_session(&connected(20001));
+        // B: the skipped first poll, then a false poll arms the rule.
+        assert!(svc.on_positions(20001, &[pos(AAPL, Some("0"))]).is_none());
+        assert!(svc.on_positions(20001, &[pos(AAPL, Some("0"))]).is_none());
+        // A late update for account A (true there) is dropped.
+        assert!(svc.on_positions(19816, &[pos(AAPL, Some("500"))]).is_none());
+        assert!(delivered.lock().expect("lock").is_empty());
+        // B's own crossing fires.
+        svc.on_positions(20001, &[pos(AAPL, Some("150"))])
+            .expect("fires in B")
+            .await
+            .expect("join");
         assert_eq!(delivered.lock().expect("lock").len(), 1);
     }
 
