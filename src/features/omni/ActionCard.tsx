@@ -128,7 +128,7 @@ function useDraftCheck(responseId: string | null, actionId: string, final: boole
     staleTime: Infinity,
     retry: false,
     queryFn: async (): Promise<DraftCheck> => {
-      const result = await omniActionToDrafts(responseId ?? "", actionId);
+      const result = await omniActionToDrafts(accountId ?? 0, responseId ?? "", actionId);
       if (!Array.isArray(result)) {
         throw { kind: "internal", message: "Omni's suggestion isn't a new order." } as AppError;
       }
@@ -266,7 +266,7 @@ function useActionTargets(responseId: string | null, actionId: string, final: bo
     staleTime: Infinity,
     retry: false,
     queryFn: async () => {
-      const result = await omniActionToDrafts(responseId ?? "", actionId);
+      const result = await omniActionToDrafts(accountId ?? 0, responseId ?? "", actionId);
       if (Array.isArray(result)) {
         throw { kind: "internal", message: NO_LONGER_MATCHES } as AppError;
       }

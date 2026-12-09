@@ -118,6 +118,14 @@ export function applyOmniResponse(
 
   if (i === -1) {
     // The event beat the `omni_send` result: start the turn; attachSend merges the text.
+    // Only while this dock has a send in flight for this account (the cache is reset on
+    // every account switch and session change), so a response this dock didn't send in
+    // the current account generation never becomes a turn.
+    const orphans = turns.filter(
+      (t) => mine(t) && t.userText === "" && t.turnId === t.sentResponseId,
+    );
+    const sending = turns.filter((t) => mine(t) && t.status === "sending");
+    if (orphans.length >= sending.length) return turns.slice();
     return [
       ...turns,
       {

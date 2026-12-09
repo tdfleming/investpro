@@ -405,6 +405,19 @@ struct Tracked {
     generation: u64,
     /// The selected account last seen by [`OmniPoller::observe_session`].
     session_account: Option<i64>,
+    /// Responses taken out of `active` by a running [`OmniPoller::poll_due`] (id →
+    /// account), so [`OmniPoller::tracked_account`] still sees them while in flight.
+    in_flight: Vec<(String, i64)>,
+}
+
+impl Tracked {
+    /// Drops every active and in-flight poll and bumps the generation. The caller clears
+    /// the store while still holding the lock.
+    fn reset(&mut self) {
+        self.active.clear();
+        self.in_flight.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 /// Tracks active responses and the parts store; polled by the hub's Omni poller.
@@ -448,49 +461,76 @@ impl OmniPoller {
         ));
     }
 
-    /// The account a response is being polled for, if it is being polled.
+    /// The account a response belongs to, as far as this poller knows: being polled
+    /// (also while a poll of it is in flight), or stored (finished, or read for an
+    /// action). `None` when the poller has never seen it in this generation.
     pub fn tracked_account(&self, response_id: &str) -> Option<i64> {
-        self.lock()
+        let tracked = self.lock();
+        tracked
             .active
             .iter()
             .find(|a| a.response_id == response_id)
             .map(|a| a.account_id)
+            .or_else(|| {
+                tracked
+                    .in_flight
+                    .iter()
+                    .find(|(id, _)| id == response_id)
+                    .map(|(_, a)| *a)
+            })
+            .or_else(|| self.store.get(response_id).map(|s| s.account_id))
+    }
+
+    /// The current clear generation (see [`OmniPoller::store_if_current`]).
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Stores `stored` under `id` only if nothing was cleared since `generation` was
+    /// read. Returns whether it was stored. For callers that read a response across
+    /// awaits (`omni_action_to_drafts` on a store miss).
+    pub fn store_if_current(&self, generation: u64, id: &str, stored: StoredResponse) -> bool {
+        let tracked = self.lock();
+        if tracked.generation != generation {
+            return false;
+        }
+        self.store.insert(id, stored);
+        true
     }
 
     /// Drops every active poll and every stored response (account switch, session ended,
     /// API key pasted). A poll in flight is discarded when it returns.
     pub fn clear(&self) {
         let mut tracked = self.lock();
-        tracked.active.clear();
-        tracked.generation = tracked.generation.wrapping_add(1);
+        tracked.reset();
         // Under the same lock, so a poll can't store a result after this.
         self.store.clear();
     }
 
     /// Called on every session state change: a different selected account, or any state
-    /// other than `Connected`, clears everything ([`OmniPoller::clear`]).
+    /// other than `Connected`, clears everything. The check and the clear happen under
+    /// one lock, so a `track` for the new account can't be wiped by a late clear.
     pub fn observe_session(&self, state: &SessionState) {
-        let changed = {
-            let mut tracked = self.lock();
-            match state {
-                SessionState::Connected {
-                    selected_account_id,
-                    ..
-                } => {
-                    let changed = tracked
-                        .session_account
-                        .is_some_and(|a| a != *selected_account_id);
-                    tracked.session_account = Some(*selected_account_id);
-                    changed
-                }
-                _ => {
-                    tracked.session_account = None;
-                    true
-                }
+        let mut tracked = self.lock();
+        let changed = match state {
+            SessionState::Connected {
+                selected_account_id,
+                ..
+            } => {
+                let changed = tracked
+                    .session_account
+                    .is_some_and(|a| a != *selected_account_id);
+                tracked.session_account = Some(*selected_account_id);
+                changed
+            }
+            _ => {
+                tracked.session_account = None;
+                true
             }
         };
         if changed {
-            self.clear();
+            tracked.reset();
+            self.store.clear();
         }
     }
 
@@ -518,6 +558,10 @@ impl OmniPoller {
     /// Returns the first error met (after handling every due response) so the hub shows
     /// `backing_off` and slows down; transient errors keep the response active. If the
     /// poller is cleared while a poll is in flight, the rest of the run is discarded.
+    ///
+    /// Every event is emitted while holding the poller's lock after checking that nothing
+    /// was cleared, so no event can follow a clear. The emitter must not call back into
+    /// the poller.
     pub async fn poll_due(&self, api: &dyn ClearStreetApi) -> Result<(), AppError> {
         let now = Instant::now();
         let mut due: Vec<Active> = Vec::new();
@@ -535,16 +579,21 @@ impl OmniPoller {
                 }
             }
             tracked.active = keep;
+            // Give-ups are emitted under the same lock as the drain, so a clear can't
+            // slip in between (no event after a clear).
+            for a in expired {
+                tracing::warn!(response_id = %a.response_id, "omni response gave up after the time limit");
+                (self.emit)(&a.final_event(OmniEventError {
+                    code: TIMEOUT_CODE.into(),
+                    message: TIMEOUT_MESSAGE.into(),
+                }));
+            }
+            tracked.in_flight = due
+                .iter()
+                .map(|a| (a.response_id.clone(), a.account_id))
+                .collect();
             tracked.generation
         };
-
-        for a in expired {
-            tracing::warn!(response_id = %a.response_id, "omni response gave up after the time limit");
-            (self.emit)(&a.final_event(OmniEventError {
-                code: TIMEOUT_CODE.into(),
-                message: TIMEOUT_MESSAGE.into(),
-            }));
-        }
 
         let mut first_error: Option<AppError> = None;
         let mut queue: VecDeque<Active> = due.into();
@@ -552,7 +601,7 @@ impl OmniPoller {
         while let Some(mut a) = queue.pop_front() {
             let polled_at = Instant::now();
             let result = fetch_response(api, &a.response_id).await;
-            let tracked = self.lock();
+            let mut tracked = self.lock();
             if tracked.generation != generation {
                 // Cleared (account switch, session change) while this poll was in flight.
                 tracing::debug!(response_id = %a.response_id, "omni poll discarded after a session change");
@@ -561,7 +610,6 @@ impl OmniPoller {
             match result {
                 Ok(snapshot) => {
                     let (next, event) = apply_snapshot(a, snapshot, &self.store, polled_at);
-                    drop(tracked);
                     if let Some(event) = event {
                         (self.emit)(&event);
                     }
@@ -569,11 +617,16 @@ impl OmniPoller {
                         Next::Keep(k) => back.push(k),
                         Next::Done => {}
                         // Polled in this same run ("at once"); bounded by MAX_HOPS.
-                        Next::Continue(c) => queue.push_back(c),
+                        Next::Continue(c) => {
+                            tracked
+                                .in_flight
+                                .push((c.response_id.clone(), c.account_id));
+                            queue.push_back(c);
+                        }
                     }
+                    drop(tracked);
                 }
                 Err(err) if is_permanent(&err) => {
-                    drop(tracked);
                     tracing::warn!(
                         response_id = %a.response_id,
                         kind = ?err.kind,
@@ -584,6 +637,7 @@ impl OmniPoller {
                         code: LOST_CODE.into(),
                         message: LOST_MESSAGE.into(),
                     }));
+                    drop(tracked);
                     first_error.get_or_insert(err);
                 }
                 Err(err) => {
@@ -599,7 +653,7 @@ impl OmniPoller {
             }
         }
 
-        if !back.is_empty() {
+        {
             let mut tracked = self.lock();
             if tracked.generation == generation {
                 for a in back {
@@ -611,6 +665,7 @@ impl OmniPoller {
                         tracked.active.push(a);
                     }
                 }
+                tracked.in_flight.clear();
             }
         }
         match first_error {
@@ -1133,5 +1188,108 @@ mod tests {
         assert!(events.lock().expect("lock").is_empty(), "nothing emitted");
         assert!(poller.store().is_empty(), "nothing stored");
         assert!(poller.active_ids().is_empty(), "not re-tracked");
+    }
+
+    /// Records what `tracked_account` answers while a poll is in flight.
+    struct ProbingApi {
+        inner: OmniFake,
+        poller: std::sync::OnceLock<Arc<OmniPoller>>,
+        seen: Mutex<Vec<(String, Option<i64>)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ClearStreetApi for ProbingApi {
+        async fn get_json(
+            &self,
+            path: &str,
+            query: &[(&str, String)],
+        ) -> Result<crate::clearstreet::envelope::Envelope<Value>, AppError> {
+            if let Some(p) = self.poller.get() {
+                for id in [R1, R2] {
+                    self.seen
+                        .lock()
+                        .expect("lock")
+                        .push((format!("{path}:{id}"), p.tracked_account(id)));
+                }
+            }
+            self.inner.get_json(path, query).await
+        }
+
+        async fn send_json(
+            &self,
+            method: reqwest::Method,
+            path: &str,
+            body: Option<Value>,
+            guard: Option<&crate::safety::TradingGuard<'_>>,
+            timeout: Duration,
+        ) -> Result<crate::clearstreet::envelope::Envelope<Value>, AppError> {
+            self.inner
+                .send_json(method, path, body, guard, timeout)
+                .await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tracked_account_sees_in_flight_continuations_and_finished_responses() {
+        let poller = Arc::new(OmniPoller::new(recorder().0));
+        let api = ProbingApi {
+            inner: OmniFake::new()
+                .get(
+                    &path(R1),
+                    json!({ "id": R1, "thread_id": THREAD, "status": "steered",
+                            "continued_in_response_id": R2, "content": { "parts": [] } }),
+                )
+                .get(&path(R2), snap(R2, "succeeded", prefill())),
+            poller: std::sync::OnceLock::new(),
+            seen: Mutex::new(vec![]),
+        };
+        assert!(api.poller.set(poller.clone()).is_ok());
+        poller.track(R1, THREAD, ACCOUNT);
+        advance(FIRST_DELAY).await;
+        poller.poll_due(&api).await.expect("ok");
+        let seen = api.seen.lock().expect("lock").clone();
+        // While R1's poll is in flight it is out of `active` but still known.
+        assert_eq!(seen[0], (format!("{}:{R1}", path(R1)), Some(ACCOUNT)));
+        // While R2's (the continuation's) poll is in flight it is known too.
+        assert_eq!(seen[3], (format!("{}:{R2}", path(R2)), Some(ACCOUNT)));
+        // Finished: known from the store.
+        assert!(poller.active_ids().is_empty());
+        assert_eq!(poller.tracked_account(R2), Some(ACCOUNT));
+        assert_eq!(poller.tracked_account(R1), Some(ACCOUNT));
+        poller.clear();
+        assert_eq!(poller.tracked_account(R2), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_give_up_event_after_a_clear() {
+        let (emit, events) = recorder();
+        let poller = OmniPoller::new(emit);
+        let api = OmniFake::new().get(&path(R1), snap(R1, "running", thinking()));
+        poller.track(R1, THREAD, ACCOUNT);
+        advance(FIRST_DELAY).await;
+        poller.poll_due(&api).await.expect("ok");
+        let before = events.lock().expect("lock").len();
+        advance(MAX_LIFETIME).await;
+        poller.clear();
+        poller.poll_due(&api).await.expect("ok");
+        assert_eq!(
+            events.lock().expect("lock").len(),
+            before,
+            "no timeout event"
+        );
+    }
+
+    #[test]
+    fn a_track_for_the_new_account_survives_its_own_session_event() {
+        let poller = OmniPoller::new(recorder().0);
+        poller.observe_session(&connected(ACCOUNT));
+        poller.track(R1, THREAD, ACCOUNT);
+        poller.observe_session(&connected(22070));
+        assert!(poller.active_ids().is_empty());
+        poller.track(R2, THREAD, 22070);
+        // Repeated events for the now-selected account never clear its polls.
+        poller.observe_session(&connected(22070));
+        assert_eq!(poller.active_ids(), vec![R2.to_string()]);
+        assert_eq!(poller.tracked_account(R2), Some(22070));
     }
 }

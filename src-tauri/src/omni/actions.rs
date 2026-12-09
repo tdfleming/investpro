@@ -31,7 +31,7 @@ use crate::clearstreet::models::{
 use crate::commands::market::fetch_instrument;
 use crate::commands::watchlists::id_segment;
 use crate::error::{AppError, ErrorKind};
-use crate::omni::poller::{ResponseStore, StoredResponse, fetch_response};
+use crate::omni::poller::{OmniPoller, StoredResponse, fetch_response};
 use crate::orders::{DraftSource, OrderDraft, StrategyKind};
 
 /// Most orders one suggestion may prefill (SAFETY.md S-14 caps a batch at 50).
@@ -301,6 +301,9 @@ pub fn convert(part: &StructuredActionPart, selected: i64) -> Result<Converted, 
 pub const OTHER_ACCOUNT_MESSAGE: &str =
     "This Omni suggestion isn't for the selected account. Ask Omni again.";
 
+/// Refusal when the session changed (account switch, key paste, lock) during a read.
+pub const SESSION_CHANGED_MESSAGE: &str = "The session changed. Ask Omni again.";
+
 fn other_account() -> AppError {
     AppError::new(ErrorKind::Validation, OTHER_ACCOUNT_MESSAGE)
 }
@@ -311,11 +314,11 @@ fn other_account() -> AppError {
 /// the response itself doesn't name an account.
 async fn stored_parts(
     api: &dyn ClearStreetApi,
-    store: &ResponseStore,
+    poller: &OmniPoller,
     selected: i64,
     response_id: &str,
 ) -> Result<Vec<Value>, AppError> {
-    if let Some(stored) = store.get(response_id) {
+    if let Some(stored) = poller.store().get(response_id) {
         if stored.account_id != selected {
             tracing::info!(
                 response_id,
@@ -325,6 +328,9 @@ async fn stored_parts(
         }
         return Ok(stored.parts);
     }
+    // Read before the awaits: if the session or account changes meanwhile (a clear), the
+    // answer is neither stored nor used.
+    let generation = poller.generation();
     let snapshot = fetch_response(api, response_id).await?;
     let threads = super::list_threads(api, selected).await?;
     if !threads.iter().any(|t| t.id == snapshot.thread_id) {
@@ -335,7 +341,8 @@ async fn stored_parts(
         return Err(other_account());
     }
     let parts = snapshot.parts();
-    store.insert(
+    let stored = poller.store_if_current(
+        generation,
         response_id,
         StoredResponse {
             account_id: selected,
@@ -343,6 +350,16 @@ async fn stored_parts(
             parts: parts.clone(),
         },
     );
+    if !stored {
+        tracing::info!(
+            response_id,
+            "omni action refused: session changed while reading"
+        );
+        return Err(AppError::new(
+            ErrorKind::Validation,
+            SESSION_CHANGED_MESSAGE,
+        ));
+    }
     Ok(parts)
 }
 
@@ -350,7 +367,7 @@ async fn stored_parts(
 /// instrument when Omni named it only by UUID.
 pub async fn action_to_drafts(
     api: &dyn ClearStreetApi,
-    store: &ResponseStore,
+    poller: &OmniPoller,
     selected: i64,
     response_id: &str,
     action_id: &str,
@@ -359,7 +376,7 @@ pub async fn action_to_drafts(
     if action_id.is_empty() || action_id.len() > MAX_ACTION_ID_LEN {
         return Err(unusable("the suggestion id isn't valid"));
     }
-    let parts = stored_parts(api, store, selected, response_id).await?;
+    let parts = stored_parts(api, poller, selected, response_id).await?;
     let part = find_action(&parts, action_id)?;
     match convert(&part, selected)? {
         Converted::Ready(result) => Ok(result),
@@ -397,9 +414,13 @@ mod tests {
         json!({ "prefill_order": { "action_type": "NEW", "orders": orders } })
     }
 
-    fn store_with(parts: Vec<Value>) -> ResponseStore {
-        let store = ResponseStore::new(10);
-        store.insert(
+    fn poller() -> OmniPoller {
+        OmniPoller::new(std::sync::Arc::new(|_| {}))
+    }
+
+    fn store_with(parts: Vec<Value>) -> OmniPoller {
+        let store = poller();
+        store.store().insert(
             RESPONSE,
             StoredResponse {
                 account_id: ACCOUNT,
@@ -662,7 +683,7 @@ mod tests {
     #[tokio::test]
     async fn bad_ids_are_refused_before_any_call() {
         let fake = OmniFake::new();
-        let store = ResponseStore::new(1);
+        let store = poller();
         for (resp, act) in [("../x", "a"), (RESPONSE, ""), (RESPONSE, &*"a".repeat(129))] {
             assert!(
                 action_to_drafts(&fake, &store, ACCOUNT, resp, act)
@@ -708,15 +729,62 @@ mod tests {
         assert!(fake.calls().is_empty());
     }
 
+    /// Clears the poller when the thread list is read (mid store miss).
+    struct ClearingApi {
+        inner: OmniFake,
+        poller: std::sync::Arc<OmniPoller>,
+    }
+
+    #[async_trait::async_trait]
+    impl ClearStreetApi for ClearingApi {
+        async fn get_json(
+            &self,
+            path: &str,
+            query: &[(&str, String)],
+        ) -> Result<crate::clearstreet::envelope::Envelope<Value>, AppError> {
+            if path.ends_with("/threads") {
+                self.poller.clear();
+            }
+            self.inner.get_json(path, query).await
+        }
+
+        async fn send_json(
+            &self,
+            method: reqwest::Method,
+            path: &str,
+            body: Option<Value>,
+            guard: Option<&crate::safety::TradingGuard<'_>>,
+            timeout: std::time::Duration,
+        ) -> Result<crate::clearstreet::envelope::Envelope<Value>, AppError> {
+            self.inner
+                .send_json(method, path, body, guard, timeout)
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_miss_across_a_clear_is_refused_and_not_stored() {
+        let poller = std::sync::Arc::new(poller());
+        let api = ClearingApi {
+            inner: miss_fake(THREAD),
+            poller: poller.clone(),
+        };
+        let err = action_to_drafts(&api, &poller, ACCOUNT, RESPONSE, "a1")
+            .await
+            .expect_err("session changed");
+        assert_eq!(err.message, SESSION_CHANGED_MESSAGE);
+        assert!(poller.store().is_empty(), "not cached after the clear");
+    }
+
     #[tokio::test]
     async fn a_store_miss_for_a_thread_of_another_account_is_refused() {
         let fake = miss_fake("019dbae9-0000-7000-8000-000000000000");
-        let store = ResponseStore::new(5);
+        let store = poller();
         let err = action_to_drafts(&fake, &store, ACCOUNT, RESPONSE, "a1")
             .await
             .expect_err("thread not listed for the account");
         assert_eq!(err.message, OTHER_ACCOUNT_MESSAGE);
-        assert!(store.is_empty(), "not stored");
+        assert!(store.store().is_empty(), "not stored");
         for c in fake.calls() {
             assert_eq!(c.method, reqwest::Method::GET);
         }
@@ -725,7 +793,7 @@ mod tests {
     #[tokio::test]
     async fn s13_missing_response_is_fetched_read_only_and_stored() {
         let fake = miss_fake(THREAD);
-        let store = ResponseStore::new(5);
+        let store = poller();
         action_to_drafts(&fake, &store, ACCOUNT, RESPONSE, "a1")
             .await
             .expect("ok");
@@ -745,7 +813,10 @@ mod tests {
                 ("page_size".to_string(), "100".to_string())
             ]
         );
-        assert_eq!(store.get(RESPONSE).expect("stored").account_id, ACCOUNT);
+        assert_eq!(
+            store.store().get(RESPONSE).expect("stored").account_id,
+            ACCOUNT
+        );
         for c in calls {
             assert_eq!(c.method, reqwest::Method::GET);
             assert!(!is_order_mutation(&c.method, &c.path));

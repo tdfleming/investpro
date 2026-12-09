@@ -132,7 +132,7 @@ export function useSendOmniMessage() {
       selectedAccountNow() === accountId &&
       readTurns(queryClient, accountId).some((t) => t.turnId === turn.turnId);
     try {
-      const sent = await omniSend(text, threadId ?? undefined);
+      const sent = await omniSend(accountId, text, threadId ?? undefined);
       if (!stillHere()) return;
       queryClient.setQueryData<OmniTurn[]>(
         key,
@@ -163,7 +163,13 @@ export function useSendOmniMessage() {
 export function useEnableOmni() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (agreements: ShownAgreement[]) => omniEnable(agreements),
+    mutationFn: (agreements: ShownAgreement[]) => {
+      const accountId = selectedAccountNow();
+      if (accountId === undefined) {
+        return Promise.reject(new Error("Connect your ClearStreet account first."));
+      }
+      return omniEnable(accountId, agreements);
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["omni", "entitlement"] }),
     onError: (e) => {
       if (toAppError(e).kind === "validation") {

@@ -17,6 +17,12 @@ function ev(overrides: Partial<OmniResponseEvent> = {}): OmniResponseEvent {
   };
 }
 
+/** A turn whose send returned `responseId` (what every polled response starts from). */
+function sent(responseId = "r-1") {
+  const local = pendingTurn("question", "t-1", A);
+  return attachSend([local], local.turnId, { threadId: "t-1", responseId });
+}
+
 describe("omni turns", () => {
   it("attaches the send result, then applies events for that response", () => {
     const local = pendingTurn("Buy 1 AAPL at 150 limit", null, A);
@@ -51,7 +57,11 @@ describe("omni turns", () => {
   });
 
   it("follows continuedInResponseId (steered/merged) into the same turn", () => {
-    let turns = applyOmniResponse([], ev({ status: "steered", continuedInResponseId: "r-2" }), A);
+    let turns = applyOmniResponse(
+      sent(),
+      ev({ status: "steered", continuedInResponseId: "r-2" }),
+      A,
+    );
     turns = applyOmniResponse(turns, ev({ responseId: "r-2", parts: [] }), A);
     expect(turns).toHaveLength(1);
     expect(turns[0].responseId).toBe("r-2");
@@ -71,16 +81,16 @@ describe("omni turns", () => {
   });
 
   it("treats failed (no error detail or execution_interrupted) as interrupted", () => {
-    const a = applyOmniResponse([], ev({ status: "failed", final: true }), A);
+    const a = applyOmniResponse(sent(), ev({ status: "failed", final: true }), A);
     expect(a[0].interrupted).toBe(true);
     const b = applyOmniResponse(
-      [],
+      sent(),
       ev({ status: "failed", final: true, error: { code: "execution_interrupted", message: "x" } }),
       A,
     );
     expect(b[0].interrupted).toBe(true);
     const c = applyOmniResponse(
-      [],
+      sent(),
       ev({ status: "failed", final: true, error: { code: "other", message: "Omni is down." } }),
       A,
     );
@@ -124,7 +134,7 @@ describe("omni turns", () => {
 
   it("keeps the id the shown parts came from while a continuation has no parts", () => {
     let turns = applyOmniResponse(
-      [],
+      sent(),
       ev({
         status: "steered",
         continuedInResponseId: "r-2",
@@ -240,7 +250,7 @@ describe("omni turns", () => {
 
   it("merging an early event turn never overwrites text a turn already has", () => {
     const local = pendingTurn("second", "t-1", A);
-    const orphan = { ...applyOmniResponse([], ev(), A)[0], userText: "first" };
+    const orphan = { ...applyOmniResponse([local], ev(), A)[1], userText: "first" };
     const turns = attachSend([orphan, local], local.turnId, { threadId: "t-1", responseId: "r-1" });
     expect(turns).toHaveLength(1);
     expect(turns[0].userText).toBe("first");
@@ -248,7 +258,20 @@ describe("omni turns", () => {
 
   it("ignores parts that aren't an array", () => {
     const bad = { ...ev(), parts: "nope" } as unknown as OmniResponseEvent;
-    const turns = applyOmniResponse([], bad, A);
+    const turns = applyOmniResponse(sent(), bad, A);
     expect(turns[0].parts).toEqual([]);
+  });
+
+  it("never starts a turn for a response this dock didn't send", () => {
+    // No send in flight: an unknown response is dropped.
+    expect(applyOmniResponse([], ev(), A)).toEqual([]);
+    const done = sent("r-1");
+    expect(applyOmniResponse(done, ev({ responseId: "r-9" }), A)).toEqual(done);
+    // One send in flight: at most one early turn.
+    const local = pendingTurn("hi", "t-1", A);
+    let turns = applyOmniResponse([local], ev({ responseId: "r-5" }), A);
+    expect(turns).toHaveLength(2);
+    turns = applyOmniResponse(turns, ev({ responseId: "r-6" }), A);
+    expect(turns).toHaveLength(2);
   });
 });

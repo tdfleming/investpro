@@ -112,7 +112,7 @@ describe("SUGGESTED ORDER (PREFILL_ORDER NEW)", () => {
 
     const open = within(card).getByRole("button", { name: "Open in order ticket" });
     await waitFor(() => expect(open).toBeEnabled());
-    expect(ipc.omniActionToDrafts).toHaveBeenCalledWith("r-1", "a-1");
+    expect(ipc.omniActionToDrafts).toHaveBeenCalledWith(ACCOUNT, "r-1", "a-1");
     await user.click(open);
 
     await waitFor(() => expect(useTicketStore.getState().batch).toHaveLength(1));
@@ -335,7 +335,7 @@ describe("SUGGESTED CANCEL (PREFILL_ORDER CANCEL)", () => {
     });
     // Rust checks the action (account, order ids) before the button is enabled.
     await waitFor(() => expect(first).toBeEnabled());
-    expect(ipc.omniActionToDrafts).toHaveBeenCalledWith("r-1", "a-3");
+    expect(ipc.omniActionToDrafts).toHaveBeenCalledWith(ACCOUNT, "r-1", "a-3");
     await user.click(first);
     expect(ipc.cancelOrder).toHaveBeenCalledTimes(1);
     expect(ipc.cancelOrder).toHaveBeenLastCalledWith("o-1");

@@ -231,14 +231,14 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 |---|---|---|---|
 | `omni_entitlement_status` | — | `{ enabled: boolean }` | `GET /v1/omni-ai/entitlement-status` (code `omni.account_data`) |
 | `omni_agreements` | — | `EntitlementAgreementResource[]` | `GET …/entitlement-agreements` |
-| `omni_enable` | `agreements: { agreementKey: string; agreementId: string; documentSha256: string }[]` (exactly what the consent screen showed) | `void` | `POST …/entitlements` |
+| `omni_enable` | `accountId: number, agreements: { agreementKey: string; agreementId: string; documentSha256: string }[]` (exactly what the consent screen showed) | `void` | `POST …/entitlements` |
 | `omni_opt_out` | — | `void` | `POST …/entitlements/opt-out` |
 | `omni_list_threads` | — | `Thread[]` | `GET …/threads` |
 | `omni_get_messages` | `threadId: string` | `Message[]` | `GET …/threads/{id}/messages` |
-| `omni_send` | `threadId?: string, text: string` | `{ threadId: string; responseId: string }` | New thread: `POST …/threads` (`type: "instant"`, `capabilities: [PREFILL_ORDER, OPEN_CHART, OPEN_SCREENER, OPEN_ENTITLEMENT_CONSENT]`, `account_id`). Existing: `POST …/threads/{id}/messages`. Starts the Omni poller for `responseId`. |
+| `omni_send` | `accountId: number, threadId?: string, text: string` | `{ threadId: string; responseId: string }` | New thread: `POST …/threads` (`type: "instant"`, `capabilities: [PREFILL_ORDER, OPEN_CHART, OPEN_SCREENER, OPEN_ENTITLEMENT_CONSENT]`, `account_id`). Existing: `POST …/threads/{id}/messages`. Starts the Omni poller for `responseId`. |
 | `omni_cancel` | `responseId: string` | `void` | `DELETE …/responses/{id}` |
 | `omni_feedback` | `messageId: string, rating: 'up'\|'down', comment?: string` | `void` | `POST …/messages/{id}/feedback` |
-| `omni_action_to_drafts` | `responseId: string, actionId: string` | `OrderDraft[]` | Converts a stored PREFILL_ORDER (new) into drafts (`source:'omni'`). Modify/cancel variants return `{ kind:'modify'\|'cancel'; orderIds: string[] }` instead (see SAFETY.md §6). |
+| `omni_action_to_drafts` | `accountId: number, responseId: string, actionId: string` | `OrderDraft[]` | Converts a stored PREFILL_ORDER (new) into drafts (`source:'omni'`). Modify/cancel variants return `{ kind:'modify'\|'cancel'; orderIds: string[] }` instead (see SAFETY.md §6). |
 
 As built (Phase 4):
 - Every Omni command needs a selected account (else `not_connected`) and uses it as
@@ -247,6 +247,11 @@ As built (Phase 4):
   this deliberately differs from the spec, which says accounts are enabled by default.
   The mock starts every account with Omni disabled (user decision) so the consent flow
   can be exercised.
+- **Pre-call account check (user-approved contract change).** `omni_send`, `omni_enable`
+  and `omni_action_to_drafts` take `accountId`: the account the UI believes is selected
+  (read from the session store at call time). If it isn't the selected account, Rust
+  refuses with `validation` "The selected account changed. Try again." before any API
+  call (nothing is read, posted or tracked).
 - `omni_enable` re-reads `GET …/entitlement-agreements` and accepts only the agreements
   the user was shown: every shown `agreementKey` must still be offered with the same
   `agreementId` **and** `documentSha256`. If any differs or is gone, the whole call is
@@ -264,9 +269,10 @@ As built (Phase 4):
   composer disables Send for a whitespace-only message. Not retried. If the selected
   account changed while the send was in flight, Rust doesn't start polling the answer and
   the UI drops the result.
-- `omni_cancel` refuses (`validation`) a response that is being polled for another
-  account. (After an account switch nothing is polled for the old account anyway, see
-  below.)
+- `omni_cancel` refuses (`validation`) a response the poller knows under another
+  account: being polled, in flight (a poll of it is running), or stored (finished, or read
+  for an action). (After an account switch nothing is known for the old account anyway,
+  see below.)
 - `omni_feedback`: `up` → score `1`, `down` → `-1`; a blank comment is omitted.
 - `omni_action_to_drafts`: NEW → a JSON **array** of `OrderDraft` (Rust generates each
   `draftId`, uuid v7; fields the order type doesn't use are dropped; Omni's `id` and
@@ -283,13 +289,19 @@ As built (Phase 4):
   a response stored under another account. When the response is no longer in memory (the
   last 200 are kept) Rust re-reads it with `GET …/responses/{id}` and accepts it only if
   its `thread_id` is one of the selected account's threads (`GET …/threads?account_id=`,
-  latest 100; the response itself names no account); otherwise the same refusal. A result
-  computed while the account changed is refused too. Rust drops every active poll and the
+  latest 100; the response itself names no account); otherwise the same refusal. That
+  re-read is cached only if nothing was cleared meanwhile; if the session changed during
+  it, the call is refused ("The session changed. Ask Omni again.") and nothing is cached.
+  A result computed while the account changed is refused too. Rust drops every active poll and the
   whole response store when the selected account changes, when the session leaves
   `Connected` (forget/disconnect, lock, 401, needs passphrase) and when an API key is
   pasted (`connect_account`); a poll in flight at that moment is discarded (nothing stored
-  or emitted). The UI keys Omni threads, messages, live turns and drafts by account, drops
-  `omni-response` events whose `accountId` isn't the selected account, and on every
+  or emitted). The session check and the clear happen under one lock, and every event
+  (including time-limit give-ups) is emitted under the poller's lock after a generation
+  check, so no event can follow a clear. The UI keys Omni threads, messages, live turns and drafts by account, drops
+  `omni-response` events whose `accountId` isn't the selected account, starts a turn from
+  an event that beat the `omni_send` result only while this dock has a send in flight
+  for that account (at most one early turn per pending send), and on every
   account switch and every `session-changed` resets the dock (`useOmniStore.reset()`) and
   removes every `["omni", …]` query.
 

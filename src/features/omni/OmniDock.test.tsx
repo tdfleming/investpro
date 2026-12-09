@@ -117,7 +117,7 @@ describe("entitlement gating and consent (P4-01)", () => {
 
     await user.click(screen.getByRole("button", { name: "Enable" }));
     // Exactly what was shown: key, id and document hash.
-    expect(ipc.omniEnable).toHaveBeenCalledWith([
+    expect(ipc.omniEnable).toHaveBeenCalledWith(ACCOUNT, [
       { agreementKey: "omni_account_data_access", agreementId: "01JZ", documentSha256: "abc" },
     ]);
     // Back to the chat once enabled.
@@ -177,7 +177,7 @@ describe("entitlement gating and consent (P4-01)", () => {
     const enable = screen.getByRole("button", { name: "Enable" });
     await waitFor(() => expect(enable).toBeEnabled());
     await user.click(enable);
-    expect(ipc.omniEnable).toHaveBeenLastCalledWith([
+    expect(ipc.omniEnable).toHaveBeenLastCalledWith(ACCOUNT, [
       { agreementKey: "omni_account_data_access", agreementId: "01JZ-v4", documentSha256: "def" },
     ]);
   });
@@ -211,7 +211,7 @@ describe("chat (P4-04)", () => {
 
     const box = screen.getByRole("textbox", { name: "Message Omni" });
     await user.type(box, "Buy 1 AAPL at 150 limit{Enter}");
-    expect(ipc.omniSend).toHaveBeenCalledWith("Buy 1 AAPL at 150 limit", undefined);
+    expect(ipc.omniSend).toHaveBeenCalledWith(ACCOUNT, "Buy 1 AAPL at 150 limit", undefined);
     expect(await screen.findByTestId("omni-user-message")).toHaveTextContent(
       "Buy 1 AAPL at 150 limit",
     );
@@ -335,7 +335,7 @@ describe("chat (P4-04)", () => {
       log.textContent?.indexOf("AAPL is up today.") ?? 0,
     );
     await user.type(screen.getByRole("textbox", { name: "Message Omni" }), "And MSFT?{Enter}");
-    expect(ipc.omniSend).toHaveBeenCalledWith("And MSFT?", "t-7");
+    expect(ipc.omniSend).toHaveBeenCalledWith(ACCOUNT, "And MSFT?", "t-7");
 
     await user.click(screen.getByRole("button", { name: "New thread" }));
     expect(useOmniStore.getState().threadId).toBeNull();
@@ -546,7 +546,7 @@ describe("robustness", () => {
     expect(ipc.omniSend).not.toHaveBeenCalled();
     await user.clear(box);
     await user.type(box, "  hi there  {Enter}");
-    expect(ipc.omniSend).toHaveBeenCalledWith("  hi there  ", undefined);
+    expect(ipc.omniSend).toHaveBeenCalledWith(ACCOUNT, "  hi there  ", undefined);
   });
 });
 
