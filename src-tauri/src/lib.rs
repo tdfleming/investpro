@@ -73,6 +73,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY.md §5: orders whose POST was interrupted by the app stopping are unknown;
     // they are reconciled once the session connects (`Reconciler::resume`).
     db::recover_pending_sends(&db, chrono::Utc::now())?;
+    // Same for option instructions: an interrupted POST leaves an UNKNOWN row (shown in
+    // the Instructions list until ClearStreet's list shows it; never re-sent).
+    db::recover_pending_instructions(&db, chrono::Utc::now())?;
     // DB_SCHEMA.md § Retention: drop old finished rows, off the async runtime. Never
     // touches `pending_send` / `checking` / `not_found` rows or the audit log; a failure is
     // only logged (the app works the same with a few extra old rows).
@@ -498,6 +501,8 @@ pub fn run() {
             commands::alerts::list_alerts,
             commands::alerts::save_alert,
             commands::alerts::delete_alert,
+            commands::instructions::list_option_instructions,
+            commands::instructions::submit_option_instruction,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

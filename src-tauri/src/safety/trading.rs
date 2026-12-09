@@ -103,3 +103,28 @@ pub(super) async fn cancel_all_orders(
     )
     .await
 }
+
+/// `POST …/positions/instructions` timeout (SAFETY.md §5, S-12). Never retried: a timeout
+/// is an unknown outcome and the caller looks the instruction up by its client ID.
+pub const INSTRUCTION_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `POST /v1/accounts/{account_id}/positions/instructions` with exactly `instructions` (a
+/// JSON array, already stored in SQLite as `PENDING_SEND`). One attempt only. `precheck`
+/// (live trading still on for the account, same account selected) runs in the client
+/// right before the request leaves the app; if it fails nothing is sent.
+pub(super) async fn submit_instructions(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+    instructions: Value,
+    precheck: &Precheck<'_>,
+) -> Result<Envelope<Value>, AppError> {
+    let guard = TradingGuard::with_precheck(precheck);
+    api.send_json(
+        Method::POST,
+        &format!("/v1/accounts/{account_id}/positions/instructions"),
+        Some(instructions),
+        Some(&guard),
+        INSTRUCTION_TIMEOUT,
+    )
+    .await
+}
