@@ -1,0 +1,27 @@
+{
+  "NewsList": {
+    "data": [
+      {
+        "instruments": [
+          {
+            "instrument_id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+            "name": "Apple Inc.",
+            "symbol": "AAPL"
+          }
+        ],
+        "news_type": "NEWS",
+        "published_at": "2025-10-31T14:30:00.000000000Z",
+        "publisher": "Reuters",
+        "site": "reuters.com",
+        "title": "Apple announces new hardware lineup",
+        "url": "https://example.com/news/1"
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "next_page_token": "cGFnZT0yJmxhc3Rfc3ltYm9sPVRTM0E",
+      "page_number": 1,
+      "request_id": "0f1a2b3c-4d5e-6f78-9012-3a4b5c6d7e8f"
+    }
+  }
+}

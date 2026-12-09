@@ -254,3 +254,37 @@ export function fmtFixed(value: string, decimals: number): string {
   const sign = r.negative ? MINUS : "";
   return r.fracDigits ? `${sign}${r.intDigits}.${r.fracDigits}` : `${sign}${r.intDigits}`;
 }
+
+const COMPACT_PLAIN = /^([-−+])?(\d+)(?:\.(\d+))?$/;
+const COMPACT_UNITS: ReadonlyArray<[number, string]> = [
+  [12, "T"],
+  [9, "B"],
+  [6, "M"],
+];
+
+/**
+ * Compact form for values of a million or more: "3561234567890" → "3.56T", "-12500000" →
+ * "−12.50M" (half-up, two decimals, string digits only). `null` below a million or for
+ * anything that isn't a plain decimal.
+ */
+export function fmtCompact(value: string): string | null {
+  const m = COMPACT_PLAIN.exec(value.trim());
+  if (!m) return null;
+  const int = m[2].replace(/^0+(?=\d)/, "");
+  const frac = m[3] ?? "";
+  for (const [zeros, unit] of COMPACT_UNITS) {
+    if (int.length > zeros) {
+      const shifted = `${int.slice(0, int.length - zeros)}.${int.slice(int.length - zeros)}${frac}`;
+      const sign = m[1] === "-" || m[1] === MINUS ? "-" : "";
+      return `${fmtFixed(`${sign}${shifted}`, 2)}${unit}`;
+    }
+  }
+  return null;
+}
+
+/** USD money, compact from a million: "29943000000" → "$29.94B", "-2600000000" → "−$2.60B". */
+export function fmtCompactMoney(value: string): string | null {
+  const c = fmtCompact(value);
+  if (c === null) return null;
+  return c.startsWith(MINUS) ? `${MINUS}$${c.slice(1)}` : `$${c}`;
+}

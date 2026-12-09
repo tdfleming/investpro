@@ -72,6 +72,9 @@
     "allow-omni-action-to-drafts",
     "allow-list-alerts",
     "allow-save-alert",
-    "allow-delete-alert"
+    "allow-delete-alert",
+    "allow-get-research",
+    "allow-get-news",
+    "allow-open-news-link"
   ]
 }

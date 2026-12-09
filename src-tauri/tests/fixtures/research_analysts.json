@@ -1,0 +1,25 @@
+{
+  "AnalystRatings": {
+    "data": {
+      "date": "2025-10-01",
+      "distribution": {
+        "buy": 20,
+        "hold": 3,
+        "sell": 1,
+        "strong_buy": 18,
+        "strong_sell": 0
+      },
+      "price_target": {
+        "average": "240.00",
+        "currency": "USD",
+        "high": "275.00",
+        "low": "190.00"
+      },
+      "rating": "BUY"
+    },
+    "error": null,
+    "metadata": {
+      "request_id": "9e0f1a2b-3c4d-5e6f-7890-1a2b3c4d5e6f"
+    }
+  }
+}

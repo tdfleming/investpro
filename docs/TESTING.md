@@ -196,6 +196,15 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    `…"215.00"…` → fires again (hysteresis). With Settings → tray mode on, close the window
    → tray icon stays, another crossing still notifies; tray "Show InvestPro" restores the
    window, "Quit" exits.
+9. (Phase 6) AAPL instrument page → Overview shows market cap "$2.80T"; News shows
+   "Apple announces new hardware lineup"; pressing it opens `https://example.com/news/1`
+   in the system browser (not inside InvestPro); Events lists earnings / dividends /
+   splits. "Research" → every tab renders from the Prism examples (statements: one
+   "Q1 2025" column; "Show older periods" re-serves the same example). **Known mock
+   limitation:** News "Load more" against Prism answers 400, because the spec's own
+   example `next_page_token` for `/v1/news` (`cGFnZT0y…TM0E`, unpadded) fails the spec's
+   `format: byte`; Rust passes tokens through unchanged. Statement / transcript tokens
+   work.
 
 **Prod catalog check (user, once, before relying on screeners)**: check the real prod
 screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the

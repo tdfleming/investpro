@@ -65,6 +65,9 @@ const COMMANDS: &[&str] = &[
     "list_alerts",
     "save_alert",
     "delete_alert",
+    "get_research",
+    "get_news",
+    "open_news_link",
 ];
 
 fn main() {

@@ -11,6 +11,7 @@ pub mod omni;
 pub mod option_chain;
 pub mod orders;
 pub mod pollers;
+pub mod research;
 pub mod safety;
 pub mod session;
 pub mod settings;
@@ -371,6 +372,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         omni,
         alerts,
         alert_pause,
+        news_links: Arc::new(research::NewsLinks::new()),
         uses_key_file,
     });
     Ok(())
@@ -400,6 +402,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::default().build())
+        // News links (P6-02): opened from Rust only, by `open_news_link`, after checking
+        // the URL is an http(s) link `get_news` returned. No opener permission is granted
+        // to any webview.
+        .plugin(tauri_plugin_opener::init())
         // The chart window's page, served with its own CSP (chart.rs, PLAN.md §4.5).
         .register_uri_scheme_protocol(chart::SCHEME, |_ctx, request| {
             chart::respond(&request.uri().to_string())
@@ -498,6 +504,9 @@ pub fn run() {
             commands::alerts::list_alerts,
             commands::alerts::save_alert,
             commands::alerts::delete_alert,
+            commands::research::get_research,
+            commands::research::get_news,
+            commands::research::open_news_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

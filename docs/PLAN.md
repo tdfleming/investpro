@@ -84,6 +84,9 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
   build only** (optional dependency enabled by the `prod` feature): the guard is keyed on
   the app identifier, which mock and prod share, so mock/dev builds must never be
   swallowed by a running prod app or block each other.
+- `tauri-plugin-opener`: user-approved 2026-12-09 for news links. Used from Rust only
+  (`open_news_link` opens http(s) links `get_news` returned); no opener permission is
+  granted to any webview.
 - `rusqlite` (bundled SQLite) for local records (§5 Local persistence)
 - Also: `uuid` (v7 client IDs), `chrono`, `base64` (JWT `exp`), `zeroize`, `rand`,
   `async-trait`, `url`, `tracing-subscriber`, `tracing-appender`. Exact list:

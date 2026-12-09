@@ -16,6 +16,9 @@ vi.mock("../../lib/ipc", () => ({
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
   listWatchlists: vi.fn(() => Promise.resolve([])),
   addWatchlistItem: vi.fn(() => Promise.resolve()),
+  getResearch: vi.fn(() => Promise.resolve({ kind: "fundamentals", data: null })),
+  getNews: vi.fn(() => Promise.resolve({ items: [] })),
+  openNewsLink: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -198,6 +201,46 @@ describe("InstrumentPage", () => {
     expect(alert).toHaveTextContent("rid-404");
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { level: 1, name: "AAPL" })).toBeInTheDocument();
+  });
+
+  it("has Overview, News and Events tabs keyed by the instrument UUID", async () => {
+    const id = "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b";
+    getInstrument.mockResolvedValue(instrument());
+    vi.mocked(ipc.getResearch).mockResolvedValue({ kind: "fundamentals", data: null });
+    vi.mocked(ipc.getNews).mockResolvedValue({
+      items: [
+        {
+          instruments: [{ instrument_id: id, name: "Apple Inc.", symbol: "AAPL" }],
+          news_type: "NEWS",
+          published_at: "2025-10-31T14:30:00Z",
+          publisher: "Reuters",
+          site: "reuters.com",
+          text: null,
+          title: "Apple announces new hardware lineup",
+          url: "https://example.com/news/1",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    // Opened by ticker: research and news still use the UUID.
+    renderAt("/instrument/AAPL");
+
+    const tabs = await screen.findByRole("tablist", { name: "Instrument details" });
+    expect(
+      within(tabs)
+        .getAllByRole("tab")
+        .map((t) => t.textContent),
+    ).toEqual(["Overview", "News", "Events"]);
+    expect(
+      await screen.findByText("ClearStreet has no fundamentals for this instrument."),
+    ).toBeInTheDocument();
+    expect(vi.mocked(ipc.getResearch)).toHaveBeenCalledWith(id, "fundamentals");
+
+    await user.click(within(tabs).getByRole("tab", { name: "News" }));
+    expect(
+      await screen.findByRole("button", { name: /Apple announces new hardware lineup/ }),
+    ).toBeInTheDocument();
+    expect(vi.mocked(ipc.getNews)).toHaveBeenCalledWith({ instrumentIds: [id] });
   });
 });
 
