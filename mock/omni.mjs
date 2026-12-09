@@ -25,7 +25,15 @@ export const OMNI_AGREEMENT = {
 export const OMNI_ENTITLEMENT = "omni.account_data";
 
 /** Allowed values of the `omni` scenario key. */
-export const OMNI_SCENARIOS = ["auto", "modify", "cancel", "open_chart", "steered", "interrupted"];
+export const OMNI_SCENARIOS = [
+  "auto",
+  "modify",
+  "cancel",
+  "open_chart",
+  "open_screener",
+  "steered",
+  "interrupted",
+];
 
 const TERMINAL_RESPONSE = new Set(["succeeded", "failed", "canceled", "steered", "merged"]);
 const TERMINAL_ORDER = new Set([
@@ -191,6 +199,32 @@ export function createOmniRoutes(ctx) {
       return [
         text(`Here is the ${symbol} chart.`),
         actionPart({ open_chart: { symbol, timeframe: "1D" } }),
+      ];
+    }
+    if (scenario === "open_screener") {
+      // Phase 5: an OPEN_SCREENER action in the spec's example shape: a string literal, a
+      // number literal, and a field the mock catalog doesn't have (the builder ignores it
+      // with a notice).
+      return [
+        text("Here is a screener for large technology companies."),
+        actionPart({
+          open_screener: {
+            filters: [
+              { left: { name: "sector" }, op: { name: "EQUAL" }, right: [{ value: "Technology" }] },
+              {
+                left: { name: "market_cap" },
+                op: { name: "GREATER_OR_EQUAL" },
+                right: [{ value: 10000000000 }],
+              },
+              {
+                left: { name: "dividend_yield" },
+                op: { name: "GREATER_THAN" },
+                right: [{ value: "1" }],
+              },
+            ],
+            sorts: [{ direction: "DESC", field: { name: "market_cap" } }],
+          },
+        }),
       ];
     }
     if (order) {

@@ -117,7 +117,7 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
     - `risk_reject_first`: respond 400 with `details[0].subject = "order:<first id>"`,
       `type: "BUYING_POWER"`; store the other orders (so reconcile finds them).
     - `rateLimit: true`: every request returns 429 with `Retry-After: 5`.
-  - `POST /__mock/scenario` `{ "omni": "auto" | "modify" | "cancel" | "open_chart" | "steered" | "interrupted" }`
+  - `POST /__mock/scenario` `{ "omni": "auto" | "modify" | "cancel" | "open_chart" | "open_screener" | "steered" | "interrupted" }`
     picks what the next Omni answers contain (Phase 4; see below).
   - `POST /__mock/fill` body `{ "client_order_id": "...", "quantity": "..." }` → partial/
     full fill, creates an execution and updates positions.
@@ -138,7 +138,13 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
   `modify` / `cancel` target the account's open orders, `open_chart` returns an
   `open_chart` action, `steered` ends the first response `steered` with
   `continued_in_response_id`, `interrupted` ends `failed` with
-  `error.code = "execution_interrupted"`.
+  `error.code = "execution_interrupted"`, `open_screener` (Phase 5) returns an
+  `open_screener` action.
+
+- **Screeners** (`mock/screeners.mjs`, Phase 5): a fixed catalog over the seed's equities;
+  `POST /v1/screener` evaluates filters/sorts/columns and pages; saved screeners are
+  stateful (seeded with "Over $10B") until reset. Done-when check: run the saved screener,
+  "Send to watchlist…" → Core adds GME and skips AAPL, XLE, TSLA. See `mock/README.md`.
 
 Write a short `mock/README.md` listing the control endpoints with `curl` examples.
 
