@@ -414,7 +414,10 @@ type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt,
   `every_time` → fires again only after a poll where the condition was false. The armed
   flag is memory only: on app start a rule that has fired before starts disarmed (no
   re-fire just because the app restarted while the price is still past the line).
-  Saving a rule re-arms it.
+  Saving a rule re-arms it. An `every_time` rule also never fires within **5 minutes**
+  of its `lastFiredAt` (`REFIRE_GAP`, counted from the stored time, so across restarts and
+  edits too); a crossing inside the gap keeps it armed, so it fires on the first poll
+  after the gap if the condition still holds.
 - Enabled price / % move rules subscribe their instruments to the quote poller as owner
   `"alerts"` (`set_quote_subscriptions` semantics, set from Rust). The poller fetches the
   alerts owner's ids that no view also shows in **separate chunks** after the views' ones:

@@ -8,6 +8,9 @@
 //! - `once`: fires one time, then is disabled (`db::mark_alert_fired` does both).
 //! - `every_time`: fires, then disarms; it re-arms only after a poll where the condition
 //!   was false (hysteresis), so a price sitting above the line fires once, not every 3 s.
+//!   It also never fires again within [`REFIRE_GAP`] of its last fire (a price bouncing
+//!   around the line can't spam notifications); a crossing inside the gap keeps the rule
+//!   armed, so it fires on the first poll after the gap if the condition still holds.
 //!
 //! Firing = persist last-fired (`mark_alert_fired`), then the `alert-fired` event and an OS
 //! notification (both done by the [`AlertDeliver`] callback wired in `lib.rs`).
@@ -53,6 +56,10 @@ const MAX_ID_LEN: usize = 64;
 pub fn is_uuid(s: &str) -> bool {
     s.len() == 36 && uuid::Uuid::try_parse(s).is_ok()
 }
+
+/// Shortest time between two fires of one `every_time` rule (counted from its stored
+/// `last_fired_at`, so it also holds across a restart or an edit).
+pub const REFIRE_GAP: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 
 /// Title of the OS notification.
 pub const NOTIFICATION_TITLE: &str = "InvestPro alert";
@@ -303,10 +310,21 @@ impl AlertEngine {
                 continue;
             }
             let observed = observe(&t.rule);
-            let s = step(
+            let mut s = step(
                 t.armed,
                 observed.map(|o| condition_met(t.rule.kind, t.threshold, o)),
             );
+            let too_soon = t.rule.repeat == AlertRepeat::EveryTime
+                && t.rule
+                    .last_fired_at
+                    .is_some_and(|last| now - last < REFIRE_GAP);
+            if s.fire && too_soon {
+                // Held back by the re-fire gap: stay armed for the first poll after it.
+                s = Step {
+                    fire: false,
+                    armed: true,
+                };
+            }
             t.armed = s.armed;
             let Some(observed) = observed.filter(|_| s.fire) else {
                 continue;
@@ -917,12 +935,21 @@ mod tests {
         .expect("position")
     }
 
+    /// Polls far enough apart (10 min) that the re-fire gap never applies; see
+    /// `refire_gap_*` tests for the gap itself.
+    const POLL: i64 = 600;
+
     fn prices(engine: &mut AlertEngine, seq: &[&str]) -> Vec<bool> {
+        prices_from(engine, 0, POLL, seq)
+    }
+
+    /// Polls `seq` at `start`, `start + every`, … seconds.
+    fn prices_from(engine: &mut AlertEngine, start: i64, every: i64, seq: &[&str]) -> Vec<bool> {
         seq.iter()
             .enumerate()
             .map(|(i, p)| {
                 !engine
-                    .observe_snapshots(&[snap(AAPL, Some(p), None)], t(i as i64))
+                    .observe_snapshots(&[snap(AAPL, Some(p), None)], t(start + i as i64 * every))
                     .is_empty()
             })
             .collect()
@@ -1123,7 +1150,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, pct)| {
-                !e.observe_snapshots(&[snap(AAPL, Some("1"), *pct)], t(i as i64))
+                !e.observe_snapshots(&[snap(AAPL, Some("1"), *pct)], t(i as i64 * POLL))
                     .is_empty()
             })
             .collect();
@@ -1149,7 +1176,7 @@ mod tests {
         let other = "b2b3b4b5-c2c3-d2d3-e2e3-e4e5e6e7e8e9";
         let poll = |e: &mut AlertEngine, aapl: &str, xle: &str, i| {
             let mut ids: Vec<String> = e
-                .observe_positions(&[pos(AAPL, Some(aapl)), pos(other, Some(xle))], t(i))
+                .observe_positions(&[pos(AAPL, Some(aapl)), pos(other, Some(xle))], t(i * POLL))
                 .into_iter()
                 .map(|f| f.alert_id)
                 .collect();
@@ -1206,7 +1233,7 @@ mod tests {
             ),
         ]);
         let fired = |e: &mut AlertEngine, pnl: &str, i| {
-            e.observe_positions(&[pos(AAPL, Some(pnl))], t(i))
+            e.observe_positions(&[pos(AAPL, Some(pnl))], t(i * POLL))
                 .into_iter()
                 .map(|f| f.alert_id)
                 .collect::<Vec<_>>()
@@ -1236,6 +1263,48 @@ mod tests {
         // Price rules keep their arming across a session change.
         e.reset_for_session_change();
         assert_eq!(prices(&mut e, &["216"]), [true]);
+    }
+
+    #[test]
+    fn refire_gap_holds_back_an_every_time_rule_for_five_minutes() {
+        assert_eq!(REFIRE_GAP, chrono::TimeDelta::minutes(5));
+        let mut e = AlertEngine::new(vec![rule(
+            "c",
+            AlertKind::PriceAbove,
+            "215",
+            AlertRepeat::EveryTime,
+        )]);
+        // Fires at 0 s; bounces below and back above every 60 s: re-armed, but no second
+        // fire until 300 s after the first (the crossing at 120 s stays armed).
+        assert_eq!(
+            prices_from(&mut e, 0, 60, &["216", "214", "216", "216", "216", "216"]),
+            [true, false, false, false, false, true],
+            "fires again at 300 s, not before"
+        );
+        // Hysteresis still applies after the gap: sitting above doesn't re-fire.
+        assert_eq!(
+            prices_from(&mut e, 900, 600, &["217", "218"]),
+            [false, false]
+        );
+    }
+
+    #[test]
+    fn refire_gap_counts_from_the_stored_last_fire_and_spares_once_rules() {
+        let mut fired = rule("f", AlertKind::PriceBelow, "200", AlertRepeat::EveryTime);
+        fired.last_fired_at = Some(t(0));
+        let mut e = AlertEngine::new(vec![fired]);
+        // After a restart 1 minute later: disarmed, re-armed by 201, held back until 300 s.
+        assert_eq!(
+            prices_from(&mut e, 60, 60, &["201", "199", "199", "199", "199"]),
+            [false, false, false, false, true]
+        );
+
+        // A `once` rule re-enabled by an edit isn't throttled by its old fire.
+        let mut once = rule("o", AlertKind::PriceAbove, "215", AlertRepeat::Once);
+        once.last_fired_at = Some(t(0));
+        let mut e = AlertEngine::new(vec![]);
+        e.upsert(once);
+        assert_eq!(prices_from(&mut e, 10, 60, &["216"]), [true]);
     }
 
     #[test]
