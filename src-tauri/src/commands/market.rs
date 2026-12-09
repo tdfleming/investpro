@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use rust_decimal::Decimal;
 use tauri::State;
 
 use crate::clearstreet::ClearStreetApi;
@@ -138,12 +139,24 @@ pub async fn fetch_instrument(
     }
 }
 
-/// `GET /v1/locates/rates/{id}` → the borrow rate as a percent string, or `None` when
-/// ClearStreet has no cached rate (it answers 404).
+/// `GET /v1/locates/rates/{id}` → the borrow rate as a percent string (IPC.md), or `None`
+/// when ClearStreet has no cached rate (it answers 404). See [`fetch_borrow_rate_percent`].
 pub async fn fetch_borrow_rate(
     api: &dyn ClearStreetApi,
     instrument_id: &str,
 ) -> Result<Option<String>, AppError> {
+    Ok(fetch_borrow_rate_percent(api, instrument_id)
+        .await?
+        .map(|r| r.to_string()))
+}
+
+/// `GET /v1/locates/rates/{id}` → the borrow rate **in percent**, or `None` when ClearStreet
+/// has no cached rate (404). The spec gives `rate` as a decimal fraction ("0.037012" for
+/// 3.7012 %), so it is multiplied by 100 here (exact `Decimal` arithmetic, normalised).
+pub async fn fetch_borrow_rate_percent(
+    api: &dyn ClearStreetApi,
+    instrument_id: &str,
+) -> Result<Option<Decimal>, AppError> {
     let segment = instrument_path_segment(instrument_id)?;
     let env = match api
         .get_json(&format!("/v1/locates/rates/{segment}"), &[])
@@ -159,7 +172,7 @@ pub async fn fetch_borrow_rate(
     match env.data {
         Some(data) if !data.is_null() => {
             let rate: LocateRate = serde_json::from_value(data)?;
-            Ok(Some(rate.rate.to_string()))
+            Ok(Some((rate.rate * Decimal::ONE_HUNDRED).normalize()))
         }
         _ => Ok(None),
     }
@@ -379,13 +392,14 @@ mod instrument_tests {
     async fn borrow_rate_returns_percent_string() {
         let api = OneShotApi::ok(json!({
             "instrument_id": "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
-            "rate": "0.30",
+            "rate": "0.037012",
             "as_of": "2026-04-15T13:30:00Z"
         }));
+        // The spec's rate is a fraction: 0.037012 means 3.7012 %.
         let rate = fetch_borrow_rate(&api, "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b")
             .await
             .expect("rate");
-        assert_eq!(rate.as_deref(), Some("0.30"));
+        assert_eq!(rate.as_deref(), Some("3.7012"));
         assert_eq!(
             api.calls()[0].0,
             "/v1/locates/rates/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b"
