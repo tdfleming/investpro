@@ -356,10 +356,13 @@ pub fn run() {
                 return;
             };
             match event {
-                // Tray mode (P5-04): closing hides the window; pollers keep running.
+                // Tray mode (P5-04): closing hides the window; pollers keep running. Only
+                // when the tray icon really exists, so the window can always come back.
                 tauri::WindowEvent::CloseRequested { api, .. }
-                    if tray::close_action(state.settings.get().tray_mode)
-                        == tray::CloseAction::HideToTray =>
+                    if tray::close_action(
+                        state.settings.get().tray_mode
+                            && window.app_handle().tray_by_id(tray::TRAY_ID).is_some(),
+                    ) == tray::CloseAction::HideToTray =>
                 {
                     api.prevent_close();
                     tray::hide_main(window);
