@@ -222,6 +222,40 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 `update_saved_screener(id, req: PatchScreenerRequest) → ScreenerEntry`,
 `delete_saved_screener(id) → void`.
 
+**As built (P5-01, P5-02).** None of these touch orders; POSTs/PATCH/DELETE go through
+`send_json` (never retried, 15 s timeout). `req` objects use the spec's snake_case shapes
+(`filters`, `sorts`, `columns`, `page_size`, `page_token`, `sort_case_sensitive`), so a
+saved screener or an Omni `open_screener` action can be forwarded unchanged.
+
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `get_screener_catalog` | — | `Catalog` (spec shape) | `GET /v1/screener/catalog`, cached in memory 24 h (one fetch at a time; a failed fetch isn't cached). Struct-of-arrays made consistent (cut to the shortest array, fields with an out-of-range `kind` dropped). |
+| `run_screener` | `req: ScreenerSearchRequest` | `{ rows: ScreenerColumn[][]; nextPageToken?: string; totalItems?: number }` | **Not a bare `ScreenerRowList`**: the spec pages results (`metadata.next_page_token`, `total_items`), so Rust returns one page plus paging. `page_size` default 100, max 500; with `pageToken` no `page_size` is sent (spec). Each row starts with the `instrument_id` column. |
+| `list_saved_screeners` | — | `ScreenerEntry[]` | `GET /v1/saved-screeners` (not paginated in the spec). |
+| `save_screener` | `req: CreateScreenerRequest` | `ScreenerEntry` | `POST /v1/saved-screeners`. `name` trimmed, 1–64 chars. |
+| `update_saved_screener` | `id: string, req: PatchScreenerRequest` | `ScreenerEntry` | `PATCH /v1/saved-screeners/{id}`: only fields given are sent; `[]` clears (spec). Nothing given → `validation` `details.changes`. |
+| `delete_saved_screener` | `id: string` | `void` | Reads the screener (`GET …/{id}`) for the **native confirm** "Delete screener “{name}”?" (safe button → `cancelled_by_user`), then `DELETE …/{id}`. |
+
+- **Validation (Rust is authoritative).** `run_screener`, `save_screener` and
+  `update_saved_screener` check the request against the catalog before sending: field
+  exists; at most one of `period`/`lookback` and only an offered combination; operator
+  known and listed in `operators_by_value_type` for the field's value type; value count
+  (`BETWEEN`/`NOT_BETWEEN` 2, `ONE_OF` ≥ 1, `IS_NULL`/`IS_NOT_NULL` 0, others 1); each
+  `right` entry is exactly one of `value`/`variable`; literals non-empty, ≤ 256 chars,
+  plain decimals for `DECIMAL` (no exponent, grouping or spaces), whole numbers for
+  `INTEGER`, `YYYY-MM-DD` for `DATE` (text operators take any text); variables are
+  built-ins or catalog fields. Limits: 50 filters, 5 sorts, 60 columns. Errors →
+  `validation` with `details` keyed `filters.<i>`, `sorts.<i>`, `columns.<i>`, `name`,
+  `pageSize`, `pageToken`.
+- **Numbers.** Filter literals (`FilterValue.value`) and result cells
+  (`ScreenerColumn.value`) are always strings to the UI: a JSON number from ClearStreet
+  becomes its exact decimal text (`1000000000.0` → `"1000000000"`). Literals are always
+  **sent** as strings (the spec allows number or string; its `OpenScreenerAction` example
+  sends a string). Response-only `value_type` is stripped from references before sending,
+  and an empty `right` on `IS_NULL`/`IS_NOT_NULL` is omitted.
+- Omni `open_screener` actions get the same number → string rewrite in Rust
+  (`filters[].right[].value`), so the UI never sees a float there.
+
 ### `commands/research.rs`
 `get_research(instrumentId, kind: 'fundamentals'|'income'|'balance'|'cashflow'|'analysts'|'transcripts'|'events') → unknown JSON typed per kind`,
 `get_news(params: { instrumentIds?: string[]; pageToken?: string }) → { items: NewsItem[]; nextPageToken?: string }`.

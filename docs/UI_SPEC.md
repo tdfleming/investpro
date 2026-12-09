@@ -375,6 +375,59 @@ Not drawn on the canvas; build them from the same components:
 - **Screeners**: filter builder generated from `/screener/catalog` (one row per filter:
   field select → operator select → value input; "Add filter"), "Run", results table with
   columns from the response, "Save screener", "Send to watchlist…".
+
+  **As built (P5-01, P5-02)** — `src/features/screener/`:
+  - Layout like Watchlists: left card "Saved screeners" ("New screener" link, then one link
+    per saved screener → `/screeners/:id`; empty: "No saved screeners yet. Build one and
+    press Save screener."), right: the builder card, then "Results".
+  - Filter row (`FilterRow.tsx`, a `<fieldset>` "Filter n"): Field select (catalog display
+    names, description as hint) → Period select only when the field's kind offers a choice
+    (e.g. "1 day / 1 week", "Quarterly / Trailing 12 months"; "Default (…)" when the kind has
+    no current value) → Operator select (the catalog's `operators_by_value_type`, labelled
+    Less than / At most / Greater than / At least / Equals / Between / Not between / One of /
+    Matches pattern / Begins with / Ends with / Contains / Is empty / Is not empty, plus "Not
+    applied" for an unenabled filter) → value input(s) by value type: `DECIMAL`/`INTEGER`
+    text with numeric keyboard (mono), `DATE` date input, `ANALYST_RATING` select (Strong
+    buy … Strong sell), `STRING` text; `BETWEEN` shows two inputs "… and …", `ONE_OF` a list
+    with "Add value". "Ignore case" checkbox for string operators when the catalog offers
+    `CASE_INSENSITIVE`. Variables from a saved screener / Omni (e.g. "today − 30 day") show
+    read-only with "Edit". Remove: icon button "Remove filter n". Values are sent exactly as
+    typed (strings; never trimmed or converted).
+  - Errors under the row: "Choose a field.", "Enter a value.", "Enter a number.", "Enter a
+    whole number.", "Enter a date (YYYY-MM-DD)." (checked on Run; Rust's `filters.<i>`
+    messages land on the same row).
+  - "Add filter", "Run" (primary; "Running…"). "Sorted by {Field}, ascending|descending"
+    when a sort is set. Clicking a results header sorts by it (DESC first, then toggles)
+    and re-runs.
+  - Results: columns in response order (the `instrument_id` column hidden), header = the
+    column's `name`. Cells: `CURR_USD` → `$` money, compact from a million ("$3.15T",
+    "$45.00B"); `PERCENT` → `fmtPctRaw` ("+2.35%"); `INTEGER` → grouped ("4,321", compact
+    from a million); `DECIMAL` → `fmtPrice`/compact; `ANALYST_RATING` → "Strong buy"; others
+    as given; missing "—". Symbols mono, `white-space: pre`. Row click (Enter/Space) →
+    `/instrument/:id`. Footer "Showing n of total" + "Load more" (next page; instruments
+    already shown are dropped since results can shuffle).
+  - States: before the first run "Add filters and press Run to see matching instruments.";
+    empty "No instruments match these filters." + "Add filter"; error = ErrorState with
+    Retry.
+  - `/screeners/:id` loads the saved screener and runs it once. Card title = its name;
+    actions "Save changes" (only when changed; "Unsaved changes" in `--live`), "Rename…",
+    "Save as new…" (inline name form), "Delete screener" (Rust raises the native confirm).
+    A new screener has "Save screener" (inline form "Screener name" → Save; then opens
+    `/screeners/:id`). Missing id: "That saved screener wasn't found. It may have been
+    deleted." + "New screener".
+  - Omni OPEN_SCREENER: info callout "Loaded from Omni. Review the filters, then press Run."
+    — filters loaded, never run. Parts the builder can't show (unknown field, operator not
+    offered, unoffered period, wrong value count, number literal, unknown option key, bad
+    sort/column) are dropped and listed in an amber callout "Some parts couldn't be loaded
+    and were left out:". Saved screeners use the same loader.
+  - "Send to watchlist…" (results header, toggles an inline panel): Watchlist select →
+    "Add n symbols" ("Adding i of n…") → summary callout "Added a symbols to {name}. Skipped
+    s already in it. Couldn't add f." with a list of failures. Adds by instrument UUID, one
+    at a time via `get_watchlist` + `add_watchlist_item`; symbols already in the watchlist
+    (or duplicated in the results, or answered 409) are skipped; a network/401/429 error
+    stops and reports "n not tried.". With more pages: "Only the n loaded results are added
+    (of total). Use Load more to include the rest." No watchlists: "No watchlists yet.
+    Create one on the Watchlists page first."
 - **Options chain**: expiry tabs, strikes down the middle, calls left / puts right,
   columns BID, ASK, LAST, IV, DELTA, OI. ITM cells get `--s2` bg. Click a price → ticket.
   Held contracts show an "Instruction…" button (§5.7).
@@ -454,7 +507,11 @@ Not drawn on the canvas; build them from the same components:
   Malformed parts are skipped; a part that still fails to render is replaced by "Omni's
   answer couldn't be shown." (error boundary) without affecting the rest of the dock.
 - "Stop" shows `omni_cancel`'s error message under the indicator if it fails.
-- OPEN_SCREENER chip is `aria-disabled` with the tooltip "Screeners arrive in Phase 5".
+- OPEN_SCREENER chip "Open screener" (tooltip "Opens the screener with these filters.
+  Nothing runs until you press Run.") navigates to `/screeners` with the action as router
+  state; the screener loads the filters without running them (see §5.6 as built). An
+  `open_screener` without a `filters` list is "Unsupported suggestion.". (Phase 4 showed it
+  disabled with "Screeners arrive in Phase 5".)
 - OPEN_ENTITLEMENT_CONSENT renders a card "ACCOUNT ACCESS" with the action's `reason` and
   a "Review and enable…" button (it doesn't open the consent screen by itself).
 - `poller-health` for `omni` in a non-ok state shows its message in `--live` under the

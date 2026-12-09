@@ -194,7 +194,7 @@ moment they arrive.
 | `prefill_order` `CANCEL` | Shows a card listing the orders; "Review cancel…" calls `cancel_order` per order. | Native dialog per cancel. |
 | any other `action_type` / malformed action | A neutral "Unsupported suggestion." line; never an order card. | — |
 | `open_chart` | `open_chart_window(symbol, …, timeframe→interval)` | none (read-only) |
-| `open_screener` | Navigates to `/screeners` with filters loaded, not run. | none |
+| `open_screener` | Navigates to `/screeners` with filters loaded, not run (as built: the action travels as router state; the page maps it against the catalog and lists what it dropped; `src/features/omni` may import only the IPC-free `screener/omniHandoff`, checked in `imports.test.ts`). | none |
 | `open_entitlement_consent` | Opens the consent screen. | Enabling calls `omni_enable` after the user presses "Enable". |
 
 Omni-originated drafts get a small "From Omni" badge in the batch and in the native
