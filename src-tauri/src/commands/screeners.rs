@@ -100,7 +100,33 @@ pub async fn fetch_catalog(api: &dyn ClearStreetApi) -> Result<Catalog, AppError
     if dropped > 0 {
         tracing::warn!(dropped, request_id = ?request_id, "screener catalog had inconsistent fields");
     }
+    let unfilterable = value_types_without_operators(&catalog);
+    if !unfilterable.is_empty() {
+        // Strict rule (check_filter): these types can't be filtered at all.
+        tracing::warn!(
+            value_types = ?unfilterable,
+            request_id = ?request_id,
+            "screener catalog lists no operators for some value types; their fields can't be filtered"
+        );
+    }
     Ok(catalog)
+}
+
+/// Value types (from `enums.value_type` and the field kinds) with no
+/// `operators_by_value_type` entry: fields of these types can't be filtered.
+pub fn value_types_without_operators(catalog: &Catalog) -> Vec<String> {
+    let mut types: std::collections::BTreeSet<&str> = catalog
+        .enums
+        .value_type
+        .iter()
+        .map(String::as_str)
+        .collect();
+    types.extend(catalog.kinds.iter().map(|k| k.value_type.as_str()));
+    types
+        .into_iter()
+        .filter(|t| !catalog.operators_by_value_type.contains_key(*t))
+        .map(String::from)
+        .collect()
 }
 
 // ---- Validation --------------------------------------------------------------------------
@@ -1279,6 +1305,15 @@ mod tests {
             api.sent()[0].body,
             Some(json!({ "page_token": "AAAAAAAAAAoAAAAAAAAAAg" }))
         );
+    }
+
+    #[test]
+    fn lists_value_types_the_catalog_gives_no_operators() {
+        assert!(value_types_without_operators(&catalog()).is_empty());
+        let mut c = catalog();
+        c.operators_by_value_type.remove("DATE");
+        c.enums.value_type = vec!["DECIMAL".into(), "BOOLEAN".into()];
+        assert_eq!(value_types_without_operators(&c), ["BOOLEAN", "DATE"]);
     }
 
     #[test]

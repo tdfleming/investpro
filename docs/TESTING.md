@@ -191,4 +191,11 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    → tray icon stays, another crossing still notifies; tray "Show InvestPro" restores the
    window, "Quit" exits.
 
+**Prod catalog check (user, once, before relying on screeners)**: check the real prod
+screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the
+prod build and look in the log for "screener catalog lists no operators") lists
+operators in `operators_by_value_type` for every value type. A type without an entry
+can't be filtered (Rust refuses it and the builder offers no operator; the spec's own
+example only lists `ANALYST_RATING`).
+
 **Live (user only, Phase 3)**: see SAFETY.md §8.
