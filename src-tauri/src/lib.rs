@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod expiry;
 pub mod keystore;
 pub mod logging;
 pub mod omni;
@@ -304,6 +305,30 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = alerts_cell.set(alerts.clone());
 
     let portfolio_handle = handle.clone();
+    // Expiry-day reminders (P6-05): from 09:00 New York time on an expiry day, one OS
+    // notification per held contract that is ITM or near the money, once per day. Fed by
+    // the portfolio poller (so only while connected); respects notificationsExpiry.
+    // Read-only: it never touches an order or an instruction.
+    let expiry_handle = handle.clone();
+    let expiry_settings = settings.clone();
+    let expiry = Arc::new(expiry::ExpiryReminders::new(
+        api.clone(),
+        db.clone(),
+        Arc::new(move || expiry_settings.get().notifications_expiry),
+        Arc::new(move |message| {
+            use tauri_plugin_notification::NotificationExt as _;
+            if let Err(e) = expiry_handle
+                .notification()
+                .builder()
+                .title(expiry::NOTIFICATION_TITLE)
+                .body(message)
+                .show()
+            {
+                tracing::warn!(error = %e, "couldn't show the expiry reminder");
+            }
+        }),
+    ));
+
     let portfolio_session = session.clone();
     let portfolio_alerts = alerts.clone();
     let portfolio_pause = alert_pause.clone();
@@ -314,6 +339,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(move |update| {
             portfolio_pause.poll_succeeded(std::time::Instant::now());
             portfolio_alerts.on_positions(update.account_id, &update.positions);
+            expiry.on_positions(&update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }

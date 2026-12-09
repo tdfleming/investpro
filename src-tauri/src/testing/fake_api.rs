@@ -112,6 +112,8 @@ struct State {
     instruction_submits: VecDeque<InstructionBehaviour>,
     broker_instructions: Vec<Value>,
     instruction_list_error: Option<AppError>,
+    snapshots: Vec<Value>,
+    snapshot_error: Option<AppError>,
     hide_lookups: usize,
     lookup_errors: VecDeque<AppError>,
     lookups: usize,
@@ -249,6 +251,8 @@ impl FakeApi {
                 instruction_submits: VecDeque::new(),
                 broker_instructions: vec![],
                 instruction_list_error: None,
+                snapshots: vec![],
+                snapshot_error: None,
                 hide_lookups: 0,
                 lookup_errors: VecDeque::new(),
                 lookups: 0,
@@ -310,6 +314,16 @@ impl FakeApi {
     /// The `POST …/positions/instructions` calls.
     pub fn instruction_submits(&self) -> Vec<RecordedCall> {
         self.calls_to(Method::POST, "/positions/instructions")
+    }
+    /// Snapshots served by `GET /v1/market-data/snapshot` (filtered by `instrument_ids`).
+    pub fn with_snapshots(self, snapshots: Vec<Value>) -> Self {
+        self.st().snapshots = snapshots;
+        self
+    }
+    /// Every snapshot request fails with `e`.
+    pub fn snapshot_error(self, e: AppError) -> Self {
+        self.st().snapshot_error = Some(e);
+        self
     }
     pub fn on_mutation(self, b: MutationBehaviour) -> Self {
         self.st().mutations.push_back(b);
@@ -719,6 +733,28 @@ impl ClearStreetApi for FakeApi {
         let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
         match segs.as_slice() {
             ["v1", "accounts", _, "positions", "instructions"] => self.list_instructions(query),
+            ["v1", "market-data", "snapshot"] => {
+                let st = self.st();
+                if let Some(e) = &st.snapshot_error {
+                    return Err(e.clone());
+                }
+                let ids: Vec<String> = query
+                    .iter()
+                    .find(|(k, _)| *k == "instrument_ids")
+                    .map(|(_, v)| v.split(',').map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let found: Vec<Value> = st
+                    .snapshots
+                    .iter()
+                    .filter(|s| {
+                        s["instrument_id"]
+                            .as_str()
+                            .is_some_and(|id| ids.iter().any(|w| w == id))
+                    })
+                    .cloned()
+                    .collect();
+                Ok(env(Value::Array(found), 200))
+            }
             ["v1", "accounts", _, "positions"] => {
                 Ok(env(Value::Array(self.st().positions.clone()), 200))
             }
