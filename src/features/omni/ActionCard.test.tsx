@@ -8,7 +8,16 @@ import type { StructuredActionPart } from "../../lib/types";
 import { BatchPreview, FROM_OMNI } from "../orders/BatchPreview";
 import { useTicketStore } from "../orders/useTicketStore";
 import { useSessionStore } from "../shell/sessionStore";
-import { ActionCard, CARD_FOOTNOTE, SCREENER_SOON, SUGGESTION_EXPIRED } from "./ActionCard";
+import {
+  ActionCard,
+  CARD_FOOTNOTE,
+  LOADING_ORDERS,
+  NO_LONGER_MATCHES,
+  SCREENER_SOON,
+  SUGGESTION_EXPIRED,
+  UNSUPPORTED,
+  otherAccountText,
+} from "./ActionCard";
 import { useOmniStore } from "./omniStore";
 import { ACCOUNT, draft, okValidation, order, renderWithProviders } from "./testUtils";
 
@@ -89,7 +98,7 @@ describe("SUGGESTED ORDER (PREFILL_ORDER NEW)", () => {
     vi.mocked(ipc.validateOrder).mockResolvedValue(okValidation(d));
     renderWithProviders(
       <>
-        <ActionCard part={NEW_PART} responseId="r-1" />
+        <ActionCard part={NEW_PART} responseId="r-1" final />
         <BatchPreview />
       </>,
     );
@@ -141,7 +150,7 @@ describe("SUGGESTED ORDER (PREFILL_ORDER NEW)", () => {
         rule201: false,
       },
     });
-    renderWithProviders(<ActionCard part={NEW_PART} responseId="r-1" />);
+    renderWithProviders(<ActionCard part={NEW_PART} responseId="r-1" final />);
     expect(await screen.findByTestId("omni-short-warning")).toHaveTextContent(
       "Can't short GME: it's hard to borrow",
     );
@@ -153,7 +162,7 @@ describe("SUGGESTED ORDER (PREFILL_ORDER NEW)", () => {
   });
 
   it("history suggestions (no response id) can't be converted", () => {
-    renderWithProviders(<ActionCard part={NEW_PART} responseId={null} />);
+    renderWithProviders(<ActionCard part={NEW_PART} responseId={null} final />);
     expect(screen.getByText(SUGGESTION_EXPIRED)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open in order ticket" })).toBeDisabled();
     expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
@@ -163,7 +172,7 @@ describe("SUGGESTED ORDER (PREFILL_ORDER NEW)", () => {
     const user = userEvent.setup();
     vi.mocked(ipc.omniActionToDrafts).mockResolvedValue([draft()]);
     vi.mocked(ipc.validateOrder).mockResolvedValue(okValidation(draft()));
-    renderWithProviders(<ActionCard part={NEW_PART} responseId="r-1" />);
+    renderWithProviders(<ActionCard part={NEW_PART} responseId="r-1" final />);
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("region", { name: "Suggested order" })).not.toBeInTheDocument();
     expect(useTicketStore.getState().batch).toHaveLength(0);
@@ -187,7 +196,7 @@ describe("SUGGESTED CHANGE (PREFILL_ORDER MODIFY)", () => {
     vi.mocked(ipc.omniActionToDrafts).mockResolvedValue({ kind: "modify", orderIds: ["o-1"] });
     const client = createQueryClient();
     client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
-    renderWithProviders(<ActionCard part={part} responseId="r-1" />, client);
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final />, client);
 
     const card = screen.getByRole("region", { name: "Suggested change" });
     expect(within(card).getByText("BUY 10 AAPL LMT 170.00")).toBeInTheDocument();
@@ -203,22 +212,88 @@ describe("SUGGESTED CHANGE (PREFILL_ORDER MODIFY)", () => {
   });
 
   it("is disabled when the order is no longer open", async () => {
+    vi.mocked(ipc.omniActionToDrafts).mockResolvedValue({ kind: "modify", orderIds: ["o-1"] });
     const client = createQueryClient();
     client.setQueryData(openOrdersKey(ACCOUNT), []);
-    renderWithProviders(<ActionCard part={part} responseId="r-1" />, client);
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final />, client);
     expect(screen.getByRole("button", { name: /Open in replace/ })).toBeDisabled();
-    expect(screen.getByText("This order is no longer open.")).toBeInTheDocument();
+    expect(await screen.findByText("This order is no longer open.")).toBeInTheDocument();
   });
 
   it("refuses when Rust's order ids don't match", async () => {
-    const user = userEvent.setup();
     vi.mocked(ipc.omniActionToDrafts).mockResolvedValue({ kind: "modify", orderIds: ["other"] });
     const client = createQueryClient();
     client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
-    renderWithProviders(<ActionCard part={part} responseId="r-1" />, client);
-    await user.click(screen.getByRole("button", { name: /Open in replace/ }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("no longer matches");
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final />, client);
+    expect(await screen.findByText(NO_LONGER_MATCHES)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open in replace/ })).toBeDisabled();
     expect(useTicketStore.getState().replaceTarget).toBeNull();
+  });
+
+  it("refuses when Rust refuses (e.g. stored under another account)", async () => {
+    vi.mocked(ipc.omniActionToDrafts).mockRejectedValue({
+      kind: "validation",
+      message: "This Omni suggestion isn't for the selected account. Ask Omni again.",
+    });
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final />, client);
+    expect(await screen.findByText(/isn't for the selected account/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open in replace/ })).toBeDisabled();
+  });
+
+  it("waits for the final response before asking Rust", () => {
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final={false} />, client);
+    expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Open in replace/ })).toBeDisabled();
+  });
+
+  it("history: a suggestion for another account is refused in the UI", async () => {
+    const other: StructuredActionPart = {
+      ...part,
+      action: {
+        prefill_order: {
+          action_type: "MODIFY",
+          orders: [{ account_id: 22070, order_id: "o-1", limit_price: "178.00" }],
+        },
+      },
+    };
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={other} responseId={null} final />, client);
+    expect(screen.getByText(otherAccountText(22070))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open in replace/ })).toBeDisabled();
+    expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
+  });
+
+  it("history: same account opens replace without Rust (no response to convert)", async () => {
+    const user = userEvent.setup();
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={part} responseId={null} final />, client);
+    await user.click(screen.getByRole("button", { name: /Open in replace/ }));
+    expect(useTicketStore.getState().replaceSuggested).toEqual({ limitPrice: "178.00" });
+    expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
+    expectNothingSent();
+  });
+
+  it("a number for money is not a usable suggestion (never reaches replace)", () => {
+    const bad = {
+      ...part,
+      action: {
+        prefill_order: {
+          action_type: "MODIFY",
+          orders: [{ account_id: ACCOUNT, order_id: "o-1", limit_price: 178 }],
+        },
+      },
+    } as unknown as StructuredActionPart;
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={bad} responseId={null} final />, client);
+    expect(screen.getByText(UNSUPPORTED)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Open in replace/ })).not.toBeInTheDocument();
   });
 });
 
@@ -239,6 +314,10 @@ describe("SUGGESTED CANCEL (PREFILL_ORDER CANCEL)", () => {
 
   it("'Review cancel…' goes through cancel_order (native dialog), one per order", async () => {
     const user = userEvent.setup();
+    vi.mocked(ipc.omniActionToDrafts).mockResolvedValue({
+      kind: "cancel",
+      orderIds: ["o-1", "o-2"],
+    });
     vi.mocked(ipc.cancelOrder)
       .mockRejectedValueOnce({ kind: "cancelled_by_user", message: "Kept." })
       .mockResolvedValue(undefined);
@@ -247,13 +326,16 @@ describe("SUGGESTED CANCEL (PREFILL_ORDER CANCEL)", () => {
       order(),
       order({ id: "o-2", symbol: "MSFT", quantity: "5", limit_price: "400.00" }),
     ]);
-    renderWithProviders(<ActionCard part={part} responseId="r-1" />, client);
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final />, client);
 
     const card = screen.getByRole("region", { name: "Suggested cancel" });
     expect(within(card).getByText(CARD_FOOTNOTE)).toBeInTheDocument();
     const first = within(card).getByRole("button", {
       name: "Review cancel BUY 10 AAPL LMT 170.00",
     });
+    // Rust checks the action (account, order ids) before the button is enabled.
+    await waitFor(() => expect(first).toBeEnabled());
+    expect(ipc.omniActionToDrafts).toHaveBeenCalledWith("r-1", "a-3");
     await user.click(first);
     expect(ipc.cancelOrder).toHaveBeenCalledTimes(1);
     expect(ipc.cancelOrder).toHaveBeenLastCalledWith("o-1");
@@ -267,6 +349,134 @@ describe("SUGGESTED CANCEL (PREFILL_ORDER CANCEL)", () => {
     expect(ipc.cancelOrder).toHaveBeenLastCalledWith("o-2");
     expect(await within(card).findByText("Cancel requested.")).toBeInTheDocument();
     expect(ipc.cancelAllOrders).not.toHaveBeenCalled();
+  });
+});
+
+describe("SUGGESTED CANCEL checks", () => {
+  const part: StructuredActionPart = {
+    action_id: "a-3",
+    clicked: false,
+    action: {
+      prefill_order: {
+        action_type: "CANCEL",
+        orders: [{ account_id: ACCOUNT, order_id: "o-1" }],
+      },
+    },
+  };
+  const button = () => screen.getByRole("button", { name: /Review cancel/ });
+
+  it("stays disabled until open orders have loaded", async () => {
+    vi.mocked(ipc.listOrders).mockReturnValue(new Promise(() => undefined));
+    renderWithProviders(<ActionCard part={part} responseId={null} final />);
+    expect(button()).toBeDisabled();
+    expect(screen.getByText(LOADING_ORDERS)).toBeInTheDocument();
+  });
+
+  it("stays disabled when Rust refuses the action", async () => {
+    vi.mocked(ipc.omniActionToDrafts).mockRejectedValue({
+      kind: "validation",
+      message: "This Omni suggestion is for account 22070. Switch to that account first.",
+    });
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final />, client);
+    expect(await screen.findByText(/for account 22070/)).toBeInTheDocument();
+    expect(button()).toBeDisabled();
+    expect(ipc.cancelOrder).not.toHaveBeenCalled();
+  });
+
+  it("stays disabled when Rust names other orders", async () => {
+    vi.mocked(ipc.omniActionToDrafts).mockResolvedValue({ kind: "cancel", orderIds: ["o-9"] });
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={part} responseId="r-1" final />, client);
+    expect(await screen.findByText(NO_LONGER_MATCHES)).toBeInTheDocument();
+    expect(button()).toBeDisabled();
+  });
+
+  it("history: another account is refused in the UI, same account is allowed", async () => {
+    const other: StructuredActionPart = {
+      ...part,
+      action: {
+        prefill_order: { action_type: "CANCEL", orders: [{ account_id: 22070, order_id: "o-1" }] },
+      },
+    };
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    const { unmount } = renderWithProviders(
+      <ActionCard part={other} responseId={null} final />,
+      client,
+    );
+    expect(button()).toBeDisabled();
+    expect(screen.getByText(otherAccountText(22070))).toBeInTheDocument();
+    unmount();
+    renderWithProviders(<ActionCard part={part} responseId={null} final />, client);
+    expect(button()).toBeEnabled();
+    expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
+  });
+
+  it("an unknown action_type is not rendered as a cancel card", () => {
+    const odd = {
+      ...part,
+      action: {
+        prefill_order: {
+          action_type: "LIQUIDATE",
+          orders: [{ account_id: ACCOUNT, order_id: "o-1" }],
+        },
+      },
+    } as unknown as StructuredActionPart;
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={odd} responseId="r-1" final />, client);
+    expect(screen.getByText(UNSUPPORTED)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Suggested cancel" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Review cancel/ })).not.toBeInTheDocument();
+  });
+
+  it("malformed actions render as unsupported, never crash", () => {
+    for (const action of [
+      null,
+      "x",
+      { prefill_order: null },
+      { prefill_order: { action_type: "CANCEL", orders: "o-1" } },
+      { prefill_order: { action_type: "CANCEL", orders: [{ order_id: "o-1" }] } },
+      {
+        prefill_order: {
+          action_type: "NEW",
+          orders: [
+            {
+              symbol: "AAPL",
+              side: "BUY",
+              quantity: 1,
+              order_type: "MARKET",
+              time_in_force: "DAY",
+            },
+          ],
+        },
+      },
+      { open_chart: { symbol: 5 } },
+      { open_entitlement_consent: {} },
+      { place_rocket: {} },
+    ]) {
+      const { unmount } = renderWithProviders(
+        <ActionCard
+          part={{ ...part, action } as unknown as StructuredActionPart}
+          responseId="r-1"
+          final
+        />,
+      );
+      expect(screen.getByText(UNSUPPORTED)).toBeInTheDocument();
+      unmount();
+    }
+    expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
+  });
+});
+
+describe("PREFILL_ORDER NEW waits for the final response", () => {
+  it("doesn't ask Rust for drafts while the response is still running", () => {
+    renderWithProviders(<ActionCard part={NEW_PART} responseId="r-1" final={false} />);
+    expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Open in order ticket" })).toBeDisabled();
   });
 });
 
@@ -287,6 +497,7 @@ describe("chips", () => {
           action: { open_chart: { symbol: "AAPL", timeframe: "1M" } },
         }}
         responseId="r-1"
+        final
       />,
     );
     await user.click(screen.getByRole("button", { name: "Open AAPL chart" }));
@@ -299,6 +510,7 @@ describe("chips", () => {
       <ActionCard
         part={{ action_id: "a-5", clicked: false, action: { open_screener: { filters: [] } } }}
         responseId="r-1"
+        final
       />,
     );
     const chip = screen.getByRole("button", { name: /Open screener/ });
@@ -325,6 +537,7 @@ describe("chips", () => {
           },
         }}
         responseId="r-1"
+        final
       />,
     );
     expect(screen.getByText(/Portfolio analysis requires/)).toBeInTheDocument();

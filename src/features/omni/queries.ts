@@ -1,4 +1,9 @@
 // Omni server data in the TanStack Query cache (IPC.md `commands/omni.rs`).
+//
+// Everything Omni shows is scoped to the selected account: threads, messages, live turns
+// and drafts are keyed by account id, `omni-response` events for another account are
+// dropped, and `resetOmniState` clears it all on an account switch and on every
+// `session-changed` (Rust clears its polls and stored answers at the same moments).
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useTauriEvent } from "../../lib/events";
 import {
@@ -11,6 +16,7 @@ import {
   omniSend,
 } from "../../lib/ipc";
 import { toAppError, type OmniMessage } from "../../lib/types";
+import { useSessionStore } from "../shell/sessionStore";
 import { useSelectedAccountId } from "../orders/useOrderData";
 import { useOmniStore } from "./omniStore";
 import { applyOmniResponse, attachSend, failSend, pendingTurn, type OmniTurn } from "./turns";
@@ -18,10 +24,29 @@ import { applyOmniResponse, attachSend, failSend, pendingTurn, type OmniTurn } f
 export const omniEntitlementKey = (accountId: number | undefined) =>
   ["omni", "entitlement", accountId] as const;
 export const omniAgreementsKey = ["omni", "agreements"] as const;
-export const omniThreadsKey = ["omni", "threads"] as const;
-export const omniMessagesKey = (threadId: string) => ["omni", "messages", threadId] as const;
-/** Live turns from `omni-response` events (all threads). */
-export const omniTurnsKey = ["omni", "turns"] as const;
+export const omniThreadsKey = (accountId: number | undefined) =>
+  ["omni", "threads", accountId] as const;
+export const omniMessagesKey = (accountId: number | undefined, threadId: string) =>
+  ["omni", "messages", accountId, threadId] as const;
+/** Live turns from `omni-response` events (all threads of one account). */
+export const omniTurnsKey = (accountId: number | undefined) =>
+  ["omni", "turns", accountId] as const;
+
+/** The selected account right now (outside React). */
+export function selectedAccountNow(): number | undefined {
+  const s = useSessionStore.getState().session;
+  return s?.state === "connected" ? s.selectedAccountId : undefined;
+}
+
+/**
+ * Account switch or `session-changed`: forget every Omni thing on screen (dock state and
+ * every `["omni", …]` query), so nothing from the previous account or session can be
+ * shown or acted on.
+ */
+export function resetOmniState(queryClient: QueryClient): void {
+  useOmniStore.getState().reset();
+  queryClient.removeQueries({ queryKey: ["omni"] });
+}
 
 export function useOmniEntitlement(enabled = true) {
   const accountId = useSelectedAccountId();
@@ -38,7 +63,12 @@ export function useOmniAgreements() {
 }
 
 export function useOmniThreads(enabled: boolean) {
-  return useQuery({ queryKey: omniThreadsKey, queryFn: omniListThreads, enabled });
+  const accountId = useSelectedAccountId();
+  return useQuery({
+    queryKey: omniThreadsKey(accountId),
+    queryFn: omniListThreads,
+    enabled: enabled && accountId !== undefined,
+  });
 }
 
 /**
@@ -46,21 +76,23 @@ export function useOmniThreads(enabled: boolean) {
  * session are shown from the live-turn cache, so a refetch would only duplicate them.
  */
 export function useOmniMessages(threadId: string | null) {
+  const accountId = useSelectedAccountId();
   return useQuery({
-    queryKey: omniMessagesKey(threadId ?? ""),
+    queryKey: omniMessagesKey(accountId, threadId ?? ""),
     queryFn: () => omniGetMessages(threadId ?? ""),
-    enabled: threadId !== null,
+    enabled: threadId !== null && accountId !== undefined,
     staleTime: Infinity,
   });
 }
 
-function readTurns(qc: QueryClient): OmniTurn[] {
-  return qc.getQueryData<OmniTurn[]>(omniTurnsKey) ?? [];
+function readTurns(qc: QueryClient, accountId: number): OmniTurn[] {
+  return qc.getQueryData<OmniTurn[]>(omniTurnsKey(accountId)) ?? [];
 }
 
 export function useOmniTurns() {
+  const accountId = useSelectedAccountId();
   return useQuery({
-    queryKey: omniTurnsKey,
+    queryKey: omniTurnsKey(accountId),
     queryFn: () => Promise.resolve<OmniTurn[]>([]),
     initialData: [] as OmniTurn[],
     staleTime: Infinity,
@@ -68,13 +100,19 @@ export function useOmniTurns() {
   });
 }
 
-/** Mount once (in the Shell): every `omni-response` updates the live-turn cache. */
+/**
+ * Mount once (in the Shell): every `omni-response` for the selected account updates its
+ * live-turn cache. Events for another account (a poll that was in flight during a switch)
+ * are dropped.
+ */
 export function useOmniResponses(): void {
   const queryClient = useQueryClient();
   useTauriEvent("omni-response", (payload) => {
+    const accountId = selectedAccountNow();
+    if (accountId === undefined || payload.accountId !== accountId) return;
     queryClient.setQueryData<OmniTurn[]>(
-      omniTurnsKey,
-      applyOmniResponse(readTurns(queryClient), payload),
+      omniTurnsKey(accountId),
+      applyOmniResponse(readTurns(queryClient, accountId), payload, accountId),
     );
   });
 }
@@ -84,25 +122,34 @@ export function useSendOmniMessage() {
   const queryClient = useQueryClient();
   const selectThread = useOmniStore((s) => s.selectThread);
   return async (text: string, threadId: string | null): Promise<void> => {
-    const turn = pendingTurn(text, threadId);
-    queryClient.setQueryData<OmniTurn[]>(omniTurnsKey, [...readTurns(queryClient), turn]);
+    const accountId = selectedAccountNow();
+    if (accountId === undefined) return;
+    const turn = pendingTurn(text, threadId, accountId);
+    const key = omniTurnsKey(accountId);
+    queryClient.setQueryData<OmniTurn[]>(key, [...readTurns(queryClient, accountId), turn]);
+    // The account changed (or the session reset Omni) while sending: drop the result.
+    const stillHere = () =>
+      selectedAccountNow() === accountId &&
+      readTurns(queryClient, accountId).some((t) => t.turnId === turn.turnId);
     try {
       const sent = await omniSend(text, threadId ?? undefined);
+      if (!stillHere()) return;
       queryClient.setQueryData<OmniTurn[]>(
-        omniTurnsKey,
-        attachSend(readTurns(queryClient), turn.turnId, sent),
+        key,
+        attachSend(readTurns(queryClient, accountId), turn.turnId, sent),
       );
       if (threadId === null) {
         // A brand-new thread: its history is exactly the live turn, so don't fetch it.
-        queryClient.setQueryData<OmniMessage[]>(omniMessagesKey(sent.threadId), []);
-        void queryClient.invalidateQueries({ queryKey: omniThreadsKey });
+        queryClient.setQueryData<OmniMessage[]>(omniMessagesKey(accountId, sent.threadId), []);
+        void queryClient.invalidateQueries({ queryKey: omniThreadsKey(accountId) });
         // Only follow the new thread if the user is still on "New thread".
         if (useOmniStore.getState().threadId === null) selectThread(sent.threadId);
       }
     } catch (e) {
+      if (!stillHere()) return;
       queryClient.setQueryData<OmniTurn[]>(
-        omniTurnsKey,
-        failSend(readTurns(queryClient), turn.turnId, toAppError(e)),
+        key,
+        failSend(readTurns(queryClient, accountId), turn.turnId, toAppError(e)),
       );
     }
   };

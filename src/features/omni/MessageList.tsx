@@ -2,11 +2,12 @@
 // thinking as a checklist, action cards, and a three-dot indicator with the latest thinking
 // line while Rust is polling the response.
 
-import { useEffect, useRef } from "react";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, ErrorState, Skeleton } from "../../components";
 import { omniCancel } from "../../lib/ipc";
-import { toAppError, type OmniMessage, type ResponseContentPart } from "../../lib/types";
+import { toAppError, type AppError, type OmniMessage } from "../../lib/types";
 import { ActionCard } from "./ActionCard";
+import { isObj, safeParts } from "./actionFormat";
 import { OMNI_INTERRUPTED, isPolling, type OmniTurn } from "./turns";
 
 export const EMPTY_THREAD = "Ask about your portfolio, a symbol, or an order.";
@@ -67,19 +68,24 @@ function Thinking({ thoughts, done }: { thoughts: string[]; done: boolean }) {
   );
 }
 
-/** Renders a response's parts in order. Unknown part types are skipped. */
+/**
+ * Renders a response's parts in order. Every part is checked at runtime first (safeParts):
+ * unknown or malformed parts are skipped.
+ */
 function Parts({
   parts,
   responseId,
   done,
+  final,
 }: {
-  parts: ResponseContentPart[];
+  parts: unknown;
   responseId: string | null;
   done: boolean;
+  final: boolean;
 }) {
   return (
     <>
-      {parts.map((p, i) => {
+      {safeParts(parts).map((p, i) => {
         switch (p.type) {
           case "text":
             return (
@@ -94,18 +100,59 @@ function Parts({
           case "thinking":
             return <Thinking key={i} thoughts={p.thoughts} done={done} />;
           case "structured_action":
-            return <ActionCard key={p.action_id} part={p} responseId={responseId} />;
-          default:
-            return null;
+            return (
+              <ActionCard
+                key={`${p.part.action_id}-${i}`}
+                part={p.part}
+                responseId={responseId}
+                final={final}
+              />
+            );
         }
       })}
     </>
   );
 }
 
-function latestThought(parts: ResponseContentPart[]): string | null {
-  for (let i = parts.length - 1; i >= 0; i -= 1) {
-    const p = parts[i];
+export const PARTS_FAILED = "Omni's answer couldn't be shown.";
+
+/** Keeps one bad answer from taking down the dock. */
+class PartsBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <p role="alert" className="text-[13px] text-loss-text">
+          {PARTS_FAILED}
+        </p>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function SafeParts(props: {
+  parts: unknown;
+  responseId: string | null;
+  done: boolean;
+  final: boolean;
+}) {
+  return (
+    <PartsBoundary>
+      <Parts {...props} />
+    </PartsBoundary>
+  );
+}
+
+function latestThought(parts: unknown): string | null {
+  const list = safeParts(parts);
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const p = list[i];
     if (p.type === "thinking" && p.thoughts.length > 0) return p.thoughts[p.thoughts.length - 1];
   }
   return null;
@@ -118,28 +165,52 @@ function TypingIndicator({
   thought: string | null;
   responseId: string | null;
 }) {
+  const [stopError, setStopError] = useState<AppError | null>(null);
+  const [stopping, setStopping] = useState(false);
+
+  async function onStop(id: string) {
+    if (stopping) return;
+    setStopping(true);
+    setStopError(null);
+    try {
+      await omniCancel(id);
+    } catch (e) {
+      setStopError(toAppError(e));
+    } finally {
+      setStopping(false);
+    }
+  }
+
   return (
-    <div className="flex items-center gap-3" role="status" aria-live="polite">
-      <span className="flex items-center gap-1" aria-hidden="true">
-        {[0, 1, 2].map((i) => (
-          <span
-            key={i}
-            className="h-1.5 w-1.5 animate-pulse rounded-pill bg-muted motion-reduce:animate-none"
-            style={{ animationDelay: `${i * 150}ms` }}
-          />
-        ))}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
-        {thought ?? "Omni is thinking…"}
-      </span>
-      {responseId && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => void omniCancel(responseId).catch(() => undefined)}
-        >
-          Stop
-        </Button>
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-3" role="status" aria-live="polite">
+        <span className="flex items-center gap-1" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="h-1.5 w-1.5 animate-pulse rounded-pill bg-muted motion-reduce:animate-none"
+              style={{ animationDelay: `${i * 150}ms` }}
+            />
+          ))}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-muted">
+          {thought ?? "Omni is thinking…"}
+        </span>
+        {responseId && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={stopping}
+            onClick={() => void onStop(responseId)}
+          >
+            Stop
+          </Button>
+        )}
+      </div>
+      {stopError && (
+        <p role="alert" className="text-[12px] text-loss-text">
+          {stopError.message}
+        </p>
       )}
     </div>
   );
@@ -154,8 +225,9 @@ function Notice({ children }: { children: string }) {
 }
 
 function HistoryMessage({ m }: { m: OmniMessage }) {
+  const parts: unknown = isObj(m.content) ? m.content.parts : undefined;
   if (m.role === "USER") {
-    const text = m.content.parts
+    const text = safeParts(parts)
       .map((p) => (p.type === "text" ? p.text : ""))
       .filter((t) => t !== "")
       .join("\n");
@@ -166,7 +238,7 @@ function HistoryMessage({ m }: { m: OmniMessage }) {
   return (
     <div className="flex flex-col gap-2">
       {/* History parts weren't polled this session: Rust can't convert their orders. */}
-      <Parts parts={m.content.parts} responseId={null} done />
+      <SafeParts parts={parts} responseId={null} done final />
       {interrupted && <Notice>{OMNI_INTERRUPTED}</Notice>}
       {m.outcome === "errored" && !interrupted && m.error && <Notice>{m.error.message}</Notice>}
     </div>
@@ -179,7 +251,14 @@ function LiveTurn({ turn }: { turn: OmniTurn }) {
     <div className="flex flex-col gap-2" data-testid="omni-turn">
       {turn.userText && <UserBubble text={turn.userText} />}
       <div className="flex flex-col gap-2">
-        <Parts parts={turn.parts} responseId={turn.responseId} done={!polling} />
+        {/* Actions are converted with the id the shown parts came from (a continuation
+            may not have parts yet). */}
+        <SafeParts
+          parts={turn.parts}
+          responseId={turn.partsResponseId}
+          done={!polling}
+          final={turn.final}
+        />
         {polling && (
           <TypingIndicator thought={latestThought(turn.parts)} responseId={turn.responseId} />
         )}

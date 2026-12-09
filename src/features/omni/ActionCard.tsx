@@ -52,6 +52,12 @@ export const SCREENER_SOON = "Screeners arrive in Phase 5";
 export const SUGGESTION_EXPIRED =
   "This suggestion is from an earlier session. Ask Omni again to use it.";
 export const ORDER_NOT_OPEN = "This order is no longer open.";
+export const UNSUPPORTED = "Unsupported suggestion.";
+export const NO_LONGER_MATCHES = "This suggestion no longer matches. Ask Omni again.";
+export const CHECKING = "Checking the suggestion…";
+export const LOADING_ORDERS = "Loading open orders…";
+export const otherAccountText = (a: number) =>
+  `This suggestion is for account ${a}. Switch to that account first.`;
 
 export type ActionCardProps = {
   part: StructuredActionPart;
@@ -61,6 +67,11 @@ export type ActionCardProps = {
    * response in memory only).
    */
   responseId: string | null;
+  /**
+   * The response is final (history messages always are). Rust's conversion is fetched
+   * only then, so the card and what Rust converts can't differ.
+   */
+  final: boolean;
 };
 
 function Mono({ children }: { children: string }) {
@@ -109,10 +120,11 @@ const chipClass =
 type DraftCheck = { drafts: OrderDraft[]; checks: ValidationResult[] };
 
 /** Rust's drafts for the action, each validated (read-only) for the short warning. */
-function useDraftCheck(responseId: string | null, actionId: string) {
+function useDraftCheck(responseId: string | null, actionId: string, final: boolean) {
+  const accountId = useSelectedAccountId();
   return useQuery({
-    queryKey: ["omni", "drafts", responseId, actionId],
-    enabled: responseId !== null,
+    queryKey: ["omni", "drafts", accountId, responseId, actionId],
+    enabled: responseId !== null && final && accountId !== undefined,
     staleTime: Infinity,
     retry: false,
     queryFn: async (): Promise<DraftCheck> => {
@@ -151,13 +163,15 @@ function PrefillNewCard({
   orders,
   part,
   responseId,
+  final,
 }: {
   orders: PrefillNewOrder[];
   part: StructuredActionPart;
   responseId: string | null;
+  final: boolean;
 }) {
   const navigate = useNavigate();
-  const check = useDraftCheck(responseId, part.action_id);
+  const check = useDraftCheck(responseId, part.action_id, final);
   const [dismissed, setDismissed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -231,7 +245,7 @@ function PrefillNewCard({
   );
 }
 
-// ---- PREFILL_ORDER MODIFY ---------------------------------------------------------------
+// ---- PREFILL_ORDER MODIFY / CANCEL -----------------------------------------------------
 
 function useOpenOrder(orderId: string): { order: Order | undefined; loaded: boolean } {
   const accountId = useSelectedAccountId();
@@ -239,46 +253,100 @@ function useOpenOrder(orderId: string): { order: Order | undefined; loaded: bool
   return { order: open.data?.find((o) => o.id === orderId), loaded: open.data !== undefined };
 }
 
+/**
+ * Which orders Rust says the action names, for a response polled this session (Rust also
+ * refuses a response stored under another account, or an action for another account).
+ * Fetched once the response is final.
+ */
+function useActionTargets(responseId: string | null, actionId: string, final: boolean) {
+  const accountId = useSelectedAccountId();
+  return useQuery({
+    queryKey: ["omni", "targets", accountId, responseId, actionId],
+    enabled: responseId !== null && final && accountId !== undefined,
+    staleTime: Infinity,
+    retry: false,
+    queryFn: async () => {
+      const result = await omniActionToDrafts(responseId ?? "", actionId);
+      if (Array.isArray(result)) {
+        throw { kind: "internal", message: NO_LONGER_MATCHES } as AppError;
+      }
+      return result;
+    },
+  });
+}
+
+/**
+ * Why a MODIFY / CANCEL row's button is disabled, or undefined when it may be pressed.
+ * Checks, in order: the action's account (TypeScript check, the only one for history
+ * suggestions), Rust's conversion (live suggestions), then the open orders.
+ */
+function useTargetBlock({
+  kind,
+  orderId,
+  itemAccount,
+  responseId,
+  actionId,
+  final,
+}: {
+  kind: "modify" | "cancel";
+  orderId: string;
+  itemAccount: number | null | undefined;
+  responseId: string | null;
+  actionId: string;
+  final: boolean;
+}): { order: Order | undefined; block: string | undefined; error: AppError | undefined } {
+  const accountId = useSelectedAccountId();
+  const { order, loaded } = useOpenOrder(orderId);
+  const targets = useActionTargets(responseId, actionId, final);
+  let block: string | undefined;
+  let error: AppError | undefined;
+  if (typeof itemAccount === "number" && itemAccount !== accountId) {
+    block = otherAccountText(itemAccount);
+  } else if (responseId !== null) {
+    if (targets.isError) {
+      error = toAppError(targets.error);
+      block = error.message;
+    } else if (!targets.data) {
+      block = CHECKING;
+    } else if (targets.data.kind !== kind || !targets.data.orderIds.includes(orderId)) {
+      block = NO_LONGER_MATCHES;
+    }
+  }
+  if (block === undefined) {
+    if (!loaded) block = LOADING_ORDERS;
+    else if (!order) block = ORDER_NOT_OPEN;
+  }
+  return { order, block, error };
+}
+
 function ModifyRow({
   item,
   part,
   responseId,
+  final,
 }: {
   item: PrefillModifyOrder;
   part: StructuredActionPart;
   responseId: string | null;
+  final: boolean;
 }) {
   const navigate = useNavigate();
   const openReplace = useTicketStore((s) => s.openReplace);
-  const { order, loaded } = useOpenOrder(item.order_id);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<AppError | string | null>(null);
-  const blocked = order ? replaceBlockedReason(order) : loaded ? ORDER_NOT_OPEN : undefined;
+  const { order, block } = useTargetBlock({
+    kind: "modify",
+    orderId: item.order_id,
+    itemAccount: item.account_id,
+    responseId,
+    actionId: part.action_id,
+    final,
+  });
+  const blocked = block ?? (order ? replaceBlockedReason(order) : undefined);
 
-  async function onOpen() {
-    if (busy || !order || blocked) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (responseId !== null) {
-        // Rust is the source of truth for which orders the action names.
-        const result = await omniActionToDrafts(responseId, part.action_id);
-        if (
-          Array.isArray(result) ||
-          result.kind !== "modify" ||
-          !result.orderIds.includes(order.id)
-        ) {
-          setError("This suggestion no longer matches. Ask Omni again.");
-          return;
-        }
-      }
-      openReplace(order, modifyChanges(item));
-      navigate("/orders");
-    } catch (e) {
-      setError(toAppError(e));
-    } finally {
-      setBusy(false);
-    }
+  function onOpen() {
+    if (!order || blocked) return;
+    // Only string changes reach the replace form (parseAction refused numbers).
+    openReplace(order, modifyChanges(item));
+    navigate("/orders");
   }
 
   const summary = order ? orderSummary(order) : item.order_id;
@@ -290,27 +358,41 @@ function ModifyRow({
         variant="primary"
         size="sm"
         className="self-start"
-        disabled={busy || !order || blocked !== undefined}
+        disabled={!order || blocked !== undefined}
         title={blocked}
         aria-label={`Open in replace ${summary}`}
-        onClick={() => void onOpen()}
+        onClick={onOpen}
       >
         Open in replace
       </Button>
       {blocked && <span className="text-[12px] text-muted">{blocked}</span>}
-      {error && <ErrorLine error={error} />}
     </li>
   );
 }
 
-// ---- PREFILL_ORDER CANCEL ---------------------------------------------------------------
-
-function CancelRow({ item }: { item: PrefillCancelOrder }) {
-  const { order, loaded } = useOpenOrder(item.order_id);
+function CancelRow({
+  item,
+  part,
+  responseId,
+  final,
+}: {
+  item: PrefillCancelOrder;
+  part: StructuredActionPart;
+  responseId: string | null;
+  final: boolean;
+}) {
+  const { order, block } = useTargetBlock({
+    kind: "cancel",
+    orderId: item.order_id,
+    itemAccount: item.account_id,
+    responseId,
+    actionId: part.action_id,
+    final,
+  });
   const summary = order ? orderSummary(order) : item.order_id;
-  const notOpen = loaded && !order ? ORDER_NOT_OPEN : undefined;
   const pending =
     order?.status === "PENDING_CANCEL" ? "A cancel is pending for this order" : undefined;
+  const reason = block ?? pending;
   return (
     <li className="flex flex-col gap-1.5">
       <Mono>{summary}</Mono>
@@ -319,9 +401,9 @@ function CancelRow({ item }: { item: PrefillCancelOrder }) {
         orderId={item.order_id}
         summary={summary}
         label="Review cancel…"
-        disabledReason={notOpen ?? pending}
+        disabledReason={reason}
       />
-      {notOpen && <span className="text-[12px] text-muted">{notOpen}</span>}
+      {block && <span className="text-[12px] text-muted">{block}</span>}
     </li>
   );
 }
@@ -392,34 +474,59 @@ function ConsentCard({ action }: { action: OpenEntitlementConsentAction }) {
 
 // ---- Dispatcher ---------------------------------------------------------------------------
 
-export function ActionCard({ part, responseId }: ActionCardProps) {
+function Unsupported() {
+  return (
+    <p className="text-[12px] text-muted" data-testid="omni-unsupported">
+      {UNSUPPORTED}
+    </p>
+  );
+}
+
+export function ActionCard({ part, responseId, final }: ActionCardProps) {
   const parsed = parseAction(part.action);
   switch (parsed.kind) {
     case "prefill_order": {
       const a = parsed.action;
-      if (a.action_type === "NEW") {
-        return <PrefillNewCard orders={a.orders} part={part} responseId={responseId} />;
+      switch (a.action_type) {
+        case "NEW":
+          return (
+            <PrefillNewCard orders={a.orders} part={part} responseId={responseId} final={final} />
+          );
+        case "MODIFY":
+          return (
+            <CardShell title="SUGGESTED CHANGE">
+              <ul className="flex flex-col gap-3" aria-label="Suggested changes">
+                {a.orders.map((o, i) => (
+                  <ModifyRow
+                    key={`${o.order_id}-${i}`}
+                    item={o}
+                    part={part}
+                    responseId={responseId}
+                    final={final}
+                  />
+                ))}
+              </ul>
+            </CardShell>
+          );
+        case "CANCEL":
+          return (
+            <CardShell title="SUGGESTED CANCEL">
+              <ul className="flex flex-col gap-3" aria-label="Suggested cancels">
+                {a.orders.map((o, i) => (
+                  <CancelRow
+                    key={`${o.order_id}-${i}`}
+                    item={o}
+                    part={part}
+                    responseId={responseId}
+                    final={final}
+                  />
+                ))}
+              </ul>
+            </CardShell>
+          );
+        default:
+          return <Unsupported />;
       }
-      if (a.action_type === "MODIFY") {
-        return (
-          <CardShell title="SUGGESTED CHANGE">
-            <ul className="flex flex-col gap-3" aria-label="Suggested changes">
-              {a.orders.map((o) => (
-                <ModifyRow key={o.order_id} item={o} part={part} responseId={responseId} />
-              ))}
-            </ul>
-          </CardShell>
-        );
-      }
-      return (
-        <CardShell title="SUGGESTED CANCEL">
-          <ul className="flex flex-col gap-3" aria-label="Suggested cancels">
-            {a.orders.map((o) => (
-              <CancelRow key={o.order_id} item={o} />
-            ))}
-          </ul>
-        </CardShell>
-      );
     }
     case "open_chart":
       return <ChartChip action={parsed.action} />;
@@ -428,6 +535,6 @@ export function ActionCard({ part, responseId }: ActionCardProps) {
     case "open_entitlement_consent":
       return <ConsentCard action={parsed.action} />;
     default:
-      return null;
+      return <Unsupported />;
   }
 }

@@ -3,6 +3,7 @@ import {
   modifyChangeText,
   modifyChanges,
   parseAction,
+  safeParts,
   prefillOrderLine,
   timeframeToInterval,
 } from "./actionFormat";
@@ -81,5 +82,70 @@ describe("parseAction", () => {
     expect(parseAction({ prefill_order: { action_type: "CANCEL", orders: [] } }).kind).toBe(
       "prefill_order",
     );
+  });
+
+  it("refuses numbers for money and malformed shapes", () => {
+    const modify = (o: Record<string, unknown>) =>
+      parseAction({ prefill_order: { action_type: "MODIFY", orders: [{ order_id: "o-1", ...o }] } })
+        .kind;
+    expect(modify({ limit_price: "178.00" })).toBe("prefill_order");
+    expect(modify({ limit_price: 178 })).toBe("unsupported");
+    expect(modify({ quantity: 5 })).toBe("unsupported");
+    expect(modify({ account_id: "19816" })).toBe("unsupported");
+    expect(
+      parseAction({
+        prefill_order: {
+          action_type: "NEW",
+          orders: [
+            {
+              symbol: "AAPL",
+              side: "BUY",
+              quantity: "1",
+              order_type: "LIMIT",
+              time_in_force: "DAY",
+              limit_price: 150,
+            },
+          ],
+        },
+      }).kind,
+    ).toBe("unsupported");
+    expect(parseAction({ prefill_order: { action_type: "SOMETHING", orders: [] } }).kind).toBe(
+      "unsupported",
+    );
+    expect(parseAction(null).kind).toBe("unsupported");
+    expect(parseAction({ open_chart: {} }).kind).toBe("unsupported");
+  });
+});
+
+describe("modifyChanges", () => {
+  it("only ever copies strings", () => {
+    const loose = {
+      order_id: "o-1",
+      quantity: 5,
+      limit_price: "178.00",
+      stop_price: 1,
+    } as unknown as Parameters<typeof modifyChanges>[0];
+    expect(modifyChanges(loose)).toEqual({ limitPrice: "178.00" });
+    expect(modifyChangeText(loose)).toBe("Limit 178.00");
+  });
+});
+
+describe("safeParts", () => {
+  it("drops malformed parts and non-arrays", () => {
+    expect(safeParts("x")).toEqual([]);
+    expect(
+      safeParts([
+        null,
+        { type: "text", text: 1 },
+        { type: "thinking", thoughts: ["a", 2] },
+        { type: "structured_action", action_id: "", action: {} },
+        { type: "structured_action", action_id: "a", action: [] },
+        { type: "chart", payload: {} },
+        { type: "text", text: "ok" },
+      ]),
+    ).toEqual([
+      { type: "thinking", thoughts: ["a"] },
+      { type: "text", text: "ok" },
+    ]);
   });
 });

@@ -1,16 +1,22 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionBootstrap } from "./App";
+import { useOmniStore } from "./features/omni/omniStore";
 import { useSessionStore } from "./features/shell/sessionStore";
 import * as ipc from "./lib/ipc";
 import { createQueryClient } from "./lib/queryClient";
 import type { AccountBalances, SessionState } from "./lib/types";
 
+const listeners = new Map<string, (event: { payload: unknown }) => void>();
+
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(() => Promise.resolve(() => {})),
+  listen: vi.fn((name: string, cb: (event: { payload: unknown }) => void) => {
+    listeners.set(name, cb);
+    return Promise.resolve(() => listeners.delete(name));
+  }),
 }));
 
 vi.mock("./lib/ipc", () => ({
@@ -66,8 +72,7 @@ const MOCK_BALANCES: AccountBalances = {
   },
 };
 
-function renderApp(initialPath = "/") {
-  const qc = createQueryClient();
+function renderApp(initialPath = "/", qc = createQueryClient()) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[initialPath]}>
@@ -136,6 +141,21 @@ describe("App session routing and screens", () => {
     for (const btn of screen.getAllByRole("button")) {
       expect(btn).toHaveAccessibleName();
     }
+  });
+
+  it("session-changed drops every Omni query and the dock state", async () => {
+    vi.mocked(ipc.getSessionState).mockResolvedValue({ state: "no_key" });
+    const qc = createQueryClient();
+    qc.setQueryData(["omni", "turns", 19816], []);
+    qc.setQueryData(["omni", "threads", 19816], []);
+    qc.setQueryData(["unrelated"], 1);
+    useOmniStore.setState({ open: true, threadId: "t-1" });
+    renderApp("/connect", qc);
+    await waitFor(() => expect(listeners.get("session-changed")).toBeDefined());
+    act(() => listeners.get("session-changed")?.({ payload: { state: "locked" } }));
+    expect(qc.getQueryCache().findAll({ queryKey: ["omni"] })).toHaveLength(0);
+    expect(qc.getQueryData(["unrelated"])).toBe(1);
+    expect(useOmniStore.getState()).toMatchObject({ open: false, threadId: null });
   });
 
   it("skips Connect when already connected on startup", async () => {

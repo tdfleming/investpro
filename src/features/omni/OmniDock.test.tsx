@@ -8,7 +8,8 @@ import { COMPOSER_FOOTER } from "./Composer";
 import { NOT_ENTITLED_TEXT, OmniAccessSetting } from "./Consent";
 import { OmniDock } from "./OmniDock";
 import { useOmniStore } from "./omniStore";
-import { useOmniResponses } from "./queries";
+import { PARTS_FAILED } from "./MessageList";
+import { resetOmniState, useOmniResponses } from "./queries";
 import { ACCOUNT, SETTINGS, renderWithProviders } from "./testUtils";
 import { OMNI_INTERRUPTED } from "./turns";
 
@@ -177,6 +178,7 @@ describe("chat (P4-04)", () => {
     expect(box).toHaveValue("");
 
     await emit({
+      accountId: ACCOUNT,
       responseId: "r-1",
       threadId: "t-1",
       status: "running",
@@ -193,6 +195,7 @@ describe("chat (P4-04)", () => {
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
 
     await emit({
+      accountId: ACCOUNT,
       responseId: "r-1",
       threadId: "t-1",
       status: "succeeded",
@@ -224,7 +227,14 @@ describe("chat (P4-04)", () => {
     vi.mocked(ipc.omniSend).mockResolvedValue({ threadId: "t-1", responseId: "r-9" });
     renderWithProviders(<Harness />);
     await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
-    await emit({ responseId: "r-9", threadId: "t-1", status: "failed", parts: [], final: true });
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-9",
+      threadId: "t-1",
+      status: "failed",
+      parts: [],
+      final: true,
+    });
     expect(await screen.findByText(OMNI_INTERRUPTED)).toBeInTheDocument();
   });
 
@@ -236,7 +246,14 @@ describe("chat (P4-04)", () => {
     await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
     await user.click(await screen.findByRole("button", { name: "Stop" }));
     expect(ipc.omniCancel).toHaveBeenCalledWith("r-2");
-    await emit({ responseId: "r-2", threadId: "t-1", status: "canceled", parts: [], final: true });
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-2",
+      threadId: "t-1",
+      status: "canceled",
+      parts: [],
+      final: true,
+    });
     expect(await screen.findByText("Stopped.")).toBeInTheDocument();
   });
 
@@ -293,6 +310,203 @@ describe("chat (P4-04)", () => {
     renderWithProviders(<Harness />);
     await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
     expect(await screen.findByText("Can't reach ClearStreet.")).toBeInTheDocument();
+  });
+});
+
+describe("account scoping", () => {
+  beforeEach(() => {
+    vi.mocked(ipc.omniEntitlementStatus).mockResolvedValue({ enabled: true });
+  });
+
+  it("ignores omni-response events for another account", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.omniSend).mockResolvedValue({ threadId: "t-1", responseId: "r-1" });
+    renderWithProviders(<Harness />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
+    await screen.findByTestId("omni-user-message");
+    await emit({
+      accountId: 22070,
+      responseId: "r-1",
+      threadId: "t-1",
+      status: "succeeded",
+      parts: [{ type: "text", text: "Other account's answer" }],
+      final: true,
+    });
+    await emit({
+      accountId: 22070,
+      responseId: "r-other",
+      threadId: "t-1",
+      status: "succeeded",
+      parts: [{ type: "text", text: "Stray answer" }],
+      final: true,
+    });
+    expect(screen.queryByText("Other account's answer")).not.toBeInTheDocument();
+    expect(screen.queryByText("Stray answer")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("omni-turn")).toHaveLength(1);
+  });
+
+  it("switching account clears the dock and the previous account's turns", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.omniSend).mockResolvedValue({ threadId: "t-1", responseId: "r-1" });
+    const { client } = renderWithProviders(<Harness />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-1",
+      threadId: "t-1",
+      status: "succeeded",
+      parts: [{ type: "text", text: "First account's answer" }],
+      final: true,
+    });
+    expect(screen.getByText("First account's answer")).toBeInTheDocument();
+    expect(useOmniStore.getState().threadId).toBe("t-1");
+
+    // What AccountPicker and the session-changed handler do.
+    act(() => {
+      resetOmniState(client);
+      useSessionStore.setState({
+        session: {
+          state: "connected",
+          host: "localhost:4011",
+          build: "mock",
+          accountIds: [ACCOUNT, 22070],
+          selectedAccountId: 22070,
+        },
+      });
+      useOmniStore.getState().setOpen(true);
+    });
+    expect(useOmniStore.getState().threadId).toBeNull();
+    expect(client.getQueryCache().findAll({ queryKey: ["omni", "turns", ACCOUNT] })).toHaveLength(
+      0,
+    );
+    await screen.findByRole("textbox", { name: "Message Omni" });
+    expect(screen.queryByText("First account's answer")).not.toBeInTheDocument();
+    // A late event for the old account is dropped.
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-1",
+      threadId: "t-1",
+      status: "succeeded",
+      parts: [{ type: "text", text: "First account's answer" }],
+      final: true,
+    });
+    expect(screen.queryByText("First account's answer")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("omni-turn")).not.toBeInTheDocument();
+  });
+
+  it("a send result that arrives after an account switch is dropped", async () => {
+    const user = userEvent.setup();
+    let resolve: (v: { threadId: string; responseId: string }) => void = () => undefined;
+    vi.mocked(ipc.omniSend).mockReturnValue(new Promise((r) => (resolve = r)));
+    const { client } = renderWithProviders(<Harness />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
+    act(() => {
+      resetOmniState(client);
+      useSessionStore.setState({
+        session: {
+          state: "connected",
+          host: "localhost:4011",
+          build: "mock",
+          accountIds: [ACCOUNT, 22070],
+          selectedAccountId: 22070,
+        },
+      });
+    });
+    await act(async () => {
+      resolve({ threadId: "t-1", responseId: "r-1" });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(client.getQueryData(["omni", "turns", ACCOUNT])).toBeUndefined();
+    expect(useOmniStore.getState().threadId).toBeNull();
+  });
+});
+
+describe("robustness", () => {
+  beforeEach(() => {
+    vi.mocked(ipc.omniEntitlementStatus).mockResolvedValue({ enabled: true });
+    vi.mocked(ipc.omniSend).mockResolvedValue({ threadId: "t-1", responseId: "r-1" });
+  });
+
+  it("malformed parts are skipped, the rest still renders", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-1",
+      threadId: "t-1",
+      status: "succeeded",
+      final: true,
+      parts: [
+        null,
+        "text",
+        { type: "text", text: 5 },
+        { type: "thinking", thoughts: "not a list" },
+        { type: "thinking", thoughts: ["ok step", 7] },
+        { type: "structured_action", action_id: "a-1", action: null },
+        { type: "structured_action", action: { open_screener: {} } },
+        { type: "text", text: "Still here." },
+      ] as unknown as OmniResponseEvent["parts"],
+    });
+    expect(screen.getByText("Still here.")).toBeInTheDocument();
+    expect(screen.getByText("ok step")).toBeInTheDocument();
+    expect(screen.queryByTestId("omni-action-card")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message Omni" })).toBeInTheDocument();
+  });
+
+  it("an answer that throws while rendering is contained by the error boundary", async () => {
+    const user = userEvent.setup();
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    renderWithProviders(<Harness />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
+    const hostile = new Proxy(
+      {},
+      {
+        has() {
+          throw new Error("boom");
+        },
+      },
+    );
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-1",
+      threadId: "t-1",
+      status: "succeeded",
+      final: true,
+      parts: [
+        { type: "structured_action", action_id: "a-1", action: hostile },
+      ] as unknown as OmniResponseEvent["parts"],
+    });
+    expect(screen.getByText(PARTS_FAILED)).toBeInTheDocument();
+    // The dock still works.
+    expect(screen.getByTestId("omni-user-message")).toHaveTextContent("hi");
+    expect(screen.getByRole("textbox", { name: "Message Omni" })).toBeInTheDocument();
+    error.mockRestore();
+  });
+
+  it("Stop shows omni_cancel's error instead of swallowing it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.omniCancel).mockRejectedValue({
+      kind: "network",
+      message: "Can't reach ClearStreet.",
+    });
+    renderWithProviders(<Harness />);
+    await user.type(await screen.findByRole("textbox", { name: "Message Omni" }), "hi{Enter}");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach ClearStreet.");
+  });
+
+  it("sends the text exactly as typed, and never a whitespace-only message", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<Harness />);
+    const box = await screen.findByRole("textbox", { name: "Message Omni" });
+    await user.type(box, "   ");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    await user.type(box, "{Enter}");
+    expect(ipc.omniSend).not.toHaveBeenCalled();
+    await user.clear(box);
+    await user.type(box, "  hi there  {Enter}");
+    expect(ipc.omniSend).toHaveBeenCalledWith("  hi there  ", undefined);
   });
 });
 

@@ -57,8 +57,9 @@ export function Composer({ onSend, disabled = false, disabledReason, textareaRef
   }, [text, ref]);
 
   function send() {
+    // Sent exactly as typed (IPC.md `omni_send`); a whitespace-only message isn't sent.
     if (!canSend) return;
-    onSend(text.trim());
+    onSend(text);
     setText("");
   }
 

@@ -806,6 +806,8 @@ export type OmniActionResult = OrderDraft[] | { kind: "modify" | "cancel"; order
 
 /** Payload of the `omni-response` event (IPC.md). `parts` is the response's full list so far. */
 export type OmniResponseEvent = {
+  /** The account the response was sent for. The UI drops events for any other account. */
+  accountId: number;
   responseId: string;
   threadId: string;
   status: OmniResponseStatus;
