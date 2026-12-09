@@ -770,6 +770,15 @@ As built (P6-04): title e.g. `Exercise 2 contracts?` / `Do not exercise 1 contra
 message `Account {Margin|Cash} ••••{last4}` blank line, `{OSI}` (exact) newline
 `Quantity {qty}` blank line, `This instruction is sent to ClearStreet and may not be
 reversible.` (the account line was added, matching the submit dialog).
+If the account already has an instruction for the same contract (`instrument_id`) today
+that is still live or unresolved (ClearStreet lists it with a status other than
+`REJECTED` / `CANCELLED`, e.g. `SENT` or `ACCEPTED`, or a local `UNKNOWN` row), a
+paragraph is added before the footer line: `You already sent an instruction for this
+contract today ({STATUS}). Check Option instructions before sending another.` It never
+blocks. In the main-window dialog (§5.7) "Review and send…" starts at most one send at a
+time (a synchronous guard, so a double click can't start two); Rust also refuses a
+second concurrent instruction for the account with `blocked` "An instruction is already
+being sent."
 
 ---
 

@@ -249,7 +249,13 @@ shown in the Instructions list with "Not confirmed by ClearStreet and not in its
 Check with ClearStreet before sending another." There is no re-send button: the user
 decides with ClearStreet. A 400, 403, 404, 409 or 422 without our row is stored as
 `REJECTED` (`HTTP_{status}`, or `FORBIDDEN` for 403). Still exactly one POST, never
-retried. Instructions are only offered for long option positions, and the
+retried. Only one `submit_option_instruction` runs at a time per account (`InstructionsInFlight`
+in app state, held from the start of the command until it returns, dialog included); a
+second call meanwhile → `blocked` "An instruction is already being sent." The
+instruction dialog also has a synchronous guard against a double click. Before the
+native dialog, an instruction for the same contract today that is still live or
+unresolved (remote status other than REJECTED / CANCELLED, or a local UNKNOWN row) adds
+a warning paragraph to the dialog (UI_SPEC §6.3); it never blocks. Instructions are only offered for long option positions, and the
 quantity is limited to `min(quantity, available_quantity)` for all three types (the spec
 does not say whether `CONTRARY_EXERCISE` is limited; we chose the conservative rule).
 
@@ -368,7 +374,12 @@ Rust unit tests (fake `ClearStreetApi`, fake dialog that returns a scripted answ
   `s12_instruction_500_with_our_rejected_row_is_rejected_and_stored`,
   `s12_instruction_503_unparseable_is_unknown_no_retry`,
   `s12_instruction_408_without_row_is_looked_up_not_rejected`,
-  `mapping_only_definite_refusals_without_our_row_are_rejected` (and in
+  `mapping_only_definite_refusals_without_our_row_are_rejected`,
+  `second_instruction_while_one_is_in_progress_is_blocked`,
+  `in_flight_slot_is_per_account_and_released_on_error`,
+  `dialog_warns_about_an_instruction_already_sent_today`,
+  `dialog_warns_about_a_local_unknown_instruction_today`; vitest
+  `a fast double click starts only one instruction` (and in
   `clearstreet/client.rs`: `instruction_post_reads_a_5xx_body_with_rows_once`,
   `instruction_post_5xx_without_rows_is_a_server_error`,
   `order_paths_keep_5xx_as_errors_and_cant_use_the_instruction_send`); `s1_order_mutation_without_guard_is_blocked`

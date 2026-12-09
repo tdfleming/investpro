@@ -2,6 +2,8 @@
 //! `commands/instructions.rs`; UI_SPEC §5.7, §6.3 "Option instruction").
 //!
 //! `submit_option_instruction`:
+//! 0. One at a time per account ([`InstructionsInFlight`]): a second call while one is in
+//!    progress → `blocked` [`MSG_IN_FLIGHT`].
 //! 1. Live trading must be on for the selected account (S-2).
 //! 2. The request is validated: instrument id is a UUID, the type is one of the three,
 //!    the quantity a positive whole number of contracts.
@@ -10,7 +12,9 @@
 //!    trimmed), and the quantity may not exceed the long quantity that is available. The
 //!    same applies to all three types, CONTRARY_EXERCISE included (the instruction is a
 //!    long holder's right; the spec gives no other rule).
-//! 4. Native dialog (S-4); the safe button sends nothing (`cancelled_by_user`, audited).
+//! 4. Native dialog (S-4), with [`already_sent_warning`] when the contract already has a
+//!    live or unresolved instruction today (never blocks); the safe button sends nothing
+//!    (`cancelled_by_user`, audited).
 //!    Live trading and the selected account are checked again after it closes.
 //! 5. `audit_log` `instruction` row, then a `PENDING_SEND` row in `option_instructions`
 //!    with the client ID `ipi-<uuidv7>` (S-11), **before** the call. If either can't be
@@ -19,8 +23,8 @@
 //!    before it leaves the app the client checks again: live trading still on for the
 //!    account, same account selected, session connected.
 //! 7. The answer is mapped ([`map_response`]) and stored at once (a rejection only ever
-//!    appears in this response, SAFETY.md §5). A timeout / dropped connection / 5xx / 401 /
-//!    429 is an unknown outcome: the instruction list is read (GET) and searched for our
+//!    appears in this response, SAFETY.md §5; a 5xx body carrying our `REJECTED` row
+//!    counts). A timeout / dropped connection / other 5xx / 401 / 429 is an unknown outcome: the instruction list is read (GET) and searched for our
 //!    client ID. Found → its status; absent → `UNKNOWN` (the user decides; the POST is
 //!    **never** repeated).
 //!
@@ -28,9 +32,9 @@
 //! `UNKNOWN` rows (which the API never lists).
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,7 +47,7 @@ use crate::clearstreet::models::{
     SecurityType,
 };
 use crate::clearstreet::{ClearStreetApi, Envelope};
-use crate::commands::accounts::fetch_positions;
+use crate::commands::accounts::{fetch_positions, new_york_local};
 use crate::db::{
     self, AuditAction, Db, INSTRUCTION_PENDING_SEND, INSTRUCTION_UNKNOWN, OptionInstructionRow,
 };
@@ -56,6 +60,63 @@ pub const SAFE_LABEL: &str = "Cancel";
 pub const CONFIRM_LABEL: &str = "Send instruction";
 pub const DIALOG_FOOTER: &str =
     "This instruction is sent to ClearStreet and may not be reversible.";
+
+/// A second `submit_option_instruction` for the same account while one is in progress.
+pub const MSG_IN_FLIGHT: &str = "An instruction is already being sent.";
+
+/// The native dialog's warning when this contract already has a live (or unresolved)
+/// instruction today (UI_SPEC §6.3). `{STATUS}` is its status.
+pub fn already_sent_warning(status: &str) -> String {
+    format!(
+        "You already sent an instruction for this contract today ({status}). Check Option instructions before sending another."
+    )
+}
+
+/// One `submit_option_instruction` at a time per account (held from the start of the
+/// command until it returns, dialog included).
+#[derive(Default)]
+pub struct InstructionsInFlight {
+    accounts: Mutex<HashSet<i64>>,
+}
+
+/// Releases the account's slot when dropped (also on an early return or a cancelled
+/// future).
+pub struct InFlightSlot<'a> {
+    owner: &'a InstructionsInFlight,
+    account_id: i64,
+}
+
+impl InstructionsInFlight {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
+        // A poisoned set still holds the right accounts; nothing unsafe follows from it.
+        self.accounts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The slot for `account_id`, or `blocked` [`MSG_IN_FLIGHT`] while another holds it.
+    pub fn begin(&self, account_id: i64) -> Result<InFlightSlot<'_>, AppError> {
+        if !self.lock().insert(account_id) {
+            return Err(AppError::blocked(MSG_IN_FLIGHT));
+        }
+        Ok(InFlightSlot {
+            owner: self,
+            account_id,
+        })
+    }
+
+    pub fn is_busy(&self, account_id: i64) -> bool {
+        self.lock().contains(&account_id)
+    }
+}
+
+impl Drop for InFlightSlot<'_> {
+    fn drop(&mut self) {
+        self.owner.lock().remove(&self.account_id);
+    }
+}
 
 pub const MSG_NOT_HELD: &str = "You don't hold this contract in this account. Nothing was sent.";
 pub const MSG_SYMBOL_MISMATCH: &str =
@@ -247,7 +308,12 @@ pub struct InstructionDialogCopy {
     pub confirm_label: String,
 }
 
-pub fn dialog_copy(account: SelectedAccount, v: &ValidInstruction) -> InstructionDialogCopy {
+/// `warning`: [`already_sent_warning`], shown as its own paragraph before the footer.
+pub fn dialog_copy(
+    account: SelectedAccount,
+    v: &ValidInstruction,
+    warning: Option<&str>,
+) -> InstructionDialogCopy {
     let verb = match v.kind {
         PositionInstructionType::Exercise => "Exercise",
         PositionInstructionType::DoNotExercise => "Do not exercise",
@@ -257,10 +323,11 @@ pub fn dialog_copy(account: SelectedAccount, v: &ValidInstruction) -> Instructio
     InstructionDialogCopy {
         title: format!("{verb} {}?", contracts(v.quantity)),
         message: format!(
-            "Account {}\n\n{}\nQuantity {}\n\n{DIALOG_FOOTER}",
+            "Account {}\n\n{}\nQuantity {}\n\n{}{DIALOG_FOOTER}",
             account_label(account),
             v.osi_symbol,
             v.quantity.normalize(),
+            warning.map(|w| format!("{w}\n\n")).unwrap_or_default(),
         ),
         safe_label: SAFE_LABEL.to_string(),
         confirm_label: CONFIRM_LABEL.to_string(),
@@ -409,6 +476,8 @@ pub struct InstructionDeps<'a> {
     pub account: SelectedAccount,
     /// The selected account now; re-read after the dialog closes and right before sending.
     pub current_account: &'a (dyn Fn() -> Option<i64> + Send + Sync),
+    /// One instruction at a time per account (shared app state).
+    pub in_flight: &'a InstructionsInFlight,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -471,12 +540,85 @@ async fn look_up(
     }
 }
 
+/// Remote statuses after which another instruction for the contract is plainly new.
+const SETTLED_REMOTE: [&str; 2] = ["REJECTED", "CANCELLED"];
+
+/// The New York day of an RFC 3339 timestamp (`None` if it doesn't parse).
+fn new_york_day(ts: &str) -> Option<NaiveDate> {
+    DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|t| new_york_local(t.with_timezone(&Utc)).date())
+}
+
+/// The status of an instruction already sent today for `instrument_id` that is still live
+/// or unresolved: ClearStreet's (anything but REJECTED / CANCELLED; a row without a
+/// readable `created_at` counts) or a local `UNKNOWN` / `PENDING_SEND` row. `None` when
+/// there is none or neither could be read (it only adds a warning; it never blocks).
+async fn already_sent_today(
+    api: &dyn ClearStreetApi,
+    db: &Arc<Db>,
+    account_id: i64,
+    instrument_id: &str,
+    today: NaiveDate,
+) -> Option<String> {
+    let remote = api
+        .get_json(
+            &format!("/v1/accounts/{account_id}/positions/instructions"),
+            &[("instrument_id", instrument_id.to_string())],
+        )
+        .await;
+    match remote {
+        Ok(env) => {
+            let found = env
+                .data
+                .as_ref()
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|r| {
+                    str_of(r, "instrument_id") == Some(instrument_id)
+                        && str_of(r, "status").is_some_and(|s| !SETTLED_REMOTE.contains(&s))
+                        && str_of(r, "created_at")
+                            .and_then(new_york_day)
+                            .is_none_or(|d| d == today)
+                })
+                .and_then(|r| str_of(r, "status"))
+                .map(str::to_owned);
+            if found.is_some() {
+                return found;
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e.message, "couldn't read instructions for the duplicate warning");
+        }
+    }
+    let db = db.clone();
+    let local = blocking(move || db::list_instructions(&db, account_id)).await;
+    match local {
+        Ok(rows) => rows
+            .into_iter()
+            .find(|r| {
+                r.instrument_id == instrument_id
+                    && (r.status == INSTRUCTION_UNKNOWN || r.status == INSTRUCTION_PENDING_SEND)
+                    && new_york_local(r.created_at).date() == today
+            })
+            .map(|r| r.status),
+        Err(e) => {
+            tracing::warn!(error = %e.message, "couldn't read local instructions for the duplicate warning");
+            None
+        }
+    }
+}
+
 /// Service behind `submit_option_instruction` (see the module docs for the steps).
 pub async fn submit_option_instruction(
     deps: &InstructionDeps<'_>,
     req: &InstructionRequest,
 ) -> Result<InstructionResult, AppError> {
     let account_id = deps.account.id;
+    // One instruction at a time per account: a second call (double click, two windows)
+    // is refused until this one returns.
+    let _slot = deps.in_flight.begin(account_id)?;
     // 1. S-2.
     deps.live.require_on_for(account_id)?;
     // 2. Fields.
@@ -485,8 +627,13 @@ pub async fn submit_option_instruction(
     let positions = fetch_positions(deps.api, account_id).await?;
     check_held(&positions, &v)?;
 
-    // 4. S-4: native dialog.
-    let copy = dialog_copy(deps.account, &v);
+    // 4. S-4: native dialog, warning if this contract already has a live or unresolved
+    // instruction today (never blocks).
+    let today = new_york_local(Utc::now()).date();
+    let warning = already_sent_today(deps.api, &deps.db, account_id, &v.instrument_id, today)
+        .await
+        .map(|status| already_sent_warning(&status));
+    let copy = dialog_copy(deps.account, &v, warning.as_deref());
     let line = summary(&v);
     let confirmed = ask(
         &deps.dialog,
@@ -858,6 +1005,7 @@ mod tests {
         live: Arc<LiveTrading>,
         db: Arc<Db>,
         account_now: Mutex<Option<i64>>,
+        in_flight: InstructionsInFlight,
     }
 
     impl Harness {
@@ -873,6 +1021,7 @@ mod tests {
                 live,
                 db: Arc::new(Db::open_in_memory().expect("db")),
                 account_now: Mutex::new(Some(ACCOUNT)),
+                in_flight: InstructionsInFlight::new(),
             }
         }
 
@@ -890,6 +1039,7 @@ mod tests {
                     db: self.db.clone(),
                     account: MARGIN,
                     current_account: &current,
+                    in_flight: &self.in_flight,
                 },
                 r,
             )
@@ -902,6 +1052,21 @@ mod tests {
 
         fn audit(&self) -> Vec<(String, Option<String>)> {
             db::audit_rows(&self.db)
+        }
+
+        /// The outcome lookups: instruction-list GETs made after the POST (the one before
+        /// the dialog is the duplicate-warning read).
+        fn lookups(&self) -> Vec<crate::testing::fake_api::RecordedCall> {
+            let calls = self.api.calls();
+            let post = calls
+                .iter()
+                .position(|c| c.method == Method::POST)
+                .unwrap_or(calls.len());
+            calls
+                .into_iter()
+                .skip(post)
+                .filter(|c| c.method == Method::GET && c.path.ends_with("/positions/instructions"))
+                .collect()
         }
     }
 
@@ -991,11 +1156,7 @@ mod tests {
         );
         // Never retried, never looked up (the answer was clear).
         assert_eq!(h.api.instruction_submits().len(), 1);
-        assert!(
-            h.api
-                .calls_to(Method::GET, "/positions/instructions")
-                .is_empty()
-        );
+        assert!(h.lookups().is_empty());
         assert_eq!(
             h.audit(),
             vec![("instruction".to_string(), Some("rejected".to_string()))]
@@ -1020,7 +1181,7 @@ mod tests {
             .expect("answered");
         assert_eq!(out.status, InstructionStatus::Unknown);
         assert_eq!(h.api.instruction_submits().len(), 1, "POST exactly once");
-        let lookups = h.api.calls_to(Method::GET, "/positions/instructions");
+        let lookups = h.lookups();
         assert_eq!(lookups.len(), 1);
         assert_eq!(
             lookups[0].query,
@@ -1435,11 +1596,7 @@ mod tests {
         );
         // One POST, no lookup: the answer was clear.
         assert_eq!(h.api.instruction_submits().len(), 1);
-        assert!(
-            h.api
-                .calls_to(Method::GET, "/positions/instructions")
-                .is_empty()
-        );
+        assert!(h.lookups().is_empty());
         assert_eq!(
             h.audit(),
             vec![("instruction".to_string(), Some("rejected".to_string()))]
@@ -1457,11 +1614,7 @@ mod tests {
         assert_eq!(out.status, InstructionStatus::Unknown);
         assert_eq!(h.rows()[0].status, INSTRUCTION_UNKNOWN);
         assert_eq!(h.api.instruction_submits().len(), 1, "never retried");
-        assert_eq!(
-            h.api.calls_to(Method::GET, "/positions/instructions").len(),
-            1,
-            "looked up once"
-        );
+        assert_eq!(h.lookups().len(), 1, "looked up once");
     }
 
     #[tokio::test]
@@ -1477,10 +1630,7 @@ mod tests {
             .expect("answered");
         assert_eq!(out.status, InstructionStatus::Unknown);
         assert_eq!(h.api.instruction_submits().len(), 1);
-        assert_eq!(
-            h.api.calls_to(Method::GET, "/positions/instructions").len(),
-            1
-        );
+        assert_eq!(h.lookups().len(), 1);
     }
 
     #[test]
@@ -1516,6 +1666,7 @@ mod tests {
                 subtype: Some(AccountSubtype::Cash),
             },
             &v,
+            None,
         );
         assert_eq!(copy.title, "Exercise 1 contract?");
         assert!(
@@ -1525,5 +1676,150 @@ mod tests {
         assert_eq!(copy.safe_label, "Cancel");
         assert_eq!(copy.confirm_label, "Send instruction");
         assert_eq!(summary(&v), format!("EXERCISE 1 {OSI}"));
+    }
+
+    // --- One at a time, and the duplicate warning -----------------------------------------
+
+    /// A native dialog that stays open until `release` gets a message (or 5 s pass).
+    struct HeldOpen {
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        shown: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ConfirmDialog for HeldOpen {
+        fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+            self.shown.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let rx = self.release.lock().expect("lock");
+            rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+        }
+    }
+
+    #[tokio::test]
+    async fn second_instruction_while_one_is_in_progress_is_blocked() {
+        let h = Harness::new(held("2"), true).await;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dialog = Arc::new(HeldOpen {
+            release: std::sync::Mutex::new(rx),
+            shown: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let r = req("EXERCISE", "1");
+        let first = h.submit(dialog.clone(), &r);
+        let second = async {
+            let r = h.submit(dialog.clone(), &req("EXERCISE", "1")).await;
+            tx.send(()).expect("release the first dialog");
+            r
+        };
+        let (first, second) = tokio::join!(first, second);
+        let err = second.expect_err("second refused");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, MSG_IN_FLIGHT);
+        assert_eq!(
+            first.expect("first sent").status,
+            InstructionStatus::Accepted
+        );
+        assert_eq!(
+            dialog.shown.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "only one dialog"
+        );
+        assert_eq!(h.api.instruction_submits().len(), 1, "only one POST");
+        // Released when the first returned: the next one goes through.
+        assert!(!h.in_flight.is_busy(ACCOUNT));
+        h.submit(yes(), &req("EXERCISE", "1"))
+            .await
+            .expect("after the first");
+        assert_eq!(h.api.instruction_submits().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn in_flight_slot_is_per_account_and_released_on_error() {
+        let flight = InstructionsInFlight::new();
+        let a = flight.begin(1).expect("account 1");
+        let _b = flight.begin(2).expect("another account is independent");
+        assert_eq!(
+            flight.begin(1).err().map(|e| e.message),
+            Some(MSG_IN_FLIGHT.into())
+        );
+        drop(a);
+        flight.begin(1).expect("free again");
+
+        // An early refusal (live trading off) releases the slot too.
+        let h = Harness::new(held("2"), false).await;
+        h.submit(yes(), &req("EXERCISE", "1"))
+            .await
+            .expect_err("live off");
+        assert!(!h.in_flight.is_busy(ACCOUNT));
+    }
+
+    fn broker_row(status: &str, created_at: &str) -> Value {
+        let mut row = instruction_row(
+            &json!({ "client_instruction_id": "ipi-old", "instruction_type": "EXERCISE",
+                     "instrument_id": OPT_ID, "quantity": "1" }),
+            status,
+        );
+        row["created_at"] = json!(created_at);
+        row
+    }
+
+    #[tokio::test]
+    async fn dialog_warns_about_an_instruction_already_sent_today() {
+        let now = Utc::now().to_rfc3339();
+        let yesterday = (Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+        let cases: [(Vec<Value>, Option<&str>); 6] = [
+            (vec![broker_row("SENT", &now)], Some("SENT")),
+            (vec![broker_row("ACCEPTED", &now)], Some("ACCEPTED")),
+            (
+                vec![broker_row("CANCEL_REQUESTED", &now)],
+                Some("CANCEL_REQUESTED"),
+            ),
+            (vec![broker_row("REJECTED", &now)], None),
+            (vec![broker_row("CANCELLED", &now)], None),
+            (vec![broker_row("SENT", &yesterday)], None),
+        ];
+        for (rows, warned) in cases {
+            let h = Harness::new(held("2").with_broker_instructions(rows), true).await;
+            let dialog = yes();
+            h.submit(dialog.clone(), &req("EXERCISE", "1"))
+                .await
+                .expect("sent (the warning never blocks)");
+            let shown = dialog.shown.lock().expect("lock").clone();
+            let message = &shown[0].1;
+            match warned {
+                Some(status) => {
+                    let w = already_sent_warning(status);
+                    assert!(
+                        message.ends_with(&format!("{w}\n\n{DIALOG_FOOTER}")),
+                        "{message}"
+                    );
+                }
+                None => assert!(!message.contains("You already sent"), "{message}"),
+            }
+            assert_eq!(h.api.instruction_submits().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn dialog_warns_about_a_local_unknown_instruction_today() {
+        let api = held("2").on_instruction(InstructionBehaviour::ServerUnparseable(503));
+        let h = Harness::new(api, true).await;
+        let first = h.submit(yes(), &req("EXERCISE", "1")).await.expect("sent");
+        assert_eq!(first.status, InstructionStatus::Unknown);
+        let dialog = yes();
+        h.submit(dialog.clone(), &req("EXERCISE", "1"))
+            .await
+            .expect("not blocked");
+        let message = dialog.shown.lock().expect("lock")[0].1.clone();
+        assert!(
+            message.contains(&already_sent_warning("UNKNOWN")),
+            "{message}"
+        );
+        // Another contract gets no warning.
+        let other = InstructionRequest {
+            instrument_id: "4f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5e".into(),
+            ..req("EXERCISE", "1")
+        };
+        let today = new_york_local(Utc::now()).date();
+        let found = already_sent_today(&h.api, &h.db, ACCOUNT, &other.instrument_id, today).await;
+        assert_eq!(found, None);
     }
 }

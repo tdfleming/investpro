@@ -219,6 +219,9 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 above. Order of checks in `submit_option_instruction` (`safety/instruction.rs`; the POST
 itself is the private `safety/trading.rs::submit_instructions`, guard required, 15 s
 timeout):
+0. Another `submit_option_instruction` for the same account still in progress (dialog
+   included) → `blocked` "An instruction is already being sent." (one at a time per
+   account).
 1. Live trading off → `blocked` "Turn on live trading to submit." (also `blocked`
    "Checking your new API key…" while a pasted key is validated).
 2. Field checks → `validation` with `details` keyed `instrumentId` ("Choose a held option
@@ -230,7 +233,13 @@ timeout):
    `blocked` "Instructions apply to long option positions only. Nothing was sent.";
    quantity above `min(quantity, available_quantity)` (all three types) → `validation`
    on `quantity`: "You hold {n} contract(s) available to instruct. Enter {n} or fewer."
-4. Native dialog (UI_SPEC §6.3). Safe button → `cancelled_by_user`, nothing stored or sent.
+4. Native dialog (UI_SPEC §6.3). Before it, one `GET …/positions/instructions?instrument_id=…`
+   and the local rows: an instruction for the same contract today that is still live or
+   unresolved (remote status other than `REJECTED` / `CANCELLED`, or a local `UNKNOWN` /
+   `PENDING_SEND`) adds the warning paragraph "You already sent an instruction for this
+   contract today ({STATUS}). Check Option instructions before sending another." (never
+   blocks; a failed read just shows no warning). Safe button → `cancelled_by_user`,
+   nothing stored or sent.
 5. Live trading and the selected account are checked again (account changed → `blocked`
    "The account changed while you were confirming. Nothing was sent."), a `PENDING_SEND`
    row is written to `option_instructions`, then exactly one POST.

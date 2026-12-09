@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../../lib/queryClient";
@@ -219,6 +219,30 @@ describe("InstructionDialog (UI_SPEC §5.7)", () => {
     expect(
       await screen.findByText("You hold 1 contract available to instruct. Enter 1 or fewer."),
     ).toBeInTheDocument();
+  });
+
+  it("a fast double click starts only one instruction", async () => {
+    let finish: (r: InstructionResult) => void = () => undefined;
+    handlers.submit_option_instruction = () =>
+      new Promise<InstructionResult>((resolve) => {
+        finish = resolve;
+      });
+    renderDialog();
+    const review = screen.getByRole("button", { name: REVIEW_LABEL });
+    fireEvent.click(review);
+    fireEvent.click(review);
+    // Two submits that arrive before the button is disabled (e.g. Enter and a click in the
+    // same frame): only the synchronous guard can stop the second.
+    const form = screen.getByRole("form", { name: DIALOG_TITLE });
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await waitFor(() => expect(submits()).toHaveLength(1));
+    // Give a second (wrongly started) submit every chance to reach the IPC layer.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(submits()).toHaveLength(1);
+    finish({ status: "unknown", clientInstructionId: "ipi-9" });
+    expect(await screen.findByText(UNKNOWN_TITLE)).toBeInTheDocument();
+    expect(submits()).toHaveLength(1);
   });
 
   it("Escape and Close close it", async () => {

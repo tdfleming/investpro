@@ -52,6 +52,7 @@ pub async fn submit_option_instruction(
             db: state.db.clone(),
             account,
             current_account: &current_account,
+            in_flight: &state.instructions_in_flight,
         },
         &req,
     )

@@ -393,6 +393,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         db,
         previews,
         replaces,
+        instructions_in_flight: Arc::new(crate::safety::instruction::InstructionsInFlight::new()),
         order_context: Arc::new(ContextCache::new()),
         reconciler,
         settings,

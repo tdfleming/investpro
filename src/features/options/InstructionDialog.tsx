@@ -61,6 +61,10 @@ export function InstructionDialog({ position, onClose }: InstructionDialogProps)
   const [result, setResult] = useState<InstructionResult | null>(null);
   const [error, setError] = useState<AppError | null>(null);
   const [cancelled, setCancelled] = useState(false);
+  // Set synchronously when a send starts, so a second submit in the same frame (double
+  // click, Enter + click) can't start another one before React disables the button. Rust
+  // refuses a second concurrent instruction too ("An instruction is already being sent.").
+  const sending = useRef(false);
   // Once something may have been sent, the form can't send again from this dialog.
   const done = result !== null && result.status !== "rejected";
 
@@ -93,6 +97,8 @@ export function InstructionDialog({ position, onClose }: InstructionDialogProps)
   }
 
   async function onSubmit(values: InstructionFormValues) {
+    if (sending.current) return;
+    sending.current = true;
     setResult(null);
     setError(null);
     setCancelled(false);
@@ -123,6 +129,7 @@ export function InstructionDialog({ position, onClose }: InstructionDialogProps)
       }
       if (!shown) setError(err);
     } finally {
+      sending.current = false;
       void queryClient.invalidateQueries({ queryKey: instructionsKey(accountId) });
     }
   }
