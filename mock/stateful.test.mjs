@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 
 import { INSTRUMENT_IDS, TSLA_CALL_OSI, TSLA_OPTION_EXPIRIES, WATCHLIST_IDS } from "./seed.mjs";
+import { parseOrderText } from "./omni.mjs";
 import { RATE_LIMIT_RETRY_AFTER_SECS, createMockHandler } from "./stateful.mjs";
 
 /** Invokes the handler in-process without opening sockets. */
@@ -218,7 +219,12 @@ describe("rateLimit scenario (P1-05)", () => {
 
     const on = await invokeReq(handler, withBody("POST", "/__mock/scenario", { rateLimit: true }));
     assert.equal(on.status, 200);
-    assert.deepEqual(getScenario(), { submit: "ok", instruction: "ok", rateLimit: true });
+    assert.deepEqual(getScenario(), {
+      submit: "ok",
+      instruction: "ok",
+      rateLimit: true,
+      omni: "auto",
+    });
 
     for (const url of ["/v1/accounts", "/v1/clock"]) {
       const res = await invoke(handler, { url, headers: AUTH });
@@ -242,7 +248,12 @@ describe("rateLimit scenario (P1-05)", () => {
     const { handler, getScenario } = createMockHandler();
     await invokeReq(handler, withBody("POST", "/__mock/scenario", { rateLimit: true }));
     await invoke(handler, { method: "POST", url: "/__mock/reset" });
-    assert.deepEqual(getScenario(), { submit: "ok", instruction: "ok", rateLimit: false });
+    assert.deepEqual(getScenario(), {
+      submit: "ok",
+      instruction: "ok",
+      rateLimit: false,
+      omni: "auto",
+    });
     const ok = await invoke(handler, { url: "/v1/accounts", headers: AUTH });
     assert.equal(ok.status, 200);
   });
@@ -267,7 +278,12 @@ describe("rateLimit scenario (P1-05)", () => {
     );
     assert.equal(badValue.status, 400);
     assert.match(badValue.json.error.message, /instruction must be one of/);
-    assert.deepEqual(getScenario(), { submit: "ok", instruction: "ok", rateLimit: false });
+    assert.deepEqual(getScenario(), {
+      submit: "ok",
+      instruction: "ok",
+      rateLimit: false,
+      omni: "auto",
+    });
   });
 });
 
@@ -864,5 +880,286 @@ describe("position instructions (P3-01)", () => {
     const res = await invokeOrDestroy(handler, api("POST", INSTR, [exercise("t-1")]));
     assert.equal(res.destroyed, true);
     assert.equal(getState().instructions[0].client_instruction_id, "t-1");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Omni AI (Phase 4)
+// ---------------------------------------------------------------------------
+
+describe("omni (P4)", () => {
+  const OMNI = "/v1/omni-ai";
+  const noOmniProxy = { proxy: () => assert.fail("omni routes must not reach Prism") };
+  const CAPS = ["PREFILL_ORDER", "OPEN_CHART", "OPEN_SCREENER", "OPEN_ENTITLEMENT_CONSENT"];
+
+  async function send(handler, text, threadId) {
+    const path = threadId ? `${OMNI}/threads/${threadId}/messages` : `${OMNI}/threads`;
+    const body = threadId
+      ? { text, capabilities: CAPS, account_id: 19816 }
+      : { type: "instant", text, capabilities: CAPS, account_id: 19816 };
+    const res = await invokeReq(handler, api("POST", path, body));
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    return res.json.data;
+  }
+
+  const poll = (handler, id) => invokeReq(handler, api("GET", `${OMNI}/responses/${id}`));
+  const actionOf = (response) =>
+    response.content.parts.find((p) => p.type === "structured_action").action;
+
+  it("parses order text exactly as typed", () => {
+    assert.deepEqual(parseOrderText("Buy 1 AAPL at 150 limit"), {
+      symbol: "AAPL",
+      side: "BUY",
+      quantity: "1",
+      order_type: "LIMIT",
+      time_in_force: "DAY",
+      limit_price: "150",
+    });
+    assert.equal(parseOrderText("sell 10 xle @ 89.40").limit_price, "89.40");
+    assert.equal(parseOrderText("buy 2 shares of TSLA").order_type, "MARKET");
+    assert.equal(parseOrderText("how are markets today?"), null);
+  });
+
+  it("done-when: 'Buy 1 AAPL at 150 limit' → running (thinking) → succeeded with a NEW prefill", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    const sent = await send(handler, "Buy 1 AAPL at 150 limit");
+    assert.match(sent.response_id, /^[0-9a-f-]{36}$/);
+    assert.equal(sent.user_message_seq, 1);
+
+    // Before any poll the thread's active response is queued.
+    const queued = await invokeReq(
+      handler,
+      api("GET", `${OMNI}/threads/${sent.thread_id}/response`),
+    );
+    assert.equal(queued.json.data.status, "queued");
+
+    const first = await poll(handler, sent.response_id);
+    assert.equal(first.json.data.status, "running");
+    assert.equal(first.json.data.content.parts[0].type, "thinking");
+
+    const done = await poll(handler, sent.response_id);
+    assert.equal(done.json.data.status, "succeeded");
+    const part = done.json.data.content.parts.find((p) => p.type === "structured_action");
+    assert.match(part.action_id, /^act-/);
+    assert.equal(part.clicked, false);
+    assert.deepEqual(part.action, {
+      prefill_order: {
+        action_type: "NEW",
+        orders: [
+          {
+            symbol: "AAPL",
+            side: "BUY",
+            quantity: "1",
+            order_type: "LIMIT",
+            time_in_force: "DAY",
+            limit_price: "150",
+          },
+        ],
+      },
+    });
+
+    // Terminal: polling again returns the same snapshot; the thread has both messages.
+    const again = await poll(handler, sent.response_id);
+    assert.deepEqual(again.json.data, done.json.data);
+    const idle = await invokeReq(handler, api("GET", `${OMNI}/threads/${sent.thread_id}/response`));
+    assert.equal(idle.json.data, null);
+    const msgs = await invokeReq(handler, api("GET", `${OMNI}/threads/${sent.thread_id}/messages`));
+    assert.deepEqual(
+      msgs.json.data.map((m) => [m.seq, m.role, m.outcome]),
+      [
+        [1, "USER", "completed"],
+        [2, "ASSISTANT", "completed"],
+      ],
+    );
+    assert.equal(msgs.json.data[1].id, done.json.data.output_message_id);
+    const threads = await invokeReq(handler, api("GET", `${OMNI}/threads?account_id=19816`));
+    assert.deepEqual(
+      threads.json.data.map((t) => t.title),
+      ["Buy 1 AAPL at 150 limit"],
+    );
+    const unlinked = await invokeReq(handler, api("GET", `${OMNI}/threads`));
+    assert.deepEqual(unlinked.json.data, []);
+  });
+
+  it("entitlements: not enabled → agreements → consent → enabled → opt-out", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    const status = () =>
+      invokeReq(handler, api("GET", `${OMNI}/entitlement-status?account_id=19816`));
+    assert.deepEqual((await status()).json.data, [
+      { account_id: 19816, enabled: false, entitlement_code: "omni.account_data" },
+    ]);
+    const agreements = await invokeReq(handler, api("GET", `${OMNI}/entitlement-agreements`));
+    const [agreement] = agreements.json.data;
+    assert.equal(agreement.agreement_key, "omni_account_data_access");
+
+    const granted = await invokeReq(
+      handler,
+      api("POST", `${OMNI}/entitlements`, {
+        agreement_id: agreement.agreement_id,
+        entitlement_codes: agreement.entitlement_codes,
+        account_ids: [19816],
+      }),
+    );
+    assert.equal(granted.status, 200);
+    assert.equal(granted.json.data[0].account_id, 19816);
+    assert.equal((await status()).json.data[0].enabled, true);
+    // The other account is untouched.
+    const all = await invokeReq(handler, api("GET", `${OMNI}/entitlement-status`));
+    assert.deepEqual(
+      all.json.data.map((s) => [s.account_id, s.enabled]),
+      [
+        [19816, true],
+        [22070, false],
+      ],
+    );
+
+    const out = await invokeReq(
+      handler,
+      api("POST", `${OMNI}/entitlements/opt-out`, {
+        account_ids: [19816],
+        entitlement_codes: ["omni.account_data"],
+      }),
+    );
+    assert.equal(out.json.data[0].enabled, false);
+    assert.equal((await status()).json.data[0].enabled, false);
+
+    // Validation: bad agreement 400, unknown account 403.
+    const bad = await invokeReq(
+      handler,
+      api("POST", `${OMNI}/entitlements`, {
+        agreement_id: "nope",
+        entitlement_codes: ["omni.account_data"],
+        account_ids: [19816],
+      }),
+    );
+    assert.equal(bad.status, 400);
+    const forbidden = await invokeReq(
+      handler,
+      api("POST", `${OMNI}/entitlements/opt-out`, {
+        account_ids: [1],
+        entitlement_codes: ["omni.account_data"],
+      }),
+    );
+    assert.equal(forbidden.status, 403);
+  });
+
+  it("modify and cancel scenarios target the account's open orders", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    await invokeReq(handler, api("POST", ORDERS, [limitBuy("c-1"), limitBuy("c-2")]));
+    const open = (await invokeReq(handler, api("GET", ORDERS))).json.data;
+
+    await setScenario(handler, { omni: "modify" });
+    let sent = await send(handler, "Move my AAPL order to 151");
+    await poll(handler, sent.response_id);
+    let done = (await poll(handler, sent.response_id)).json.data;
+    assert.deepEqual(actionOf(done).prefill_order, {
+      action_type: "MODIFY",
+      orders: [{ account_id: 19816, order_id: open[0].id, limit_price: "151.00" }],
+    });
+
+    await setScenario(handler, { omni: "cancel" });
+    sent = await send(handler, "Cancel my orders", sent.thread_id);
+    await poll(handler, sent.response_id);
+    done = (await poll(handler, sent.response_id)).json.data;
+    const cancel = actionOf(done).prefill_order;
+    assert.equal(cancel.action_type, "CANCEL");
+    assert.deepEqual(
+      cancel.orders.map((o) => o.order_id),
+      open.map((o) => o.id),
+    );
+    // Omni never changes orders itself.
+    const after = (await invokeReq(handler, api("GET", ORDERS))).json.data;
+    assert.deepEqual(
+      after.map((o) => o.status),
+      ["NEW", "NEW"],
+    );
+  });
+
+  it("open_chart scenario returns an open_chart action", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    await setScenario(handler, { omni: "open_chart" });
+    const sent = await send(handler, "buy 1 TSLA");
+    await poll(handler, sent.response_id);
+    const done = (await poll(handler, sent.response_id)).json.data;
+    assert.deepEqual(actionOf(done), { open_chart: { symbol: "TSLA", timeframe: "1D" } });
+  });
+
+  it("steered scenario continues in another response that succeeds", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    await setScenario(handler, { omni: "steered" });
+    const sent = await send(handler, "Buy 1 AAPL at 150 limit");
+    assert.equal((await poll(handler, sent.response_id)).json.data.status, "running");
+    const steered = (await poll(handler, sent.response_id)).json.data;
+    assert.equal(steered.status, "steered");
+    assert.match(steered.continued_in_response_id, /^[0-9a-f-]{36}$/);
+    const next = steered.continued_in_response_id;
+    assert.equal((await poll(handler, next)).json.data.status, "running");
+    const done = (await poll(handler, next)).json.data;
+    assert.equal(done.status, "succeeded");
+    assert.equal(done.thread_id, sent.thread_id);
+    assert.equal(actionOf(done).prefill_order.action_type, "NEW");
+    const msgs = await invokeReq(handler, api("GET", `${OMNI}/threads/${sent.thread_id}/messages`));
+    assert.deepEqual(
+      msgs.json.data.map((m) => m.outcome),
+      ["completed", "steered", "completed"],
+    );
+  });
+
+  it("interrupted scenario fails with execution_interrupted", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    await setScenario(handler, { omni: "interrupted" });
+    const sent = await send(handler, "Buy 1 AAPL at 150 limit");
+    await poll(handler, sent.response_id);
+    const done = (await poll(handler, sent.response_id)).json.data;
+    assert.equal(done.status, "failed");
+    assert.equal(done.error.code, "execution_interrupted");
+  });
+
+  it("cancels a running response once, feedback on assistant messages, validation", async () => {
+    const { handler } = createMockHandler(noOmniProxy);
+    const sent = await send(handler, "hello");
+    await poll(handler, sent.response_id);
+    const del = () => invokeReq(handler, api("DELETE", `${OMNI}/responses/${sent.response_id}`));
+    assert.deepEqual((await del()).json.data, { canceled: true });
+    assert.deepEqual((await del()).json.data, { canceled: false });
+    const r = (await poll(handler, sent.response_id)).json.data;
+    assert.equal(r.status, "canceled");
+
+    const fb = await invokeReq(
+      handler,
+      api("POST", `${OMNI}/messages/${r.output_message_id}/feedback`, {
+        score: -1,
+        comment: "stopped",
+        account_id: 19816,
+      }),
+    );
+    assert.equal(fb.status, 200);
+    assert.ok(fb.json.data.feedback_id);
+    const msgs = await invokeReq(handler, api("GET", `${OMNI}/threads/${sent.thread_id}/messages`));
+    const user = msgs.json.data[0];
+    const onUser = await invokeReq(
+      handler,
+      api("POST", `${OMNI}/messages/${user.id}/feedback`, { score: 1 }),
+    );
+    assert.equal(onUser.status, 400);
+
+    const noType = await invokeReq(handler, api("POST", `${OMNI}/threads`, { text: "hi" }));
+    assert.equal(noType.status, 422);
+    const noText = await invokeReq(handler, api("POST", `${OMNI}/threads`, { type: "instant" }));
+    assert.equal(noText.status, 400);
+    const missing = await poll(handler, "00000000-0000-0000-0000-000000000000");
+    assert.equal(missing.status, 404);
+    const badScenario = await setScenario(handler, { omni: "nope" });
+    assert.equal(badScenario.status, 400);
+  });
+
+  it("is cleared by /__mock/reset", async () => {
+    const { handler, getState, getScenario } = createMockHandler(noOmniProxy);
+    await send(handler, "hello");
+    await setScenario(handler, { omni: "steered" });
+    await invokeReq(handler, withBody("POST", "/__mock/reset", ""));
+    assert.deepEqual(getState().omni.threads, []);
+    assert.equal(getState().omni.entitlements[19816], false);
+    assert.equal(getScenario().omni, "auto");
   });
 });

@@ -46,6 +46,16 @@ const COMMANDS: &[&str] = &[
     "delete_watchlist",
     "add_watchlist_item",
     "remove_watchlist_item",
+    "omni_entitlement_status",
+    "omni_agreements",
+    "omni_enable",
+    "omni_opt_out",
+    "omni_list_threads",
+    "omni_get_messages",
+    "omni_send",
+    "omni_cancel",
+    "omni_feedback",
+    "omni_action_to_drafts",
 ];
 
 fn main() {

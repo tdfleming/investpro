@@ -46,6 +46,16 @@
     "allow-create-watchlist",
     "allow-delete-watchlist",
     "allow-add-watchlist-item",
-    "allow-remove-watchlist-item"
+    "allow-remove-watchlist-item",
+    "allow-omni-entitlement-status",
+    "allow-omni-agreements",
+    "allow-omni-enable",
+    "allow-omni-opt-out",
+    "allow-omni-list-threads",
+    "allow-omni-get-messages",
+    "allow-omni-send",
+    "allow-omni-cancel",
+    "allow-omni-feedback",
+    "allow-omni-action-to-drafts"
   ]
 }

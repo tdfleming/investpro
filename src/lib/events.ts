@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type {
   AccountBalances,
   MarketDataSnapshot,
+  OmniResponseEvent,
   OrderUpdate,
   Position,
   SessionState,
@@ -67,6 +68,8 @@ export type TauriEventMap = {
   "order-update": OrderUpdate;
   "alert-fired": { alertId: string; message: string; at: string };
   "preview-invalidated": PreviewInvalidatedEvent;
+  /** Omni poller: the response's parts so far; `final` stops the spinner. */
+  "omni-response": OmniResponseEvent;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(

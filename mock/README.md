@@ -46,6 +46,7 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   stateful: changes persist until `/__mock/reset`. Duplicate names and duplicate
   instruments return 409; `instrument_id` may be a UUID or an exact symbol.
 - **Orders, executions, position instructions**: none at start; see below.
+- **Omni AI**: no threads; Omni not enabled for either account; see below.
 
 ## Orders (stateful, `mock/orders.mjs`)
 
@@ -86,6 +87,63 @@ curl -s -H "$H" -X DELETE http://localhost:4011/v1/accounts/19816/orders | jq
 # Exercise 1 of the seeded TSLA call (symbol keeps its two spaces)
 curl -s -H "$H" -X POST http://localhost:4011/v1/accounts/19816/positions/instructions \
   -d '[{"client_instruction_id":"ex-1","instruction_type":"EXERCISE","instrument_id":"e5e6e7e8-f5f6-a5a6-b5b6-b7b8b9babcbe","quantity":"1"}]' | jq
+```
+
+## Omni AI (stateful, `mock/omni.mjs`)
+
+All state is in memory and cleared by `/__mock/reset`. Shapes follow the spec (`Thread`,
+`Message`, `Response`, `EntitlementAgreementResource`, `EntitlementStatusResource`).
+
+**Entitlements.** Omni starts **not enabled** for both seeded accounts (the real API
+defaults accounts to enabled; the mock starts off so the not-entitled → consent → enabled
+flow can be exercised).
+
+| Route                                        | Behaviour                                                                                                        |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/omni-ai/entitlement-agreements`     | The one agreement: `agreement_key: omni_account_data_access`, `agreement_id: 01JZ0000000000000000000000`.        |
+| `GET /v1/omni-ai/entitlement-status`         | `{ account_id, enabled, entitlement_code: "omni.account_data" }` for `?account_id=` or every account.            |
+| `POST /v1/omni-ai/entitlements`              | Consent: enables the accounts and returns grants. Unknown `agreement_id` / codes → 400; unknown account → 403.   |
+| `POST /v1/omni-ai/entitlements/opt-out`      | Disables the accounts; returns their status.                                                                     |
+| `GET /v1/omni-ai/entitlements`               | Active grants (deprecated endpoint).                                                                             |
+| `GET/POST /v1/omni-ai/threads`               | List (`?account_id=`; without it, unlinked threads only), newest first / create with `type: "instant"` + `text`. |
+| `GET/POST /v1/omni-ai/threads/{id}/messages` | Finalized messages, chronological / append a user message and start a response.                                  |
+| `GET /v1/omni-ai/threads/{id}/response`      | The active (queued/running) response, or `data: null`.                                                           |
+| `GET /v1/omni-ai/responses/{id}`             | Advances the scripted response one step, then returns it (see below).                                            |
+| `DELETE /v1/omni-ai/responses/{id}`          | Cancels a running response (`{ canceled: true }`; terminal → `false`; steered → cancels its continuation).       |
+| `POST /v1/omni-ai/messages/{id}/feedback`    | Assistant messages only (`score` −1, 0, 1–5); returns `feedback_id`.                                             |
+
+**Scripted responses.** A new response is `queued`. The first poll returns `running` with a
+thinking part; the second returns the final status, and the assistant message is added to
+the thread. What the final answer contains depends on the message and the `omni` scenario:
+
+| `omni` scenario  | Final answer                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default) | Text like "Buy 1 AAPL at 150 limit" / "sell 10 XLE @ 89.40" / "buy 2 TSLA" → `succeeded` with a `prefill_order` `NEW` action (decimals as typed, `DAY`). Else text. |
+| `modify`         | `prefill_order` `MODIFY` for the account's first open order (`limit_price: "151.00"`; placeholder id when none is open).                                            |
+| `cancel`         | `prefill_order` `CANCEL` listing all of the account's open orders (placeholder id when none).                                                                       |
+| `open_chart`     | `open_chart` for the parsed symbol (else `AAPL`), `timeframe: "1D"`.                                                                                                |
+| `steered`        | First response ends `steered` with `continued_in_response_id`; that response then runs and succeeds with the `auto` answer.                                         |
+| `interrupted`    | Ends `failed` with `error.code: "execution_interrupted"` (the app shows "Omni was interrupted. Send your message again.").                                          |
+
+The mock never touches orders on Omni's behalf: actions only describe them.
+
+```bash
+H='Authorization: Bearer test'
+# Consent flow
+curl -s -H "$H" 'http://localhost:4011/v1/omni-ai/entitlement-status?account_id=19816' | jq
+curl -s -H "$H" -X POST http://localhost:4011/v1/omni-ai/entitlements \
+  -d '{"agreement_id":"01JZ0000000000000000000000","entitlement_codes":["omni.account_data"],"account_ids":[19816]}' | jq
+
+# Phase 4 done-when: start a thread, then poll the response twice
+R=$(curl -s -H "$H" -X POST http://localhost:4011/v1/omni-ai/threads \
+  -d '{"type":"instant","text":"Buy 1 AAPL at 150 limit","account_id":19816,"capabilities":["PREFILL_ORDER","OPEN_CHART","OPEN_SCREENER","OPEN_ENTITLEMENT_CONSENT"]}' | jq -r .data.response_id)
+curl -s -H "$H" http://localhost:4011/v1/omni-ai/responses/$R | jq .data.status   # "running"
+curl -s -H "$H" http://localhost:4011/v1/omni-ai/responses/$R | jq .data.content.parts
+
+# Other scenarios
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"omni":"steered"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"omni":"interrupted"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"omni":"auto"}'
 ```
 
 ## Examples
@@ -137,7 +195,8 @@ curl -s -X POST http://localhost:4011/__mock/reset
 ### Scenarios
 
 `POST /__mock/scenario` takes any subset of
-`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true }`.
+`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true, "omni": "auto" | "modify" | "cancel" | "open_chart" | "steered" | "interrupted" }`
+(`omni` is described under [Omni AI](#omni-ai-stateful-mockomnimjs)).
 Values persist until changed or reset. Unknown keys/values → 400 and nothing changes.
 
 | Scenario                        | `POST /orders` / `POST /positions/instructions` behaviour                                                                                                         |

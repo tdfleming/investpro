@@ -1,6 +1,7 @@
 import { useEffect } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
+import { resetOmniState } from "./features/omni/queries";
 import { useSessionStore } from "./features/shell/sessionStore";
 import { useTauriEvent } from "./lib/events";
 import { getBuildInfo, getSessionState } from "./lib/ipc";
@@ -18,8 +19,12 @@ export function SessionBootstrap() {
   const setSession = useSessionStore((s) => s.setSession);
   const setSessionError = useSessionStore((s) => s.setSessionError);
   const setBuildInfo = useSessionStore((s) => s.setBuildInfo);
+  const sessionQueryClient = useQueryClient();
 
   useTauriEvent("session-changed", (next) => {
+    // Omni state belongs to one account and session: drop it on every session change
+    // (Rust drops its polls and stored answers too).
+    resetOmniState(sessionQueryClient);
     setSession(next);
   });
 

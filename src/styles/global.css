@@ -20,6 +20,8 @@
   --color-accent-text: var(--accent-text);
   --color-accent-soft: var(--accent-soft);
   --color-chart-line: var(--chart-line);
+  --color-omni-bubble: var(--omni-bubble);
+  --color-omni-card: var(--omni-card);
   --color-gain: var(--gain);
   --color-gain-soft: var(--gain-soft);
   --color-loss: var(--loss);

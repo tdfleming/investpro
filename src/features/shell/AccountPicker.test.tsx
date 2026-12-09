@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { Account, AccountBalances, SessionState } from "../../lib/types";
+import { useOmniStore } from "../omni/omniStore";
 import { AccountPicker, accountOptionLabel } from "./AccountPicker";
 import { useSessionStore } from "./sessionStore";
 
@@ -86,6 +87,10 @@ describe("AccountPicker", () => {
 
     const { client } = renderPicker();
     const invalidate = vi.spyOn(client, "invalidateQueries");
+    // Omni state of the previous account (threads, live turns, dock).
+    client.setQueryData(["omni", "turns", 19816], [{ turnId: "x" }]);
+    client.setQueryData(["omni", "threads", 19816], []);
+    useOmniStore.setState({ threadId: "t-1", view: "consent" });
 
     const select = screen.getByLabelText<HTMLSelectElement>("Account");
     expect(select.value).toBe("19816");
@@ -102,6 +107,8 @@ describe("AccountPicker", () => {
       expect(s?.state === "connected" && s.selectedAccountId).toBe(22070);
     });
     await waitFor(() => expect(invalidate).toHaveBeenCalled());
+    expect(client.getQueryCache().findAll({ queryKey: ["omni"] })).toHaveLength(0);
+    expect(useOmniStore.getState()).toMatchObject({ threadId: null, view: "chat" });
     await waitFor(() =>
       expect(screen.getByLabelText<HTMLSelectElement>("Account").value).toBe("22070"),
     );

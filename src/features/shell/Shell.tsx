@@ -1,11 +1,30 @@
+import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { LiveRegion } from "../../components";
 import { useMarketDataUpdates, usePositionUpdates } from "../../lib/events";
+import { OmniDock } from "../omni/OmniDock";
+import { useOmniStore } from "../omni/omniStore";
+import { useOmniResponses } from "../omni/queries";
 import { useOrderUpdates } from "../orders/useOrderData";
 import { Banners } from "./Banners";
 import { SideNav } from "./SideNav";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
+
+/** ⌘J / Ctrl+J toggles the Omni dock (UI_SPEC §8). */
+function useOmniShortcut(): void {
+  const toggle = useOmniStore((s) => s.toggle);
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        toggle();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggle]);
+}
 
 export function Shell() {
   // Portfolio poller → ['balances', id] / ['positions', id] query cache.
@@ -14,6 +33,9 @@ export function Shell() {
   useMarketDataUpdates();
   // Orders poller → ['orders','open',id] / ['executions','today',id] + live region.
   useOrderUpdates();
+  // Omni poller → ['omni','turns'] query cache.
+  useOmniResponses();
+  useOmniShortcut();
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg text-text">
@@ -30,6 +52,9 @@ export function Shell() {
             <Outlet />
           </main>
         </div>
+
+        {/* Omni dock pushes the content area (UI_SPEC §5.8) */}
+        <OmniDock />
       </div>
 
       <StatusBar />

@@ -223,3 +223,51 @@ describe("order wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(3, "resubmit_unknown_order", { clientOrderId: id });
   });
 });
+
+describe("omni wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue(undefined);
+    await ipc.omniEntitlementStatus();
+    await ipc.omniAgreements();
+    const shown = {
+      agreementKey: "omni_account_data_access",
+      agreementId: "01JZ",
+      documentSha256: "e3b0",
+    };
+    await ipc.omniEnable(19816, [shown]);
+    await ipc.omniOptOut();
+    await ipc.omniListThreads();
+    await ipc.omniGetMessages("t-1");
+    await ipc.omniSend(19816, "Buy 1 AAPL at 150 limit");
+    await ipc.omniSend(19816, "and MSFT?", "t-1");
+    await ipc.omniCancel("r-1");
+    await ipc.omniFeedback("m-1", "up");
+    await ipc.omniActionToDrafts(19816, "r-1", "a-1");
+    const calls = invoke.mock.calls;
+    expect(calls[0]).toEqual(["omni_entitlement_status"]);
+    expect(calls[1]).toEqual(["omni_agreements"]);
+    expect(calls[2]).toEqual(["omni_enable", { accountId: 19816, agreements: [shown] }]);
+    expect(calls[3]).toEqual(["omni_opt_out"]);
+    expect(calls[4]).toEqual(["omni_list_threads"]);
+    expect(calls[5]).toEqual(["omni_get_messages", { threadId: "t-1" }]);
+    expect(calls[6]).toEqual([
+      "omni_send",
+      { accountId: 19816, threadId: undefined, text: "Buy 1 AAPL at 150 limit" },
+    ]);
+    expect(calls[7]).toEqual([
+      "omni_send",
+      { accountId: 19816, threadId: "t-1", text: "and MSFT?" },
+    ]);
+    expect(calls[8]).toEqual(["omni_cancel", { responseId: "r-1" }]);
+    expect(calls[9]).toEqual([
+      "omni_feedback",
+      { messageId: "m-1", rating: "up", comment: undefined },
+    ]);
+    expect(calls[10]).toEqual([
+      "omni_action_to_drafts",
+      { accountId: 19816, responseId: "r-1", actionId: "a-1" },
+    ]);
+  });
+});

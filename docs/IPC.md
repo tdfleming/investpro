@@ -231,14 +231,79 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 |---|---|---|---|
 | `omni_entitlement_status` | — | `{ enabled: boolean }` | `GET /v1/omni-ai/entitlement-status` (code `omni.account_data`) |
 | `omni_agreements` | — | `EntitlementAgreementResource[]` | `GET …/entitlement-agreements` |
-| `omni_enable` | `agreementKeys: string[]` | `void` | `POST …/entitlements` |
+| `omni_enable` | `accountId: number, agreements: { agreementKey: string; agreementId: string; documentSha256: string }[]` (exactly what the consent screen showed) | `void` | `POST …/entitlements` |
 | `omni_opt_out` | — | `void` | `POST …/entitlements/opt-out` |
 | `omni_list_threads` | — | `Thread[]` | `GET …/threads` |
 | `omni_get_messages` | `threadId: string` | `Message[]` | `GET …/threads/{id}/messages` |
-| `omni_send` | `threadId?: string, text: string` | `{ threadId: string; responseId: string }` | New thread: `POST …/threads` (`type: "instant"`, `capabilities: [PREFILL_ORDER, OPEN_CHART, OPEN_SCREENER, OPEN_ENTITLEMENT_CONSENT]`, `account_id`). Existing: `POST …/threads/{id}/messages`. Starts the Omni poller for `responseId`. |
+| `omni_send` | `accountId: number, threadId?: string, text: string` | `{ threadId: string; responseId: string }` | New thread: `POST …/threads` (`type: "instant"`, `capabilities: [PREFILL_ORDER, OPEN_CHART, OPEN_SCREENER, OPEN_ENTITLEMENT_CONSENT]`, `account_id`). Existing: `POST …/threads/{id}/messages`. Starts the Omni poller for `responseId`. |
 | `omni_cancel` | `responseId: string` | `void` | `DELETE …/responses/{id}` |
 | `omni_feedback` | `messageId: string, rating: 'up'\|'down', comment?: string` | `void` | `POST …/messages/{id}/feedback` |
-| `omni_action_to_drafts` | `responseId: string, actionId: string` | `OrderDraft[]` | Converts a stored PREFILL_ORDER (new) into drafts (`source:'omni'`). Modify/cancel variants return `{ kind:'modify'\|'cancel'; orderIds: string[] }` instead (see SAFETY.md §6). |
+| `omni_action_to_drafts` | `accountId: number, responseId: string, actionId: string` | `OrderDraft[]` | Converts a stored PREFILL_ORDER (new) into drafts (`source:'omni'`). Modify/cancel variants return `{ kind:'modify'\|'cancel'; orderIds: string[] }` instead (see SAFETY.md §6). |
+
+As built (Phase 4):
+- Every Omni command needs a selected account (else `not_connected`) and uses it as
+  `account_id`. `omni_entitlement_status` reads that account's `omni.account_data` entry;
+  no entry → `enabled: false` (show consent rather than assume access). **User decision:**
+  this deliberately differs from the spec, which says accounts are enabled by default.
+  The mock starts every account with Omni disabled (user decision) so the consent flow
+  can be exercised.
+- **Pre-call account check (user-approved contract change).** `omni_send`, `omni_enable`
+  and `omni_action_to_drafts` take `accountId`: the account the UI believes is selected
+  (read from the session store at call time). If it isn't the selected account, Rust
+  refuses with `validation` "The selected account changed. Try again." before any API
+  call (nothing is read, posted or tracked).
+- `omni_enable` re-reads `GET …/entitlement-agreements` and accepts only the agreements
+  the user was shown: every shown `agreementKey` must still be offered with the same
+  `agreementId` **and** `documentSha256`. If any differs or is gone, the whole call is
+  refused with `validation` "The agreement changed. Please review it again." and nothing
+  is posted (an agreement id the user wasn't shown is never posted). The UI then fetches
+  the agreements again and shows the new text (Enable is disabled while they load). On a
+  match it sends one `POST …/entitlements` per agreement (`agreement_id`, its
+  `entitlement_codes`, `account_ids: [selected]`). An empty list → `validation`
+  (`details.agreements`). `omni_agreements` returns `[]` when the API answers 404.
+- `omni_list_threads` / `omni_get_messages` return the first (latest) page of up to 100;
+  there is no paging (user decision). `omni_get_messages` drops assistant messages with
+  outcome `merged` (the spec says to hide them).
+- `omni_send`: `text` is sent exactly as typed (no trimming, by the UI or Rust); blank
+  (whitespace-only) or over 8,000 characters → `validation` (`details.text`). The
+  composer disables Send for a whitespace-only message. Not retried. If the selected
+  account changed while the send was in flight, Rust doesn't start polling the answer and
+  the UI drops the result.
+- `omni_cancel` refuses (`validation`) a response the poller knows under another
+  account: being polled, in flight (a poll of it is running), or stored (finished, or read
+  for an action). (After an account switch nothing is known for the old account anyway,
+  see below.)
+- `omni_feedback`: `up` → score `1`, `down` → `-1`; a blank comment is omitted.
+- `omni_action_to_drafts`: NEW → a JSON **array** of `OrderDraft` (Rust generates each
+  `draftId`, uuid v7; fields the order type doesn't use are dropped; Omni's `id` and
+  `position_intent` are ignored). MODIFY / CANCEL → the `{ kind, orderIds }` **object**
+  only (ids de-duplicated; an action whose `account_id` is another account is refused);
+  MODIFY's suggested values are not returned (user decision): the UI reads them from the
+  part. Any other action (`open_chart`, …), an unknown action id, an unknown action type
+  or a malformed order → `validation` error with a user-facing `message`. When Omni names
+  an instrument only by UUID, Rust looks up its symbol (`GET /v1/instruments/{id}`). It
+  never sends, cancels or replaces anything (SAFETY.md S-13).
+- **Account scoping (as built).** Every polled response is recorded under the account
+  selected when it was sent, and so is its stored copy. `omni_action_to_drafts` refuses
+  (`validation` "This Omni suggestion isn't for the selected account. Ask Omni again.")
+  a response stored under another account. When the response is no longer in memory (the
+  last 200 are kept) Rust re-reads it with `GET …/responses/{id}` and accepts it only if
+  its `thread_id` is one of the selected account's threads (`GET …/threads?account_id=`,
+  latest 100; the response itself names no account); otherwise the same refusal. That
+  re-read is cached only if nothing was cleared meanwhile; if the session changed during
+  it, the call is refused ("The session changed. Ask Omni again.") and nothing is cached.
+  A result computed while the account changed is refused too. Rust drops every active poll and the
+  whole response store when the selected account changes, when the session leaves
+  `Connected` (forget/disconnect, lock, 401, needs passphrase) and when an API key is
+  pasted (`connect_account`); a poll in flight at that moment is discarded (nothing stored
+  or emitted). The session check and the clear happen under one lock, and every event
+  (including time-limit give-ups) is emitted under the poller's lock after a generation
+  check, so no event can follow a clear. The UI keys Omni threads, messages, live turns and drafts by account, drops
+  `omni-response` events whose `accountId` isn't the selected account, starts a turn from
+  an event that beat the `omni_send` result only while this dock has a send in flight
+  for that account (at most one early turn per pending send), and on every
+  account switch and every `session-changed` resets the dock (`useOmniStore.reset()`) and
+  removes every `["omni", …]` query.
 
 ### `commands/alerts.rs`
 `list_alerts() → AlertRule[]`, `save_alert(rule: AlertRuleInput) → AlertRule`,
@@ -276,13 +341,27 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `market-data` | `{ at: string; snapshots: MarketDataSnapshot[] }` | quote poller | `queryClient.setQueryData(['snapshot', id], …)` per snapshot. |
 | `position-update` | `{ at: string; balances: AccountBalances; positions: Position[] }` | portfolio poller | Update `['balances']`, `['positions']`. |
 | `order-update` | `{ at: string; accountId: number; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller (2 s while orders are open, else 30 s); reconciliation (on every unknown-order state change, for the selected account). Both build the same payload. `unknown` lists the account's `checking` and `not_found` rows and rows `found` in the last 5 min; `dismissed`/`resubmitted` rows are never listed. | Update `['orders','open',accountId]`, `['executions','today',accountId]` (fills since New York midnight), `['orders','unknown',accountId]`; announce status changes in the live region; invalidate `['orders','all',accountId]` when the open set changed. `accountId` keys the cache even when `open` is empty. |
-| `omni-response` | `{ responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string }` | Omni poller | Render parts; when `final` stop spinner. |
+| `omni-response` | `{ accountId: number; responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string; error?: { code: string; message: string } }` | Omni poller | Render parts; when `final` stop spinner. If `error` is present (only on a `final` event), show `error.message` (already a user-facing sentence). |
 | `market-status` | `{ at: string; isOpen: boolean; session: 'overnight'\|'pre_market'\|'regular'\|'after_hours'\|null; nextChange?: string }` | clock poller | Top-bar status; poll pacing. |
 | `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |
 | `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string }` | every poller | Status bar. |
 | `rate-limited` | `{ until: string }` | client | Banner. |
 | `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine | Highlight row, live region. (OS notification is sent from Rust.) |
 | `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+
+`omni-response` details (as built, Phase 4): emitted to the `main` window only.
+`accountId` is the account the response was sent for; the UI ignores events for any other
+account. `parts` are the API's parts unchanged (snake_case); the UI checks every part at
+runtime and skips malformed ones. Polls at 1 s, then ×1.5 up to 5 s; an event is emitted only when status,
+parts or `continuedInResponseId` changed, plus always for the final one. `steered` /
+`merged` with a continuation → `final: false` and `continuedInResponseId` set; events for
+the continuation's `responseId` follow at once (same `threadId`). An unknown API status is
+terminal and arrives as `"other"`. The 15-minute limit never counts paused time: pollers
+pause only while the session isn't connected, and that clears every Omni poll. `error` codes: `execution_interrupted` (message "Omni was
+interrupted. Send your message again."), any other API failure code (message "Omni couldn't
+finish that answer. Try again."), `unavailable` (the response can't be read any more: 4xx,
+or a continuation loop; status `failed`), `timeout` (still not final after 15 min; polling
+stops; status `failed` if it was still running).
 
 The UI must call `unlisten()` for every `listen()` on unmount (wrap in a `useTauriEvent`
 hook in `src/lib/events.ts`).

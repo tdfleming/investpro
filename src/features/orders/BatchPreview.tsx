@@ -114,12 +114,22 @@ function Summary({ children }: { children: string }) {
   );
 }
 
-function PreviewRow({ entry }: { entry: PreviewEntry }) {
+/** SAFETY.md §6: Omni-originated drafts carry a small "From Omni" badge. */
+export const FROM_OMNI = "From Omni";
+
+function FromOmniBadge() {
+  return <Badge tone="info">{FROM_OMNI}</Badge>;
+}
+
+function PreviewRow({ entry, fromOmni }: { entry: PreviewEntry; fromOmni: boolean }) {
   return (
     <li className="flex items-start gap-3 py-2" data-testid="preview-row">
       {entry.ok ? <Badge tone="gain">READY</Badge> : <Badge tone="loss">REJECTED</Badge>}
       <div className="flex min-w-0 flex-col gap-0.5">
-        <Summary>{entry.summary}</Summary>
+        <div className="flex flex-wrap items-center gap-2">
+          <Summary>{entry.summary}</Summary>
+          {fromOmni && <FromOmniBadge />}
+        </div>
         {entry.ok ? (
           <>
             <span className="text-[12px] text-text-2">{readyNote(entry)}</span>
@@ -222,6 +232,9 @@ export function BatchPreview() {
   const rejected = preview?.rejectedCount ?? 0;
   const entries = (preview?.entries ?? []).filter((e) => e.ok || !hideRejected);
   const expired = status === "expired";
+  const omniDraftIds = new Set(
+    batch.filter((b) => b.draft.source === "omni").map((b) => b.draft.draftId),
+  );
 
   const submitDisabled = !showPreview || expired || !liveOn || ready === 0 || submitting;
   const submitReason = !showPreview
@@ -333,7 +346,7 @@ export function BatchPreview() {
         {showPreview ? (
           <ul aria-label="Preview" className="flex flex-col divide-y divide-line-soft">
             {entries.map((e) => (
-              <PreviewRow key={e.clientOrderId} entry={e} />
+              <PreviewRow key={e.clientOrderId} entry={e} fromOmni={omniDraftIds.has(e.draftId)} />
             ))}
           </ul>
         ) : batch.length > 0 ? (
@@ -348,6 +361,11 @@ export function BatchPreview() {
                   data-testid="batch-row"
                 >
                   <div className="flex min-w-0 flex-col gap-0.5">
+                    {item.draft.source === "omni" && (
+                      <span className="self-start">
+                        <FromOmniBadge />
+                      </span>
+                    )}
                     {lines.map((line, i) => (
                       <Summary key={i}>{line}</Summary>
                     ))}

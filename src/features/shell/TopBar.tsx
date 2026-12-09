@@ -1,9 +1,45 @@
+import { useEffect, useRef } from "react";
 import logoUrl from "../../assets/logo.svg";
 import { SearchBox } from "../market/SearchBox";
+import { useOmniStore } from "../omni/omniStore";
 import { CancelAllButton } from "../orders/CancelAllButton";
 import { AccountPicker } from "./AccountPicker";
 import { LiveToggle } from "./LiveToggle";
 import { MarketStatus } from "./MarketStatus";
+
+/** "✦" icon button; focus comes back here when the dock closes. */
+function OmniToggle() {
+  const open = useOmniStore((s) => s.open);
+  const toggle = useOmniStore((s) => s.toggle);
+  const ref = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    const dock = document.getElementById("omni-dock");
+    if (wasOpen.current && !open && (!dock || !dock.isConnected)) {
+      const active = document.activeElement;
+      if (active === null || active === document.body) ref.current?.focus();
+    }
+    wasOpen.current = open;
+  }, [open]);
+  return (
+    <button
+      ref={ref}
+      type="button"
+      aria-label="Open Omni AI"
+      aria-expanded={open}
+      aria-controls="omni-dock"
+      title="Omni AI (⌘J / Ctrl+J)"
+      onClick={toggle}
+      className={
+        open
+          ? "flex h-8 w-8 items-center justify-center rounded-sm border border-accent bg-accent-soft text-[14px] text-accent-text"
+          : "flex h-8 w-8 items-center justify-center rounded-sm border border-line bg-s2 text-[14px] text-accent-text hover:bg-s3"
+      }
+    >
+      <span aria-hidden="true">✦</span>
+    </button>
+  );
+}
 
 export function TopBar() {
   return (
@@ -34,16 +70,8 @@ export function TopBar() {
         {/* Cancel all kill switch with the open-order count (UI_SPEC §4; Rust raises the native dialog) */}
         <CancelAllButton />
 
-        {/* Omni AI dock button placeholder (enabled in Phase 4) */}
-        <button
-          type="button"
-          disabled
-          aria-label="Open Omni AI"
-          title="Omni AI arrives in Phase 4"
-          className="flex h-8 w-8 cursor-not-allowed items-center justify-center rounded-sm border border-line bg-s2 text-[14px] text-accent-text opacity-60"
-        >
-          ✦
-        </button>
+        {/* Omni AI dock toggle (UI_SPEC §4, §5.8; ⌘J / Ctrl+J) */}
+        <OmniToggle />
       </div>
     </header>
   );

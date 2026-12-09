@@ -8,7 +8,7 @@
 // replace (never retried). Values stay strings (CLAUDE.md rule 3).
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Button, Callout, Card, Field, NumberInput, Segmented } from "../../components";
+import { Badge, Button, Callout, Card, Field, NumberInput, Segmented } from "../../components";
 import { announce } from "../../lib/announce";
 import { fmtClientId } from "../../lib/format";
 import { previewReplace, submitReplace } from "../../lib/ipc";
@@ -39,14 +39,17 @@ type Values = {
   limitOffset: string;
 };
 
-function initialValues(o: Order): Values {
+/** The order's current values, with any Omni-suggested changes (SAFETY.md §6) on top. */
+export function initialValues(o: Order, suggested?: ReplaceChanges | null): Values {
+  const s = suggested ?? {};
+  const offsetType = s.trailingOffsetType ?? o.trailing_offset_type;
   return {
-    quantity: o.quantity,
-    limitPrice: o.limit_price ?? "",
-    stopPrice: o.stop_price ?? "",
-    trailingOffset: o.trailing_offset ?? "",
-    trailingOffsetType: o.trailing_offset_type === "BPS" ? "BPS" : "PRICE",
-    limitOffset: o.limit_offset ?? "",
+    quantity: s.quantity ?? o.quantity,
+    limitPrice: s.limitPrice ?? o.limit_price ?? "",
+    stopPrice: s.stopPrice ?? o.stop_price ?? "",
+    trailingOffset: s.trailingOffset ?? o.trailing_offset ?? "",
+    trailingOffsetType: offsetType === "BPS" ? "BPS" : "PRICE",
+    limitOffset: s.limitOffset ?? o.limit_offset ?? "",
   };
 }
 
@@ -75,8 +78,14 @@ export function replaceChanges(o: Order, v: Values): ReplaceChanges {
 /** Errors after which the token is still worth keeping (nothing can have been sent). */
 const NOTHING_SENT = ["cancelled_by_user", "blocked", "validation", "not_connected"];
 
-/** Mount with `key={order.id}` so another target starts from its own values. */
-export function ReplaceTicket({ order }: { order: Order }) {
+export type ReplaceTicketProps = {
+  order: Order;
+  /** Omni's suggested values (PREFILL_ORDER MODIFY). They only pre-fill the form. */
+  suggested?: ReplaceChanges | null;
+};
+
+/** Mount with a `key` that changes per target so another target starts from its own values. */
+export function ReplaceTicket({ order, suggested }: ReplaceTicketProps) {
   const uid = useId();
   const fid = (name: string) => `${uid}-${name}`;
   const closeReplace = useTicketStore((s) => s.closeReplace);
@@ -85,7 +94,7 @@ export function ReplaceTicket({ order }: { order: Order }) {
   const open = useOpenOrders(accountId);
   const stillOpen = open.data === undefined || open.data.some((o) => o.id === order.id);
 
-  const [values, setValues] = useState<Values>(() => initialValues(order));
+  const [values, setValues] = useState<Values>(() => initialValues(order, suggested));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<ReplacePreview | null>(null);
   const [expired, setExpired] = useState(false);
@@ -195,6 +204,11 @@ export function ReplaceTicket({ order }: { order: Order }) {
         className="flex flex-col gap-4"
       >
         <div className="flex flex-col gap-1">
+          {suggested && (
+            <Badge tone="info" className="self-start">
+              From Omni
+            </Badge>
+          )}
           <OrderText order={order} />
           <span
             className="font-num text-[12px] text-muted tabular-nums"

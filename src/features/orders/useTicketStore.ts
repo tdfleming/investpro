@@ -12,6 +12,7 @@ import type {
   OrderDraft,
   PlannedOrder,
   PreviewResult,
+  ReplaceChanges,
   Side,
 } from "../../lib/types";
 
@@ -64,6 +65,13 @@ type TicketStore = {
   draftErrors: DraftFieldErrors;
   /** The open order the ticket is replacing (UI_SPEC §5.4 "Replace order" mode), if any. */
   replaceTarget: Order | null;
+  /**
+   * Values suggested by Omni (PREFILL_ORDER MODIFY, SAFETY.md §6) for the replace form.
+   * They only pre-fill it: the user still previews and confirms the replace.
+   */
+  replaceSuggested: ReplaceChanges | null;
+  /** Bumped on every openReplace so the replace form restarts from the new values. */
+  replaceNonce: number;
   /** "Remove rejected" hides rejected rows; only READY orders are ever sent anyway. */
   hideRejected: boolean;
   /** Pending request from another screen; `nonce` changes on every request. */
@@ -81,7 +89,7 @@ type TicketStore = {
   setPreviewFor: (previewed: readonly BatchItem[], preview: PreviewResult) => boolean;
   /** Splits a `preview_batch` validation error's `details` onto the batch rows. */
   setDraftErrors: (details: Record<string, string> | undefined) => void;
-  openReplace: (order: Order) => void;
+  openReplace: (order: Order, suggested?: ReplaceChanges) => void;
   closeReplace: () => void;
   /** Marks the preview expired. With a token, only if it is the current preview's token. */
   expirePreview: (token?: string) => void;
@@ -125,6 +133,8 @@ const INITIAL = {
   previewOrigin: "batch" as PreviewOrigin,
   draftErrors: {} as DraftFieldErrors,
   replaceTarget: null as Order | null,
+  replaceSuggested: null as ReplaceChanges | null,
+  replaceNonce: 0,
   hideRejected: false,
   prefill: null,
 };
@@ -166,9 +176,14 @@ export const useTicketStore = create<TicketStore>((set, get) => ({
 
   setDraftErrors: (details) => set({ draftErrors: splitDraftErrors(details) }),
 
-  openReplace: (order) => set({ replaceTarget: order }),
+  openReplace: (order, suggested) =>
+    set((s) => ({
+      replaceTarget: order,
+      replaceSuggested: suggested ?? null,
+      replaceNonce: s.replaceNonce + 1,
+    })),
 
-  closeReplace: () => set({ replaceTarget: null }),
+  closeReplace: () => set({ replaceTarget: null, replaceSuggested: null }),
 
   setPreviewFor: (previewed, preview) => {
     // Every batch change replaces the array, so identity means "unchanged".

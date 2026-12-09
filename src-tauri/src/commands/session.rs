@@ -24,6 +24,8 @@ pub async fn connect_account(
     key: String,
     state: State<'_, AppState>,
 ) -> Result<SessionState, AppError> {
+    // A pasted key is a new session for Omni too: drop its polls and stored answers.
+    state.omni.clear();
     crate::session::connect_with_new_key(
         &state.session,
         &state.live,
