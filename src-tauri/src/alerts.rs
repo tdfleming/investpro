@@ -28,6 +28,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -881,10 +882,17 @@ impl AlertService {
 // "Alerts paused" notification (tray mode)
 // ---------------------------------------------------------------------------------------
 
-/// Body of the one OS notification sent when alerts stop being checked in the background.
+/// Body of the "Alerts paused" OS notification when the session stopped (401, lock, …).
 pub const PAUSED_MESSAGE: &str = "Alerts paused: reconnect InvestPro";
-/// Its title.
+/// Body when ClearStreet's rate limit stopped polling (nothing for the user to do).
+pub const PAUSED_RATE_LIMIT_MESSAGE: &str =
+    "Alerts paused: ClearStreet rate limit. InvestPro will retry.";
+/// Title of both.
 pub const PAUSED_TITLE: &str = "InvestPro";
+/// At most one "Alerts paused" notification per this long, whatever the episodes.
+pub const PAUSED_NOTIFY_GAP: Duration = Duration::from_secs(30 * 60);
+/// A 429 episode ends only after polls have succeeded for this long.
+pub const RATE_LIMIT_HEALTHY_FOR: Duration = Duration::from_secs(3 * 60);
 
 /// Why alert checking stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -895,24 +903,41 @@ pub enum PauseReason {
     RateLimited,
 }
 
+impl PauseReason {
+    /// The notification body for this reason.
+    pub fn message(self) -> &'static str {
+        match self {
+            PauseReason::Session => PAUSED_MESSAGE,
+            PauseReason::RateLimited => PAUSED_RATE_LIMIT_MESSAGE,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct PauseState {
     paused: Option<PauseReason>,
+    /// This episode has notified.
     notified: bool,
+    /// First success of the current run of successful polls during a 429 episode.
+    healthy_since: Option<Instant>,
+    /// Last notification sent (any episode), for [`PAUSED_NOTIFY_GAP`].
+    last_sent: Option<Instant>,
 }
 
-/// Sends **one** "Alerts paused: reconnect InvestPro" OS notification per pause episode
-/// while InvestPro runs hidden in tray mode (nobody sees the window's banners then). An
-/// episode starts when checking stops for a session reason or a 429 back-off and ends when
-/// polling resumes (session `Connected`; for a 429, also the next successful poll). The
-/// `notify` callback (wired in `lib.rs`) respects `notificationsAlerts`.
+/// Sends **one** "Alerts paused" OS notification per pause episode while InvestPro runs
+/// hidden in tray mode (nobody sees the window's banners then), and never more than one
+/// per [`PAUSED_NOTIFY_GAP`]. An episode starts when checking stops for a session reason
+/// or a 429 back-off; it ends when the session is `Connected` again, or (429) after polls
+/// have succeeded for [`RATE_LIMIT_HEALTHY_FOR`]. The `notify` callback (wired in
+/// `lib.rs`) gets the reason (its wording differs) and respects `notificationsAlerts`.
+/// Times are passed in so tests control the clock.
 pub struct AlertsPauseNotifier {
     state: Mutex<PauseState>,
-    notify: Arc<dyn Fn() + Send + Sync>,
+    notify: Arc<dyn Fn(PauseReason) + Send + Sync>,
 }
 
 impl AlertsPauseNotifier {
-    pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn new(notify: Arc<dyn Fn(PauseReason) + Send + Sync>) -> Self {
         Self {
             state: Mutex::new(PauseState::default()),
             notify,
@@ -920,68 +945,88 @@ impl AlertsPauseNotifier {
     }
 
     fn lock(&self) -> MutexGuard<'_, PauseState> {
-        // Two plain fields; a poisoned lock is still consistent.
+        // Plain fields; a poisoned lock is still consistent.
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Checking stopped (or is still stopped) for `reason`. `hidden`: the window is hidden
-    /// in tray mode ([`PollerHub::runs_hidden`]). Notifies once per episode.
-    pub fn paused(&self, reason: PauseReason, hidden: bool) {
+    /// in tray mode ([`PollerHub::runs_hidden`]).
+    pub fn paused(&self, reason: PauseReason, hidden: bool, now: Instant) {
         let send = {
             let mut st = self.lock();
             // A session pause outranks a 429 one (only `Connected` ends it).
             if st.paused != Some(PauseReason::Session) {
                 st.paused = Some(reason);
             }
-            Self::take_send(&mut st, hidden)
+            st.healthy_since = None;
+            Self::take_send(&mut st, hidden, now)
         };
-        if send {
-            (self.notify)();
+        if let Some(reason) = send {
+            (self.notify)(reason);
         }
     }
 
     /// The window was just hidden to the tray: if checking is already stopped and this
     /// episode hasn't notified yet, notify now.
-    pub fn window_hidden(&self, hidden: bool) {
+    pub fn window_hidden(&self, hidden: bool, now: Instant) {
         let send = {
             let mut st = self.lock();
-            st.paused.is_some() && Self::take_send(&mut st, hidden)
+            if st.paused.is_some() {
+                Self::take_send(&mut st, hidden, now)
+            } else {
+                None
+            }
         };
-        if send {
-            (self.notify)();
+        if let Some(reason) = send {
+            (self.notify)(reason);
         }
     }
 
-    fn take_send(st: &mut PauseState, hidden: bool) -> bool {
-        if hidden && !st.notified {
+    fn take_send(st: &mut PauseState, hidden: bool, now: Instant) -> Option<PauseReason> {
+        let gap_ok = st
+            .last_sent
+            .is_none_or(|last| now.saturating_duration_since(last) >= PAUSED_NOTIFY_GAP);
+        if hidden && !st.notified && gap_ok {
             st.notified = true;
-            true
+            st.last_sent = Some(now);
+            st.paused
         } else {
-            false
+            None
         }
     }
 
     /// Every session state change: `Connected` ends the episode; anything else is a
     /// session pause.
-    pub fn observe_session(&self, state: &SessionState, hidden: bool) {
+    pub fn observe_session(&self, state: &SessionState, hidden: bool, now: Instant) {
         match state {
             SessionState::Connected { .. } => self.resumed(),
-            _ => self.paused(PauseReason::Session, hidden),
+            _ => self.paused(PauseReason::Session, hidden, now),
         }
     }
 
-    /// A quote or portfolio poll succeeded: ends a 429 episode (a session episode only
-    /// ends on `Connected`; a late in-flight result must not end it).
-    pub fn poll_succeeded(&self) {
+    /// A quote or portfolio poll succeeded. Ends a 429 episode once polls have succeeded
+    /// for [`RATE_LIMIT_HEALTHY_FOR`] (a session episode only ends on `Connected`; a late
+    /// in-flight result must not end it).
+    pub fn poll_succeeded(&self, now: Instant) {
         let mut st = self.lock();
-        if st.paused == Some(PauseReason::RateLimited) {
-            *st = PauseState::default();
+        if st.paused != Some(PauseReason::RateLimited) {
+            return;
+        }
+        let since = *st.healthy_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= RATE_LIMIT_HEALTHY_FOR {
+            st.paused = None;
+            st.notified = false;
+            st.healthy_since = None;
         }
     }
 
-    /// Polling resumed: the episode is over and the next pause may notify again.
+    /// Polling resumed (session `Connected`): the episode is over. The 30-minute cap on
+    /// notifications still applies.
     pub fn resumed(&self) {
-        *self.lock() = PauseState::default();
+        let mut st = self.lock();
+        st.paused = None;
+        st.notified = false;
+        st.healthy_since = None;
     }
 }
 
@@ -1886,66 +1931,103 @@ mod tests {
 
     // --- "Alerts paused" notifier ---------------------------------------------------
 
-    fn notifier() -> (AlertsPauseNotifier, Arc<Mutex<usize>>) {
-        let count = Arc::new(Mutex::new(0));
-        let c = count.clone();
-        let n = AlertsPauseNotifier::new(Arc::new(move || *c.lock().expect("lock") += 1));
-        (n, count)
+    fn notifier() -> (AlertsPauseNotifier, Arc<Mutex<Vec<PauseReason>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let c = sent.clone();
+        let n = AlertsPauseNotifier::new(Arc::new(move |r| c.lock().expect("lock").push(r)));
+        (n, sent)
     }
 
-    fn sent(count: &Arc<Mutex<usize>>) -> usize {
-        *count.lock().expect("lock")
+    fn sent(s: &Arc<Mutex<Vec<PauseReason>>>) -> Vec<PauseReason> {
+        s.lock().expect("lock").clone()
+    }
+
+    fn mins(base: Instant, m: u64) -> Instant {
+        base + Duration::from_secs(m * 60)
     }
 
     #[test]
     fn paused_notification_is_sent_once_per_episode_and_only_when_hidden() {
-        let (n, count) = notifier();
+        let (n, s) = notifier();
+        let t0 = Instant::now();
         // Window visible: banners cover it, no notification.
-        n.observe_session(&SessionState::Expired, false);
-        assert_eq!(sent(&count), 0);
+        n.observe_session(&SessionState::Expired, false, t0);
+        assert!(sent(&s).is_empty());
         n.resumed();
 
-        // Hidden in tray mode: a 401 sends one; more pause signals in the same episode
-        // (lock, 429, repeated states) send nothing more.
-        n.observe_session(&SessionState::Expired, true);
-        n.observe_session(&SessionState::Locked, true);
-        n.paused(PauseReason::RateLimited, true);
-        assert_eq!(sent(&count), 1);
+        // Hidden: a 401 sends one; more signals in the same episode send nothing.
+        n.observe_session(&SessionState::Expired, true, t0);
+        n.observe_session(&SessionState::Locked, true, mins(t0, 40));
+        n.paused(PauseReason::RateLimited, true, mins(t0, 41));
+        assert_eq!(sent(&s), [PauseReason::Session]);
 
         // A late successful poll doesn't end a session episode.
-        n.poll_succeeded();
-        n.observe_session(&SessionState::Expired, true);
-        assert_eq!(sent(&count), 1);
+        n.poll_succeeded(mins(t0, 42));
+        n.poll_succeeded(mins(t0, 50));
+        n.observe_session(&SessionState::Expired, true, mins(t0, 51));
+        assert_eq!(sent(&s).len(), 1);
 
-        // Reconnected: the next pause is a new episode.
-        n.observe_session(&connected(19816), true);
-        n.observe_session(&SessionState::NoKey, true);
-        assert_eq!(sent(&count), 2);
+        // Reconnected: the next pause is a new episode (30 min after the last one).
+        n.observe_session(&connected(19816), true, mins(t0, 52));
+        n.observe_session(&SessionState::NoKey, true, mins(t0, 53));
+        assert_eq!(sent(&s), [PauseReason::Session, PauseReason::Session]);
+        assert_eq!(
+            PauseReason::Session.message(),
+            "Alerts paused: reconnect InvestPro"
+        );
     }
 
     #[test]
-    fn rate_limit_episode_ends_on_the_next_successful_poll() {
-        let (n, count) = notifier();
-        n.paused(PauseReason::RateLimited, true);
-        n.paused(PauseReason::RateLimited, true);
-        assert_eq!(sent(&count), 1);
-        n.poll_succeeded();
-        n.paused(PauseReason::RateLimited, true);
-        assert_eq!(sent(&count), 2);
+    fn at_most_one_paused_notification_per_30_minutes() {
+        let (n, s) = notifier();
+        let t0 = Instant::now();
+        n.observe_session(&SessionState::Expired, true, t0);
+        n.observe_session(&connected(19816), true, mins(t0, 1));
+        n.observe_session(&SessionState::Expired, true, mins(t0, 2));
+        assert_eq!(sent(&s).len(), 1, "new episode within 30 min: held back");
+        // Same episode, once the 30 minutes have passed: this episode may notify now.
+        n.observe_session(&SessionState::Expired, true, mins(t0, 30));
+        assert_eq!(sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn rate_limit_wording_and_episode_ends_only_after_a_healthy_spell() {
+        let (n, s) = notifier();
+        let t0 = Instant::now();
+        n.paused(PauseReason::RateLimited, true, t0);
+        assert_eq!(sent(&s), [PauseReason::RateLimited]);
+        assert_eq!(
+            PauseReason::RateLimited.message(),
+            "Alerts paused: ClearStreet rate limit. InvestPro will retry."
+        );
+        // One good poll, then another 429: still the same episode.
+        n.poll_succeeded(mins(t0, 31));
+        n.paused(PauseReason::RateLimited, true, mins(t0, 32));
+        assert_eq!(sent(&s).len(), 1);
+        // Healthy for 3 minutes: the episode ends; the next 429 notifies again.
+        n.poll_succeeded(mins(t0, 33));
+        n.poll_succeeded(mins(t0, 35));
+        n.poll_succeeded(mins(t0, 36));
+        n.paused(PauseReason::RateLimited, true, mins(t0, 37));
+        assert_eq!(
+            sent(&s),
+            [PauseReason::RateLimited, PauseReason::RateLimited]
+        );
     }
 
     #[test]
     fn hiding_while_already_paused_notifies_once() {
-        let (n, count) = notifier();
-        n.observe_session(&SessionState::Locked, false);
-        n.window_hidden(true);
-        n.window_hidden(true);
-        assert_eq!(sent(&count), 1);
+        let (n, s) = notifier();
+        let t0 = Instant::now();
+        n.observe_session(&SessionState::Locked, false, t0);
+        n.window_hidden(true, t0);
+        n.window_hidden(true, mins(t0, 40));
+        assert_eq!(sent(&s).len(), 1);
 
         // Not paused: hiding sends nothing.
-        let (n, count) = notifier();
-        n.observe_session(&connected(19816), false);
-        n.window_hidden(true);
-        assert_eq!(sent(&count), 0);
+        let (n, s) = notifier();
+        n.observe_session(&connected(19816), false, t0);
+        n.window_hidden(true, t0);
+        assert!(sent(&s).is_empty());
     }
 }

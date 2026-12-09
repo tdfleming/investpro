@@ -110,7 +110,9 @@ pub fn hide_main(window: &tauri::Window) {
     if let Some(state) = window.try_state::<AppState>() {
         on_hidden_to_tray(&state.live, &state.quotes, &state.pollers);
         // Alert checking may already be stopped (locked, 401, 429): say so once.
-        state.alert_pause.window_hidden(state.pollers.runs_hidden());
+        state
+            .alert_pause
+            .window_hidden(state.pollers.runs_hidden(), std::time::Instant::now());
     }
 }
 

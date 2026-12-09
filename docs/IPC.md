@@ -471,12 +471,14 @@ window to the tray also switches live trading off (SAFETY.md §7; `live-trading-
 is emitted); showing it again leaves it off. While hidden in tray mode, when alert
 checking stops because the session leaves `connected` (401 / expired, locked, needs
 passphrase, no key) or the client backs off after a 429, Rust sends **one** OS
-notification (title "InvestPro", body "Alerts paused: reconnect InvestPro"; only when
-`notificationsAlerts` is on) per pause episode; hiding the window while already paused
-sends it too. The episode ends when polling resumes (`connected` again; for a 429, the
-next successful quote / portfolio poll). On macOS
-clicking the Dock icon also shows it again. Off → no icon; closing behaves as before. `update_settings` creates or removes the
-icon at once.
+notification per pause episode (title "InvestPro"; body "Alerts paused: reconnect
+InvestPro" for a session stop, "Alerts paused: ClearStreet rate limit. InvestPro will
+retry." for a 429; only when `notificationsAlerts` is on), and never more than one per
+30 minutes overall. Hiding the window while already paused sends it too. The episode
+ends when the session is `connected` again, or for a 429 once quote / portfolio polls
+have succeeded for 3 minutes. On macOS clicking the Dock icon also shows it again. Off →
+no icon; closing behaves as before. `update_settings` creates or removes the icon at
+once.
 
 ---
 
