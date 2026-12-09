@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::alerts::AlertService;
 use crate::clearstreet::HttpClient;
 use crate::db::Db;
 use crate::omni::poller::OmniPoller;
@@ -37,6 +38,8 @@ pub struct AppState {
     pub quotes: Arc<QuoteSubscriptions>,
     /// Active Omni responses and their stored parts (P4-02, P4-03).
     pub omni: Arc<OmniPoller>,
+    /// Client-side alert rules engine (P5-03).
+    pub alerts: Arc<AlertService>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

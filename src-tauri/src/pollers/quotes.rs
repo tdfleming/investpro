@@ -192,6 +192,12 @@ pub fn set_subscriptions(
     ids: Vec<String>,
 ) -> Result<(), AppError> {
     validate_subscription(owner, &ids)?;
+    // The alerts engine owns its subscription (set from Rust); a view can't replace it.
+    if owner == crate::alerts::QUOTE_OWNER {
+        let mut details = BTreeMap::new();
+        details.insert("owner".to_string(), "This owner is reserved.".to_string());
+        return Err(AppError::validation(details));
+    }
     if subs.set(owner, ids) {
         hub.trigger(PollerKind::Quotes);
     }
@@ -543,6 +549,13 @@ mod tests {
         let calls_before = h.api.calls().len();
         advance(Duration::from_secs(600)).await;
         assert_eq!(h.api.calls().len(), calls_before);
+
+        // The alerts engine's owner can't be set or cleared from the UI.
+        h.subs.set(crate::alerts::QUOTE_OWNER, ids(&["AAPL-ID"]));
+        let err = set_subscriptions(&h.subs, &h.hub, crate::alerts::QUOTE_OWNER, vec![])
+            .expect_err("reserved owner");
+        assert_eq!(err.kind, crate::error::ErrorKind::Validation);
+        assert_eq!(h.subs.union(), ids(&["AAPL-ID"]));
     }
 
     #[tokio::test(start_paused = true)]

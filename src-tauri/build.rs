@@ -62,6 +62,9 @@ const COMMANDS: &[&str] = &[
     "omni_cancel",
     "omni_feedback",
     "omni_action_to_drafts",
+    "list_alerts",
+    "save_alert",
+    "delete_alert",
 ];
 
 fn main() {

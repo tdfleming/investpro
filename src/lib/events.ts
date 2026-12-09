@@ -5,6 +5,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
   AccountBalances,
+  AlertFiredEvent,
   MarketDataSnapshot,
   OmniResponseEvent,
   OrderUpdate,
@@ -66,7 +67,8 @@ export type TauriEventMap = {
   "market-data": MarketDataEvent;
   /** Open orders, today's fills and unknown-outcome rows for `accountId`. */
   "order-update": OrderUpdate;
-  "alert-fired": { alertId: string; message: string; at: string };
+  /** Alerts engine fired a rule (the OS notification is sent from Rust). */
+  "alert-fired": AlertFiredEvent;
   "preview-invalidated": PreviewInvalidatedEvent;
   /** Omni poller: the response's parts so far; `final` stops the spinner. */
   "omni-response": OmniResponseEvent;

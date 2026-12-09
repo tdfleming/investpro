@@ -2,6 +2,7 @@
 //! call a service function, map errors.
 
 pub mod accounts;
+pub mod alerts;
 pub mod app;
 pub mod live;
 pub mod market;

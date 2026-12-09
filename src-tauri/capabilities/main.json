@@ -1,10 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Main window. Core defaults plus exactly the InvestPro commands from docs/IPC.md. Deliberately NOT granted: dialog (confirm dialogs are raised from Rust so the webview can't fake or skip them, SAFETY.md), notification (sent from Rust by the alerts engine), store (settings go through get_settings/update_settings). For every new command add allow-<command> here, the name in build.rs, and the handler in generate_handler!.",
+  "description": "Main window. The core:default sets except core:tray:default (the tray icon is built from Rust only, tray.rs), plus exactly the InvestPro commands from docs/IPC.md. Deliberately NOT granted: dialog (confirm dialogs are raised from Rust so the webview can't fake or skip them, SAFETY.md), notification (sent from Rust by the alerts engine), store (settings go through get_settings/update_settings). For every new command add allow-<command> here, the name in build.rs, and the handler in generate_handler!.",
   "windows": ["main"],
   "permissions": [
-    "core:default",
+    "core:path:default",
+    "core:event:default",
+    "core:window:default",
+    "core:webview:default",
+    "core:app:default",
+    "core:image:default",
+    "core:resources:default",
+    "core:menu:default",
     "allow-list-accounts",
     "allow-get-balances",
     "allow-get-positions",
@@ -62,6 +69,9 @@
     "allow-omni-send",
     "allow-omni-cancel",
     "allow-omni-feedback",
-    "allow-omni-action-to-drafts"
+    "allow-omni-action-to-drafts",
+    "allow-list-alerts",
+    "allow-save-alert",
+    "allow-delete-alert"
   ]
 }

@@ -228,8 +228,9 @@ curl -s -X POST http://localhost:4011/__mock/reset
 ### Scenarios
 
 `POST /__mock/scenario` takes any subset of
-`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true, "omni": "auto" | "modify" | "cancel" | "open_chart" | "open_screener" | "steered" | "interrupted" }`
-(`omni` is described under [Omni AI](#omni-ai-stateful-mockomnimjs)).
+`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true, "omni": "auto" | "modify" | "cancel" | "open_chart" | "open_screener" | "steered" | "interrupted", "prices": "static" | "ramp_up" | "ramp_down" }`
+(`omni` is described under [Omni AI](#omni-ai-stateful-mockomnimjs), `prices` under
+[Moving prices](#moving-prices-alerts-mockpricesmjs)).
 Values persist until changed or reset. Unknown keys/values → 400 and nothing changes.
 
 | Scenario                        | `POST /orders` / `POST /positions/instructions` behaviour                                                                                                         |
@@ -262,6 +263,34 @@ averaged, or removed at zero). Balances are not changed.
 curl -s -X POST http://localhost:4011/__mock/fill -d '{"client_order_id":"cli-1","quantity":"4"}' | jq
 curl -s -X POST http://localhost:4011/__mock/fill -d '{"client_order_id":"cli-1"}' | jq
 curl -s -H 'Authorization: Bearer test' http://localhost:4011/v1/accounts/19816/executions | jq
+```
+
+### Moving prices (alerts, `mock/prices.mjs`)
+
+Seeded snapshots are static by default. To make a price alert fire (Phase 5 done-when):
+
+- `prices: "ramp_up"` / `"ramp_down"`: every `GET /v1/market-data/snapshot?instrument_ids=…`
+  first moves each requested seeded **stock** by 1 % of its previous close (at least one
+  cent). AAPL (last `210.12`, previous close `208.10`) goes `212.20`, `214.28`, `216.36`, …
+  one step per quote poll (every 3 s with the market open, 60 s closed).
+- `POST /__mock/price` with `{ "symbol" | "instrument_id": "...", "price": "215.00" }` sets one
+  stock's price at once (`> 0`, at most 2 decimals; 400 otherwise; 404 for options/unknown).
+
+A move updates the snapshot (`last_trade.price`, quote bid/ask/midpoint, `session.change`,
+`change_percent`, high/low) and every account's position in that instrument
+(`instrument_price`, `market_value`, `unrealized_pnl[_pct]`, `daily_unrealized_pnl[_pct]`), so
+position P&L alerts move too. Option contracts never move. `/__mock/reset` restores the seed
+and sets `prices` back to `static`.
+
+```bash
+# In the app: Alerts → New alert → AAPL, Price above, 214.00. Then:
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"prices":"ramp_up"}'
+# …within a few polls AAPL crosses 214.00: OS notification + highlighted row.
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"prices":"static"}'
+
+# Or jump straight across the line:
+curl -s -X POST http://localhost:4011/__mock/price -d '{"symbol":"AAPL","price":"215.00"}'
+curl -s -X POST http://localhost:4011/__mock/price -d '{"symbol":"AAPL","price":"205.00"}'  # re-arms an every_time rule
 ```
 
 ## Tests
