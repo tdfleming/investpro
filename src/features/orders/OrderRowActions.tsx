@@ -138,23 +138,26 @@ export function UnknownRowActions({ row }: { row: UnknownOrderStatus }) {
   );
 }
 
-/** "Replace" / "Cancel" for one open order. */
-export function OrderRowActions({ order }: { order: Order }) {
-  const openReplace = useTicketStore((s) => s.openReplace);
+/**
+ * The one cancel path for a single order in the UI: `cancel_order` (Rust reads the order,
+ * raises the native "Cancel this order?" dialog, sends one cancel, never retried). The
+ * safe button (`cancelled_by_user`) is not an error. Used by the order rows and by Omni's
+ * "SUGGESTED CANCEL" card.
+ */
+function useCancelOrder(orderId: string, summary: string, disabled: boolean) {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState<AppError | null>(null);
-  const summary = orderSummary(order);
-  const replaceReason = replaceBlockedReason(order);
-  const cancelPending = order.status === "PENDING_CANCEL";
+  const [requested, setRequested] = useState(false);
 
-  async function onCancel() {
-    if (busyRef.current || cancelPending) return;
+  async function cancel() {
+    if (busyRef.current || disabled) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      await cancelOrder(order.id);
+      await cancelOrder(orderId);
+      setRequested(true);
       announce(`Cancel requested for ${summary}.`);
     } catch (e) {
       const err = toAppError(e);
@@ -167,6 +170,64 @@ export function OrderRowActions({ order }: { order: Order }) {
       setBusy(false);
     }
   }
+
+  return { busy, error, requested, cancel };
+}
+
+export type CancelOrderButtonProps = {
+  orderId: string;
+  /** Order line for the accessible name and the announcement, e.g. "BUY 10 TSLA LMT 48.00". */
+  summary: string;
+  /** Visible label. Default "Cancel". */
+  label?: string;
+  /** Why the cancel can't be started (shown as the tooltip); disables the button. */
+  disabledReason?: string;
+};
+
+/**
+ * A single-order cancel button with its error line. Rust raises the native dialog; nothing
+ * is sent unless the user presses its confirm button.
+ */
+export function CancelOrderButton({
+  orderId,
+  summary,
+  label = "Cancel",
+  disabledReason,
+}: CancelOrderButtonProps) {
+  const { busy, error, requested, cancel } = useCancelOrder(
+    orderId,
+    summary,
+    disabledReason !== undefined,
+  );
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={busy || disabledReason !== undefined}
+        title={disabledReason}
+        aria-label={`${label.replace(/…$/, "")} ${summary}`}
+        onClick={() => void cancel()}
+      >
+        {busy ? "Cancelling…" : label}
+      </Button>
+      {requested && (
+        <span role="status" className="text-[12px] text-text-2">
+          Cancel requested.
+        </span>
+      )}
+      {error && <ActionError error={error} />}
+    </div>
+  );
+}
+
+/** "Replace" / "Cancel" for one open order. */
+export function OrderRowActions({ order }: { order: Order }) {
+  const openReplace = useTicketStore((s) => s.openReplace);
+  const summary = orderSummary(order);
+  const replaceReason = replaceBlockedReason(order);
+  const cancelPending = order.status === "PENDING_CANCEL";
+  const { busy, error, cancel: onCancel } = useCancelOrder(order.id, summary, cancelPending);
 
   return (
     <div className="flex flex-col items-start gap-1">

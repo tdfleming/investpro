@@ -655,3 +655,166 @@ export type OrderUpdate = {
   recentExecutions: Execution[];
   unknown: UnknownOrderStatus[];
 };
+
+// ---- Omni AI (IPC.md `commands/omni.rs`, `omni-response`) ----
+// API objects passed through unchanged keep the API's snake_case. Shapes follow the spec
+// (`Thread`, `Message`, `ResponseContentPart`, `StructuredAction`) and Rust
+// `clearstreet::models::omni`. Prices and quantities stay strings.
+
+/** Result of `omni_entitlement_status` (code `omni.account_data`, selected account). */
+export type OmniEntitlementStatus = { enabled: boolean };
+
+/** Spec `EntitlementAgreementResource`. `document_content` is plain text. */
+export type EntitlementAgreement = {
+  agreement_id: string;
+  /** e.g. "omni_account_data_access"; sent back to `omni_enable`. */
+  agreement_key: string;
+  version: number;
+  title: string;
+  document_content: string;
+  document_sha256: string;
+  entitlement_codes: string[];
+};
+
+/** Spec `Thread`. */
+export type OmniThread = {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Spec `ResponseStatus`. Unknown values arrive as "other" (Rust `#[serde(other)]`). */
+export type OmniResponseStatus =
+  "queued" | "running" | "succeeded" | "failed" | "canceled" | "steered" | "merged" | "other";
+
+/** Spec `ErrorStatus`. `code == "execution_interrupted"` means "send again". */
+export type OmniError = { code: string; message: string; details?: unknown };
+
+/** One order of a PREFILL_ORDER NEW action (spec `NewOrderRequest` + `item_id`). */
+export type PrefillNewOrder = {
+  symbol?: string | null;
+  instrument_id?: string | null;
+  side: Side | "OTHER";
+  quantity: string;
+  order_type: OrderType | "OTHER";
+  time_in_force: Tif | "OTHER";
+  limit_price?: string | null;
+  stop_price?: string | null;
+  trailing_offset?: string | null;
+  trailing_offset_type?: TrailingOffsetType | "OTHER" | null;
+  limit_offset?: string | null;
+  extended_hours?: boolean | null;
+  item_id?: string | null;
+};
+
+/** One order of a PREFILL_ORDER MODIFY action (spec `ReplaceOrderRequest` + ids). */
+export type PrefillModifyOrder = {
+  account_id?: number | null;
+  order_id: string;
+  quantity?: string | null;
+  limit_price?: string | null;
+  stop_price?: string | null;
+  trailing_offset?: string | null;
+  trailing_offset_type?: TrailingOffsetType | "OTHER" | null;
+  limit_offset?: string | null;
+  item_id?: string | null;
+};
+
+/** One order of a PREFILL_ORDER CANCEL action. */
+export type PrefillCancelOrder = {
+  account_id: number;
+  order_id: string;
+  item_id?: string | null;
+};
+
+/** Spec `PrefillOrderAction`, tagged by `action_type`. All three only fill in forms (S-13). */
+export type PrefillOrderAction =
+  | { action_type: "NEW"; orders: PrefillNewOrder[] }
+  | { action_type: "MODIFY"; orders: PrefillModifyOrder[] }
+  | { action_type: "CANCEL"; orders: PrefillCancelOrder[] };
+
+/** Spec `OpenChartAction`. `timeframe` is a range ("1D", "1M", "1Y", …). */
+export type OpenChartAction = {
+  symbol: string;
+  timeframe?: string | null;
+  item_id?: string | null;
+  extras?: unknown;
+};
+
+/** Spec `OpenEntitlementConsentAction`. */
+export type OpenEntitlementConsentAction = {
+  account_ids: number[];
+  agreement_key: string;
+  entitlement_codes: string[];
+  reason: string;
+  item_id?: string | null;
+};
+
+/** Spec `StructuredAction`: an object keyed by the action name. */
+export type OmniStructuredAction =
+  | { prefill_order: PrefillOrderAction }
+  | { open_chart: OpenChartAction }
+  | { open_screener: Record<string, unknown> }
+  | { open_entitlement_consent: OpenEntitlementConsentAction };
+
+/** Spec `StructuredActionPart` (without the `type` tag). */
+export type StructuredActionPart = {
+  action_id: string;
+  action: OmniStructuredAction;
+  clicked: boolean;
+  clicked_item_ids?: string[];
+  item_id?: string | null;
+};
+
+/**
+ * Spec `ResponseContentPart`, tagged by `type`. Chart, suggested-action and custom
+ * payloads are not rendered yet; any other type is ignored.
+ */
+export type ResponseContentPart =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thoughts: string[] }
+  | ({ type: "structured_action" } & StructuredActionPart)
+  | { type: "chart" | "suggested_actions" | "custom"; payload: unknown }
+  | { type: "unknown" };
+
+export type OmniMessageRole = "USER" | "ASSISTANT" | "OTHER";
+export type OmniMessageOutcome =
+  "completed" | "errored" | "canceled" | "steered" | "merged" | "other";
+
+/** Spec `Message` (thread history). */
+export type OmniMessage = {
+  id: string;
+  thread_id: string;
+  seq: number;
+  role: OmniMessageRole;
+  outcome: OmniMessageOutcome;
+  content: { parts: ResponseContentPart[] };
+  created_at: string;
+  error?: OmniError | null;
+  context?: unknown;
+};
+
+/** Result of `omni_send`. The Omni poller starts for `responseId`. */
+export type OmniSendResult = { threadId: string; responseId: string };
+
+/**
+ * Result of `omni_action_to_drafts` (IPC.md): drafts (`source: 'omni'`) for a PREFILL_ORDER
+ * NEW, or the order ids for MODIFY / CANCEL (SAFETY.md §6).
+ */
+export type OmniActionResult = OrderDraft[] | { kind: "modify" | "cancel"; orderIds: string[] };
+
+/** Payload of the `omni-response` event (IPC.md). `parts` is the response's full list so far. */
+export type OmniResponseEvent = {
+  responseId: string;
+  threadId: string;
+  status: OmniResponseStatus;
+  parts: ResponseContentPart[];
+  final: boolean;
+  continuedInResponseId?: string;
+  /**
+   * Not in IPC.md: read if Rust ever adds it. Without it, a `failed` response is treated
+   * as interrupted ("Omni was interrupted. Send your message again.").
+   */
+  error?: OmniError | null;
+};
