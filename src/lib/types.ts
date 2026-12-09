@@ -676,6 +676,13 @@ export type EntitlementAgreement = {
   entitlement_codes: string[];
 };
 
+/** `omni_enable` argument: one agreement exactly as the consent screen showed it. */
+export type ShownAgreement = {
+  agreementKey: string;
+  agreementId: string;
+  documentSha256: string;
+};
+
 /** Spec `Thread`. */
 export type OmniThread = {
   id: string;

@@ -15,7 +15,7 @@ import {
   omniOptOut,
   omniSend,
 } from "../../lib/ipc";
-import { toAppError, type OmniMessage } from "../../lib/types";
+import { toAppError, type OmniMessage, type ShownAgreement } from "../../lib/types";
 import { useSessionStore } from "../shell/sessionStore";
 import { useSelectedAccountId } from "../orders/useOrderData";
 import { useOmniStore } from "./omniStore";
@@ -155,12 +155,21 @@ export function useSendOmniMessage() {
   };
 }
 
-/** "Enable" on the consent screen: `omni_enable` with the agreement keys shown. */
+/**
+ * "Enable" on the consent screen: `omni_enable` with exactly the agreements shown. When
+ * Rust refuses because an agreement changed, the agreements are fetched again so the
+ * screen shows the new text before the user can accept it.
+ */
 export function useEnableOmni() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (agreementKeys: string[]) => omniEnable(agreementKeys),
+    mutationFn: (agreements: ShownAgreement[]) => omniEnable(agreements),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["omni", "entitlement"] }),
+    onError: (e) => {
+      if (toAppError(e).kind === "validation") {
+        void queryClient.invalidateQueries({ queryKey: omniAgreementsKey });
+      }
+    },
   });
 }
 

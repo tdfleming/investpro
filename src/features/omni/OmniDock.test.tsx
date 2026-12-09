@@ -116,7 +116,10 @@ describe("entitlement gating and consent (P4-01)", () => {
     expect(ipc.omniEnable).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "Enable" }));
-    expect(ipc.omniEnable).toHaveBeenCalledWith(["omni_account_data_access"]);
+    // Exactly what was shown: key, id and document hash.
+    expect(ipc.omniEnable).toHaveBeenCalledWith([
+      { agreementKey: "omni_account_data_access", agreementId: "01JZ", documentSha256: "abc" },
+    ]);
     // Back to the chat once enabled.
     expect(await screen.findByRole("textbox", { name: "Message Omni" })).toBeInTheDocument();
   });
@@ -140,6 +143,43 @@ describe("entitlement gating and consent (P4-01)", () => {
     await user.click(await screen.findByRole("button", { name: "Enable" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Agreement outdated.");
     expect(screen.getByRole("button", { name: "Not now" })).toBeInTheDocument();
+  });
+
+  it("a changed agreement is refused, fetched again and shown before it can be accepted", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.omniEntitlementStatus)
+      .mockResolvedValueOnce({ enabled: false })
+      .mockResolvedValue({ enabled: true });
+    const v4 = {
+      ...AGREEMENT,
+      agreement_id: "01JZ-v4",
+      version: 4,
+      document_content: "Version four text.",
+      document_sha256: "def",
+    };
+    vi.mocked(ipc.omniAgreements).mockResolvedValueOnce([AGREEMENT]).mockResolvedValue([v4]);
+    vi.mocked(ipc.omniEnable)
+      .mockRejectedValueOnce({
+        kind: "validation",
+        message: "The agreement changed. Please review it again.",
+      })
+      .mockResolvedValue(undefined);
+    renderWithProviders(<Harness />);
+    await user.click(await screen.findByRole("button", { name: "Review and enable…" }));
+    await screen.findByText(/By continuing, you consent/);
+    await user.click(screen.getByRole("button", { name: "Enable" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The agreement changed. Please review it again.",
+    );
+    // The new text replaces the old one; still on the consent screen.
+    expect(await screen.findByText("Version four text.")).toBeInTheDocument();
+    expect(screen.queryByText(/By continuing, you consent/)).not.toBeInTheDocument();
+    const enable = screen.getByRole("button", { name: "Enable" });
+    await waitFor(() => expect(enable).toBeEnabled());
+    await user.click(enable);
+    expect(ipc.omniEnable).toHaveBeenLastCalledWith([
+      { agreementKey: "omni_account_data_access", agreementId: "01JZ-v4", documentSha256: "def" },
+    ]);
   });
 
   it("Settings 'Turn off Omni access' calls omni_opt_out", async () => {

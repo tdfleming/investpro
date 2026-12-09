@@ -17,6 +17,7 @@ import type {
   OmniMessage,
   OmniSendResult,
   OmniThread,
+  ShownAgreement,
   OptionChain,
   Order,
   OrderDraft,
@@ -177,9 +178,12 @@ export const removeWatchlistItem = (watchlistId: string, itemId: string) =>
 /** Whether Omni may read the selected account's data (`omni.account_data`). */
 export const omniEntitlementStatus = () => invoke<OmniEntitlementStatus>("omni_entitlement_status");
 export const omniAgreements = () => invoke<EntitlementAgreement[]>("omni_agreements");
-/** Only after the user pressed "Enable" on the consent screen. */
-export const omniEnable = (agreementKeys: string[]) =>
-  invoke<void>("omni_enable", { agreementKeys });
+/**
+ * Only after the user pressed "Enable" on the consent screen, with exactly the agreements
+ * shown. Rust refuses (validation) if any of them changed since.
+ */
+export const omniEnable = (agreements: ShownAgreement[]) =>
+  invoke<void>("omni_enable", { agreements });
 export const omniOptOut = () => invoke<void>("omni_opt_out");
 export const omniListThreads = () => invoke<OmniThread[]>("omni_list_threads");
 export const omniGetMessages = (threadId: string) =>

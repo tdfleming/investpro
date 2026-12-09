@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use reqwest::Method;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::clearstreet::ClearStreetApi;
@@ -30,7 +30,7 @@ use crate::clearstreet::models::{
     Message, MessageOutcome, MessageRole, Thread,
 };
 use crate::commands::watchlists::id_segment;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorKind};
 
 /// The entitlement that lets Omni read account data (IPC.md `omni_entitlement_status`).
 pub const ENTITLEMENT_CODE: &str = "omni.account_data";
@@ -156,33 +156,53 @@ pub async fn agreements(
     }
 }
 
-/// `omni_enable`: looks up each agreement key in the current agreements, then records
-/// consent with `POST /v1/omni-ai/entitlements` (one call per agreement) for the selected
-/// account. The UI calls this only after the user pressed "Enable" (SAFETY.md §6).
+/// One agreement exactly as the consent screen showed it (`omni_enable` argument).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownAgreement {
+    pub agreement_key: String,
+    pub agreement_id: String,
+    pub document_sha256: String,
+}
+
+/// User-facing refusal when an agreement changed after it was shown.
+pub const AGREEMENT_CHANGED: &str = "The agreement changed. Please review it again.";
+
+/// `omni_enable`: re-reads the current agreements and records consent only for the exact
+/// agreements the user was shown: each shown key must still be offered with the same
+/// `agreement_id` and `document_sha256`, else the whole call is refused (validation,
+/// [`AGREEMENT_CHANGED`]) and nothing is posted. Then one `POST /v1/omni-ai/entitlements`
+/// per agreement for the selected account. The UI calls this only after the user pressed
+/// "Enable" (SAFETY.md §6).
 pub async fn enable(
     api: &dyn ClearStreetApi,
     account_id: i64,
-    agreement_keys: &[String],
+    shown: &[ShownAgreement],
 ) -> Result<(), AppError> {
-    let mut keys: Vec<&str> = Vec::new();
-    for k in agreement_keys {
-        if !keys.contains(&k.as_str()) {
-            keys.push(k.as_str());
+    let mut unique: Vec<&ShownAgreement> = Vec::new();
+    for a in shown {
+        if !unique.iter().any(|u| u.agreement_key == a.agreement_key) {
+            unique.push(a);
+        } else if !unique.contains(&a) {
+            // The same key shown twice with different versions: not a consistent screen.
+            return Err(AppError::new(ErrorKind::Validation, AGREEMENT_CHANGED));
         }
     }
-    if keys.is_empty() {
-        return Err(invalid("agreementKeys", "Choose an agreement to accept."));
+    if unique.is_empty() {
+        return Err(invalid("agreements", "Choose an agreement to accept."));
     }
     let current = agreements(api).await?;
-    let mut chosen = Vec::with_capacity(keys.len());
-    for key in keys {
-        match current.iter().find(|a| a.agreement_key == key) {
-            Some(a) => chosen.push(a),
-            None => {
-                return Err(invalid(
-                    "agreementKeys",
-                    "That agreement is no longer available. Reload and try again.",
-                ));
+    let mut chosen = Vec::with_capacity(unique.len());
+    for s in unique {
+        match current.iter().find(|a| a.agreement_key == s.agreement_key) {
+            Some(a)
+                if a.agreement_id == s.agreement_id && a.document_sha256 == s.document_sha256 =>
+            {
+                chosen.push(a)
+            }
+            _ => {
+                tracing::info!(agreement_key = %s.agreement_key, "omni agreement changed since it was shown");
+                return Err(AppError::new(ErrorKind::Validation, AGREEMENT_CHANGED));
             }
         }
     }
@@ -440,23 +460,32 @@ pub(crate) mod tests {
         assert!(agreements(&none).await.expect("ok").is_empty());
     }
 
+    fn shown(key: &str, id: &str, sha: &str) -> ShownAgreement {
+        ShownAgreement {
+            agreement_key: key.into(),
+            agreement_id: id.into(),
+            document_sha256: sha.into(),
+        }
+    }
+
+    fn shown_current() -> ShownAgreement {
+        shown(
+            "omni_account_data_access",
+            "01JZ0000000000000000000000",
+            "e3b0",
+        )
+    }
+
     #[tokio::test]
-    async fn enable_posts_one_grant_per_agreement_for_the_selected_account() {
+    async fn enable_posts_the_shown_agreement_for_the_selected_account() {
         let fake = OmniFake::new()
             .get("/v1/omni-ai/entitlement-agreements", agreement())
             .post("/v1/omni-ai/entitlements", 200, json!([]));
-        enable(
-            &fake,
-            ACCOUNT,
-            &[
-                "omni_account_data_access".into(),
-                "omni_account_data_access".into(),
-            ],
-        )
-        .await
-        .expect("enabled");
+        enable(&fake, ACCOUNT, &[shown_current(), shown_current()])
+            .await
+            .expect("enabled");
         let posts = fake.calls_to(Method::POST, "/v1/omni-ai/entitlements");
-        assert_eq!(posts.len(), 1, "duplicate keys collapse");
+        assert_eq!(posts.len(), 1, "duplicates collapse");
         assert_eq!(
             posts[0].body,
             Some(json!({
@@ -466,18 +495,76 @@ pub(crate) mod tests {
             }))
         );
         assert!(!posts[0].guarded);
+        // IPC shape: camelCase fields.
+        let parsed: ShownAgreement = serde_json::from_value(json!({
+            "agreementKey": "omni_account_data_access",
+            "agreementId": "01JZ0000000000000000000000",
+            "documentSha256": "e3b0"
+        }))
+        .expect("parse");
+        assert_eq!(parsed, shown_current());
     }
 
     #[tokio::test]
-    async fn enable_refuses_unknown_or_empty_keys_without_posting() {
+    async fn enable_refuses_a_changed_agreement_without_posting() {
+        for changed in [
+            // A newer version (new id and text) replaced the one shown.
+            shown(
+                "omni_account_data_access",
+                "01JZ9999999999999999999999",
+                "e3b0",
+            ),
+            // Same id, different text.
+            shown(
+                "omni_account_data_access",
+                "01JZ0000000000000000000000",
+                "ffff",
+            ),
+            // No longer offered.
+            shown("other", "01JZ0000000000000000000000", "e3b0"),
+        ] {
+            let fake = OmniFake::new()
+                .get("/v1/omni-ai/entitlement-agreements", agreement())
+                .post("/v1/omni-ai/entitlements", 200, json!([]));
+            let err = enable(&fake, ACCOUNT, std::slice::from_ref(&changed))
+                .await
+                .expect_err("changed");
+            assert_eq!(err.kind, ErrorKind::Validation);
+            assert_eq!(err.message, AGREEMENT_CHANGED);
+            assert!(
+                fake.calls_to(Method::POST, "/entitlements").is_empty(),
+                "{changed:?}: nothing posted"
+            );
+            // Also when shown next to an unchanged one: all or nothing.
+            let err = enable(&fake, ACCOUNT, &[shown_current(), changed])
+                .await
+                .expect_err("changed");
+            assert_eq!(err.message, AGREEMENT_CHANGED);
+            assert!(fake.calls_to(Method::POST, "/entitlements").is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn enable_refuses_empty_or_inconsistent_lists_without_posting() {
         let fake = OmniFake::new().get("/v1/omni-ai/entitlement-agreements", agreement());
-        let err = enable(&fake, ACCOUNT, &["other".into()])
-            .await
-            .expect_err("unknown");
-        assert_eq!(err.kind, ErrorKind::Validation);
         let err = enable(&fake, ACCOUNT, &[]).await.expect_err("empty");
         assert_eq!(err.kind, ErrorKind::Validation);
-        assert!(fake.calls_to(Method::POST, "/entitlements").is_empty());
+        let err = enable(
+            &fake,
+            ACCOUNT,
+            &[
+                shown_current(),
+                shown(
+                    "omni_account_data_access",
+                    "01JZ0000000000000000000000",
+                    "ffff",
+                ),
+            ],
+        )
+        .await
+        .expect_err("same key, two versions");
+        assert_eq!(err.message, AGREEMENT_CHANGED);
+        assert!(fake.calls().is_empty(), "refused before any call");
     }
 
     #[tokio::test]

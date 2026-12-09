@@ -231,7 +231,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 |---|---|---|---|
 | `omni_entitlement_status` | — | `{ enabled: boolean }` | `GET /v1/omni-ai/entitlement-status` (code `omni.account_data`) |
 | `omni_agreements` | — | `EntitlementAgreementResource[]` | `GET …/entitlement-agreements` |
-| `omni_enable` | `agreementKeys: string[]` | `void` | `POST …/entitlements` |
+| `omni_enable` | `agreements: { agreementKey: string; agreementId: string; documentSha256: string }[]` (exactly what the consent screen showed) | `void` | `POST …/entitlements` |
 | `omni_opt_out` | — | `void` | `POST …/entitlements/opt-out` |
 | `omni_list_threads` | — | `Thread[]` | `GET …/threads` |
 | `omni_get_messages` | `threadId: string` | `Message[]` | `GET …/threads/{id}/messages` |
@@ -247,10 +247,15 @@ As built (Phase 4):
   this deliberately differs from the spec, which says accounts are enabled by default.
   The mock starts every account with Omni disabled (user decision) so the consent flow
   can be exercised.
-- `omni_enable` looks each key up in `GET …/entitlement-agreements` and sends one
-  `POST …/entitlements` per agreement (`agreement_id`, its `entitlement_codes`,
-  `account_ids: [selected]`). An unknown key → `validation` (`details.agreementKeys`).
-  `omni_agreements` returns `[]` when the API answers 404 (no signable agreements).
+- `omni_enable` re-reads `GET …/entitlement-agreements` and accepts only the agreements
+  the user was shown: every shown `agreementKey` must still be offered with the same
+  `agreementId` **and** `documentSha256`. If any differs or is gone, the whole call is
+  refused with `validation` "The agreement changed. Please review it again." and nothing
+  is posted (an agreement id the user wasn't shown is never posted). The UI then fetches
+  the agreements again and shows the new text (Enable is disabled while they load). On a
+  match it sends one `POST …/entitlements` per agreement (`agreement_id`, its
+  `entitlement_codes`, `account_ids: [selected]`). An empty list → `validation`
+  (`details.agreements`). `omni_agreements` returns `[]` when the API answers 404.
 - `omni_list_threads` / `omni_get_messages` return the first (latest) page of up to 100;
   there is no paging (user decision). `omni_get_messages` drops assistant messages with
   outcome `merged` (the spec says to hide them).

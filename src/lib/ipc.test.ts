@@ -231,7 +231,12 @@ describe("omni wrappers", () => {
     invoke.mockResolvedValue(undefined);
     await ipc.omniEntitlementStatus();
     await ipc.omniAgreements();
-    await ipc.omniEnable(["omni_account_data_access"]);
+    const shown = {
+      agreementKey: "omni_account_data_access",
+      agreementId: "01JZ",
+      documentSha256: "e3b0",
+    };
+    await ipc.omniEnable([shown]);
     await ipc.omniOptOut();
     await ipc.omniListThreads();
     await ipc.omniGetMessages("t-1");
@@ -243,7 +248,7 @@ describe("omni wrappers", () => {
     const calls = invoke.mock.calls;
     expect(calls[0]).toEqual(["omni_entitlement_status"]);
     expect(calls[1]).toEqual(["omni_agreements"]);
-    expect(calls[2]).toEqual(["omni_enable", { agreementKeys: ["omni_account_data_access"] }]);
+    expect(calls[2]).toEqual(["omni_enable", { agreements: [shown] }]);
     expect(calls[3]).toEqual(["omni_opt_out"]);
     expect(calls[4]).toEqual(["omni_list_threads"]);
     expect(calls[5]).toEqual(["omni_get_messages", { threadId: "t-1" }]);

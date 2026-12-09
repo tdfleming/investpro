@@ -9,7 +9,7 @@ use tauri::State;
 use crate::clearstreet::models::{EntitlementAgreementResource, Message, Thread};
 use crate::error::{AppError, ErrorKind};
 use crate::omni::actions::{ActionResult, OTHER_ACCOUNT_MESSAGE, action_to_drafts};
-use crate::omni::{self, EntitlementStatus, SendResult};
+use crate::omni::{self, EntitlementStatus, SendResult, ShownAgreement};
 use crate::pollers::PollerKind;
 use crate::state::AppState;
 
@@ -38,11 +38,11 @@ pub async fn omni_agreements(
 
 #[tauri::command]
 pub async fn omni_enable(
-    agreement_keys: Vec<String>,
+    agreements: Vec<ShownAgreement>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let account_id = selected_account(&state)?;
-    omni::enable(state.api.as_ref(), account_id, &agreement_keys).await
+    omni::enable(state.api.as_ref(), account_id, &agreements).await
 }
 
 #[tauri::command]

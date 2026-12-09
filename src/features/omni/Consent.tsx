@@ -4,7 +4,7 @@
 // Omni only gets account data after the user reads the agreements and presses "Enable".
 
 import { Button, Callout, ErrorState, Skeleton } from "../../components";
-import { toAppError } from "../../lib/types";
+import { toAppError, type ShownAgreement } from "../../lib/types";
 import { useOmniStore } from "./omniStore";
 import { useEnableOmni, useOmniAgreements, useOmniEntitlement, useOptOutOmni } from "./queries";
 
@@ -30,11 +30,19 @@ export function ConsentScreen() {
   const agreements = useOmniAgreements();
   const enable = useEnableOmni();
 
-  const keys = [...new Set((agreements.data ?? []).map((a) => a.agreement_key))];
+  // Exactly what is on screen: Rust refuses if any of these changed since.
+  const shown: ShownAgreement[] = (agreements.data ?? []).map((a) => ({
+    agreementKey: a.agreement_key,
+    agreementId: a.agreement_id,
+    documentSha256: a.document_sha256,
+  }));
+  // While the agreements are being fetched again (after "The agreement changed"), the
+  // screen may still show the old text: don't accept it.
+  const canEnable = shown.length > 0 && !enable.isPending && !agreements.isFetching;
 
   function onEnable() {
-    if (keys.length === 0 || enable.isPending) return;
-    enable.mutate(keys, { onSuccess: () => showChat() });
+    if (!canEnable) return;
+    enable.mutate(shown, { onSuccess: () => showChat() });
   }
 
   return (
@@ -87,12 +95,7 @@ export function ConsentScreen() {
       )}
 
       <div className="flex items-center gap-2">
-        <Button
-          variant="primary"
-          size="lg"
-          disabled={keys.length === 0 || enable.isPending}
-          onClick={onEnable}
-        >
+        <Button variant="primary" size="lg" disabled={!canEnable} onClick={onEnable}>
           {enable.isPending ? "Enabling…" : "Enable"}
         </Button>
         <Button variant="secondary" size="lg" onClick={showChat}>

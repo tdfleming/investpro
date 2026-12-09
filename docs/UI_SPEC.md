@@ -428,7 +428,7 @@ Not drawn on the canvas; build them from the same components:
   your message again."; `canceled` → "Stopped."
 - Consent screen: title "Let Omni read your account data", short explanation, one row per
   agreement (title + "Version n") that expands to the agreement's plain-text
-  `document_content` (the API gives no URLs). "Enable" sends every agreement key shown.
+  `document_content` (the API gives no URLs). "Enable" sends each agreement shown (key, id, document hash); if one changed, Rust refuses ("The agreement changed. Please review it again.") and the screen reloads the agreements.
 - Settings (`/settings`) has only the Omni card so far: "Omni access to account data:
   On|Off" + "Turn off Omni access" (or "Review and enable…" when off).
 - SUGGESTED ORDER: order lines come from the action; on mount the card asks Rust for the
