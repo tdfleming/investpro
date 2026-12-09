@@ -11,13 +11,21 @@ import { useTicketStore } from "./useTicketStore";
 
 export function OrdersPage() {
   const replaceTarget = useTicketStore((s) => s.replaceTarget);
+  const replaceSuggested = useTicketStore((s) => s.replaceSuggested);
+  const replaceNonce = useTicketStore((s) => s.replaceNonce);
   return (
     <section aria-labelledby="orders-title" className="flex flex-col gap-4">
       <h1 id="orders-title" className="text-[22px] font-bold text-text">
         Orders
       </h1>
       <div className="flex items-start gap-4">
-        {replaceTarget && <ReplaceTicket key={replaceTarget.id} order={replaceTarget} />}
+        {replaceTarget && (
+          <ReplaceTicket
+            key={`${replaceTarget.id}:${replaceNonce}`}
+            order={replaceTarget}
+            suggested={replaceSuggested}
+          />
+        )}
         {/* Kept mounted (hidden) while replacing so a half-filled ticket isn't lost. */}
         <div className="shrink-0" hidden={replaceTarget !== null}>
           <Ticket />

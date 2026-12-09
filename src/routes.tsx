@@ -7,6 +7,7 @@ import { InstrumentPage } from "./features/market/InstrumentPage";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
 import { OrdersPage } from "./features/orders/OrdersPage";
+import { SettingsPage } from "./features/settings/SettingsPage";
 import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
 
 // Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
@@ -56,7 +57,7 @@ export function AppRoutes() {
         <Route path="/research" element={<PlaceholderPage title="Research" />} />
         <Route path="/research/:id" element={<PlaceholderPage title="Research" />} />
         <Route path="/alerts" element={<PlaceholderPage title="Alerts" />} />
-        <Route path="/settings" element={<PlaceholderPage title="Settings" />} />
+        <Route path="/settings" element={<SettingsPage />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/portfolio" replace />} />

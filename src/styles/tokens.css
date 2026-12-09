@@ -23,6 +23,10 @@
   --accent-soft: #14223a; /* NEW / info badge bg */
   --chart-line: #5b9bff;
 
+  /* Omni dock (UI_SPEC §5.8) */
+  --omni-bubble: #1b2a45; /* user message bubble */
+  --omni-card: #111a2b; /* structured action card bg (border --accent) */
+
   /* signals */
   --gain: #3dd68c;
   --gain-soft: #10261c;

@@ -395,10 +395,10 @@ Not drawn on the canvas; build them from the same components:
 - Right-side dock, 460 px, resizable 380–640 px, toggled from the top bar. Pushes the
   content area (doesn't overlay).
 - Header: "Omni", thread select (+ "New thread"), close button.
-- Message list: user bubbles right (`#1B2A45`, radius 12/12/4/12); assistant text left,
+- Message list: user bubbles right (`--omni-bubble` = `#1B2A45`, radius 12/12/4/12); assistant text left,
   plain. Thinking parts: checklist lines (`--muted`, green check when done). While
   polling: three-dot indicator + latest thinking line.
-- Structured action cards (bordered `--accent`, bg `#111A2B`):
+- Structured action cards (bordered `--accent`, bg `--omni-card` = `#111A2B`):
   PREFILL_ORDER new → title "SUGGESTED ORDER", order line in mono, short warning if any,
   buttons "Open in order ticket" (primary) / "Dismiss". Modify → "SUGGESTED CHANGE",
   "Open in replace". Cancel → "SUGGESTED CANCEL", "Review cancel…" (goes through the
@@ -412,6 +412,42 @@ Not drawn on the canvas; build them from the same components:
 - Not entitled: panel body shows "Omni needs access to your account data." + button
   "Review and enable…" → consent screen (agreements list with links, "Enable", "Not
   now"; settings has "Turn off Omni access" → opt-out).
+
+**As built (P4-01, P4-04)** — `src/features/omni/`:
+- Tokens: `--omni-bubble` and `--omni-card` were added to `tokens.css` (and the Tailwind
+  theme as `bg-omni-bubble` / `bg-omni-card`) for the two raw hex values above.
+- Header holds "Omni" + close ("Close Omni"); the thread `<select>` ("Thread", visually
+  hidden label) and the "New thread" button sit in a row under it, shown only once Omni
+  is enabled. Top-bar ✦ button keeps `aria-label="Open Omni AI"` and adds
+  `aria-expanded`/`aria-controls`. ⌘J / Ctrl+J toggles; Esc inside the dock closes it and
+  focus returns to the ✦ button.
+- Resize handle: `role="separator"` "Resize Omni panel" on the dock's left edge; drag, or
+  ←/→ (±20 px), Home (380), End (640). Saved as settings `omniDockWidth` on release.
+- While Omni answers: three dots + latest thinking line + a ghost "Stop" button
+  (`omni_cancel`); Send is disabled. Final states: `failed` → "Omni was interrupted. Send
+  your message again."; `canceled` → "Stopped."
+- Consent screen: title "Let Omni read your account data", short explanation, one row per
+  agreement (title + "Version n") that expands to the agreement's plain-text
+  `document_content` (the API gives no URLs). "Enable" sends every agreement key shown.
+- Settings (`/settings`) has only the Omni card so far: "Omni access to account data:
+  On|Off" + "Turn off Omni access" (or "Review and enable…" when off).
+- SUGGESTED ORDER: order lines come from the action; on mount the card asks Rust for the
+  drafts (`omni_action_to_drafts`) and runs the read-only `validate_order` per draft for
+  the short warning ("This opens a short of n shares." / "Can't short {SYM}: {reason}.").
+  "Open in order ticket" re-validates, adds the valid drafts to the batch (badge
+  "From Omni"; blocked/invalid drafts are listed as "Not added: {SYM} — {reason}") and
+  navigates to `/orders`. Suggestions from thread history (not polled this session) show
+  "This suggestion is from an earlier session. Ask Omni again to use it." with the button
+  disabled.
+- SUGGESTED CHANGE / SUGGESTED CANCEL list one row per order (order line from the open
+  orders, or the order id) with its own "Open in replace" / "Review cancel…" button.
+  Replace mode shows a "From Omni" badge and starts from Omni's values. A row whose order
+  is no longer open reads "This order is no longer open." and its button is disabled.
+- OPEN_SCREENER chip is `aria-disabled` with the tooltip "Screeners arrive in Phase 5".
+- OPEN_ENTITLEMENT_CONSENT renders a card "ACCOUNT ACCESS" with the action's `reason` and
+  a "Review and enable…" button (it doesn't open the consent screen by itself).
+- `poller-health` for `omni` in a non-ok state shows its message in `--live` under the
+  header ("Omni is having trouble. Retrying…" when it has none).
 
 ### 5.9 Chart window (separate Tauri window)
 - Title "Chart: {SYMBOL}". Contains only the TradingView Advanced Chart widget and a

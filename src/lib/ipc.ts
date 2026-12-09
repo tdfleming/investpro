@@ -5,12 +5,18 @@ import type {
   Account,
   AccountBalances,
   CancelAllResult,
+  EntitlementAgreement,
   ExecutionPage,
   HistoryRange,
   MarketDataSnapshot,
   Instrument,
   InstrumentCore,
   MarketHoursDetail,
+  OmniActionResult,
+  OmniEntitlementStatus,
+  OmniMessage,
+  OmniSendResult,
+  OmniThread,
   OptionChain,
   Order,
   OrderDraft,
@@ -166,3 +172,27 @@ export const addWatchlistItem = (watchlistId: string, instrumentIdOrSymbol: stri
   invoke<void>("add_watchlist_item", { watchlistId, instrumentIdOrSymbol });
 export const removeWatchlistItem = (watchlistId: string, itemId: string) =>
   invoke<void>("remove_watchlist_item", { watchlistId, itemId });
+
+// commands/omni.rs (nothing here sends, cancels or changes an order: SAFETY.md S-13)
+/** Whether Omni may read the selected account's data (`omni.account_data`). */
+export const omniEntitlementStatus = () => invoke<OmniEntitlementStatus>("omni_entitlement_status");
+export const omniAgreements = () => invoke<EntitlementAgreement[]>("omni_agreements");
+/** Only after the user pressed "Enable" on the consent screen. */
+export const omniEnable = (agreementKeys: string[]) =>
+  invoke<void>("omni_enable", { agreementKeys });
+export const omniOptOut = () => invoke<void>("omni_opt_out");
+export const omniListThreads = () => invoke<OmniThread[]>("omni_list_threads");
+export const omniGetMessages = (threadId: string) =>
+  invoke<OmniMessage[]>("omni_get_messages", { threadId });
+/** No `threadId` starts a new thread. Rust starts the Omni poller (`omni-response`). */
+export const omniSend = (text: string, threadId?: string) =>
+  invoke<OmniSendResult>("omni_send", { threadId, text });
+export const omniCancel = (responseId: string) => invoke<void>("omni_cancel", { responseId });
+export const omniFeedback = (messageId: string, rating: "up" | "down", comment?: string) =>
+  invoke<void>("omni_feedback", { messageId, rating, comment });
+/**
+ * Converts a stored PREFILL_ORDER into drafts (`source: 'omni'`) for the ticket batch, or
+ * returns the order ids for a MODIFY / CANCEL. Sends nothing.
+ */
+export const omniActionToDrafts = (responseId: string, actionId: string) =>
+  invoke<OmniActionResult>("omni_action_to_drafts", { responseId, actionId });
