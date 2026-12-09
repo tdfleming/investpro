@@ -20,6 +20,9 @@ import { conditionText, lastFiredText, repeatText, statusOf, subjectText } from 
 import { useAlertHighlights, useAlerts, useDeleteAlert, useSaveAlert } from "./queries";
 import { toggledInput } from "./schema";
 
+export const NO_QUOTES_TEXT = "Can't get quotes";
+export const NO_QUOTES_HINT =
+  "ClearStreet isn't returning quotes for this symbol, so this alert can't fire. InvestPro keeps retrying.";
 export const NO_ALERTS_TEXT = "No alerts yet. Get notified when a price or P&L crosses a line.";
 export const RUNS_WHILE_OPEN_TEXT =
   "Alerts are checked while InvestPro is running and its window is open. With tray mode off they pause while the window is minimized or hidden; turn on tray mode in Settings to keep them running in the background.";
@@ -69,7 +72,17 @@ export function AlertsPage() {
       header: "Status",
       cell: (r) => {
         const s = statusOf(r);
-        return <Badge tone={s.tone}>{s.label}</Badge>;
+        return (
+          <span className="flex flex-wrap items-center gap-2">
+            <Badge tone={s.tone}>{s.label}</Badge>
+            {r.quoteUnavailable && (
+              <span className="text-[12px] text-loss-text" title={NO_QUOTES_HINT}>
+                {NO_QUOTES_TEXT}
+                <span className="sr-only">. {NO_QUOTES_HINT}</span>
+              </span>
+            )}
+          </span>
+        );
       },
     },
     {

@@ -9,8 +9,12 @@ import type { AlertRuleInput } from "../../lib/types";
 
 export const alertsKey = ["alerts"] as const;
 
+/** How often the open Alerts screen re-reads the rules (a local read; picks up the
+ * "Can't get quotes" flag from the quote poller). */
+export const ALERTS_REFRESH_MS = 30_000;
+
 export function useAlerts() {
-  return useQuery({ queryKey: alertsKey, queryFn: listAlerts });
+  return useQuery({ queryKey: alertsKey, queryFn: listAlerts, refetchInterval: ALERTS_REFRESH_MS });
 }
 
 export function useSaveAlert() {

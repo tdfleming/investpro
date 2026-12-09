@@ -444,8 +444,11 @@ Not drawn on the canvas; build them from the same components:
   SYMBOL (mono, `white-space: pre`; "Portfolio" for a portfolio P&L rule), CONDITION
   ("Price above 215.00 · Once", "Moves 5% from previous close · Every time",
   "P&L below −$500.00 · Once"), STATUS badge (On `gain`, Off `neutral`, Fired `info` = a
-  `once` rule that fired and turned itself off), LAST FIRED ("Dec 8 14:02:31 · 215.10" or
-  "—"), then row buttons "Edit", "Turn off"/"Turn on", "Delete" (aria-labels name the rule,
+  `once` rule that fired and turned itself off; next to it, when `quoteUnavailable`,
+  "Can't get quotes" in `--loss-text`, with title and screen-reader text "ClearStreet
+  isn't returning quotes for this symbol, so this alert can't fire. InvestPro keeps
+  retrying."; the screen re-reads the rules every 30 s), LAST FIRED ("Dec 8 14:02:31 ·
+  215.10" or "—"), then row buttons "Edit", "Turn off"/"Turn on", "Delete" (aria-labels name the rule,
   e.g. "Delete alert: AAPL Price above 215.00"). Delete raises a native confirm from Rust:
   title "Delete alert “AAPL Price above 215.00”?", body "You won't be notified for it any
   more. Deleting it can't be undone.", buttons "Keep alert" (safe; shows nothing) / "Delete

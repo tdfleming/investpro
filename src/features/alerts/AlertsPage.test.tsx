@@ -9,7 +9,7 @@ import { createQueryClient } from "../../lib/queryClient";
 import type { AlertRule, AppError } from "../../lib/types";
 import { useSessionStore } from "../shell/sessionStore";
 import { AAPL_ID, TSLA_CALL_OSI, instrument } from "../watchlists/testData";
-import { NO_ALERTS_TEXT, AlertsPage } from "./AlertsPage";
+import { NO_ALERTS_TEXT, NO_QUOTES_TEXT, AlertsPage } from "./AlertsPage";
 import { useAlertFired, useAlertHighlights } from "./queries";
 import { MSG } from "./schema";
 
@@ -218,6 +218,17 @@ describe("AlertsPage", () => {
     );
     await waitFor(() => expect(m.del).toHaveBeenCalledWith("r1"));
     expect(screen.queryByText("Cancelled.")).not.toBeInTheDocument();
+  });
+
+  it("flags a rule whose quotes ClearStreet refuses", async () => {
+    m.list.mockResolvedValue([
+      rule({ quoteUnavailable: true }),
+      rule({ id: "r2", symbol: "MSFT" }),
+    ]);
+    renderPage();
+    const table = await screen.findByRole("table", { name: "Alert rules" });
+    expect(within(table).getAllByText(NO_QUOTES_TEXT)).toHaveLength(1);
+    expect(within(table).getByText(NO_QUOTES_TEXT).closest("tr")).toHaveTextContent("AAPL");
   });
 
   it("alert-fired: announces, highlights the row, refetches", async () => {

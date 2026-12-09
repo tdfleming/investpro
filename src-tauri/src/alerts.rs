@@ -401,6 +401,10 @@ pub struct AlertRuleDto {
     pub last_value: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// True when ClearStreet currently refuses quotes for this rule's instrument (the
+    /// poller leaves it out for a while), so the rule can't fire. Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quote_unavailable: bool,
 }
 
 impl From<&AlertRule> for AlertRuleDto {
@@ -417,6 +421,7 @@ impl From<&AlertRule> for AlertRuleDto {
             last_value: r.last_value.clone(),
             created_at: db::ts(r.created_at),
             updated_at: db::ts(r.updated_at),
+            quote_unavailable: false,
         }
     }
 }
@@ -762,12 +767,21 @@ impl AlertService {
         }
     }
 
-    /// `list_alerts` (blocking).
+    /// `list_alerts` (blocking). Market rules whose instrument ClearStreet currently
+    /// refuses quotes for are flagged `quoteUnavailable`.
     pub fn list(&self) -> Result<Vec<AlertRuleDto>, AppError> {
         self.ensure_loaded()?;
+        let unquotable = self.subs.unquotable_alert_ids();
         Ok(db::list_alerts(&self.db)?
             .iter()
-            .map(AlertRuleDto::from)
+            .map(|r| AlertRuleDto {
+                quote_unavailable: is_market_kind(r.kind)
+                    && r.enabled
+                    && r.instrument_id
+                        .as_ref()
+                        .is_some_and(|id| unquotable.contains(id)),
+                ..AlertRuleDto::from(r)
+            })
             .collect())
     }
 
@@ -1853,6 +1867,21 @@ mod tests {
             .expect("restore table");
         assert_eq!(svc.list().expect("retry works").len(), 1);
         assert_eq!(subs.union(), vec![AAPL.to_string()], "rules active again");
+    }
+
+    #[tokio::test]
+    async fn rules_whose_instrument_quotes_are_refused_are_flagged() {
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let (svc, _, subs) = service(db);
+        svc.save(&input("price_above", "215"), t(0)).expect("save");
+        assert!(!svc.list().expect("list")[0].quote_unavailable);
+        subs.bench(AAPL);
+        let listed = svc.list().expect("list");
+        assert!(listed[0].quote_unavailable);
+        assert_eq!(
+            serde_json::to_value(&listed[0]).expect("json")["quoteUnavailable"],
+            true
+        );
     }
 
     // --- "Alerts paused" notifier ---------------------------------------------------

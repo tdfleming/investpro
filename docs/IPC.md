@@ -368,6 +368,7 @@ type AlertRule = {
   lastValue?: string;         // the observed value that fired it
   createdAt: string;
   updatedAt: string;
+  quoteUnavailable?: boolean; // true: ClearStreet refuses quotes for its instrument now
 };
 type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt, lastFired*)
   id?: string; instrumentId?: string; symbol?: string;
@@ -421,8 +422,12 @@ type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt,
 - Enabled price / % move rules subscribe their instruments to the quote poller as owner
   `"alerts"` (`set_quote_subscriptions` semantics, set from Rust). The poller fetches the
   alerts owner's ids that no view also shows in **separate chunks** after the views' ones:
-  if those fail, the views' quotes are still emitted and the failure is only logged
-  (nothing retried); if only alert ids are subscribed, the failure backs the poller off.
+  if those fail, the views' quotes are still emitted and the failure is only logged; if
+  only alert ids are subscribed, the failure backs the poller off. If ClearStreet
+  **refuses** the alerts chunk (4xx), the alert ids are fetched one by one (at most once
+  every 10 polls): the ones that work are delivered, and each refused id is left out for
+  20 polls, then tried again; its rules list with `quoteUnavailable: true` meanwhile.
+  Network / 5xx / 429 failures get no single fetches. All read-only GETs.
 - A fire whose rule was deleted meanwhile (no row to record it on) is not delivered.
 - A fire writes `last_fired_at` / `last_value` (`mark_alert_fired`), then emits
   `alert-fired` to the `main` window and, when `notificationsAlerts` is on, shows an OS

@@ -303,6 +303,8 @@ export type AlertRule = {
   lastValue?: string;
   createdAt: string;
   updatedAt: string;
+  /** ClearStreet currently refuses quotes for this rule's instrument: it can't fire. */
+  quoteUnavailable?: boolean;
 };
 
 /** `save_alert` input: no `id` creates a rule; an `id` edits that rule. */
