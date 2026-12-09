@@ -1,0 +1,26 @@
+{
+  "BalanceSheetStatements": {
+    "data": [
+      {
+        "accepted_date": "2025-05-02T14:30:00Z",
+        "cash_and_cash_equivalents": "29943000000",
+        "filing_date": "2025-05-01",
+        "net_debt": "76323000000",
+        "period": "Q1",
+        "period_type": "QUARTERLY",
+        "reported_currency": "USD",
+        "total_assets": "352583000000",
+        "total_debt": "106266000000",
+        "total_liabilities": "308258000000",
+        "total_stockholders_equity": "56727000000",
+        "year": 2025
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "next_page_token": "AAAAAAAAAGQAAAAAAAAAZQ==",
+      "page_number": 1,
+      "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    }
+  }
+}

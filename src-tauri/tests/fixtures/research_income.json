@@ -1,0 +1,27 @@
+{
+  "IncomeStatements": {
+    "data": [
+      {
+        "accepted_date": "2025-05-02T14:30:00Z",
+        "cost_of_revenue": "52080000000",
+        "eps": "1.40",
+        "eps_diluted": "1.38",
+        "filing_date": "2025-05-01",
+        "gross_profit": "42850000000",
+        "net_income": "22200000000",
+        "operating_income": "26550000000",
+        "period": "Q1",
+        "period_type": "QUARTERLY",
+        "reported_currency": "USD",
+        "revenue": "94930000000",
+        "year": 2025
+      }
+    ],
+    "error": null,
+    "metadata": {
+      "next_page_token": "AAAAAAAAAGQAAAAAAAAAZQ==",
+      "page_number": 1,
+      "request_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    }
+  }
+}
