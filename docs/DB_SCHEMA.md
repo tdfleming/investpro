@@ -93,7 +93,12 @@ CREATE TABLE kv (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
--- Keys used: 'last_expiry_reminder_date' (YYYY-MM-DD)
+-- Keys used (expiry reminders, P6-05, per account):
+--   'last_expiry_reminder_date:{account_id}'  New York date (YYYY-MM-DD) whose check
+--                                             finished with every contract priced
+--   'expiry_reminded:{account_id}'            {"date":"YYYY-MM-DD","symbols":["<OSI>",…]}
+--                                             contracts already notified that day
+-- The old account-less 'last_expiry_reminder_date' row (if any) is ignored.
 ```
 
 ## `0002_pending_send.sql`

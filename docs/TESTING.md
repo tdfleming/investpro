@@ -225,7 +225,9 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    and the same with `"250.00"` and `"300.00"`, then restart the app after 09:00 ET (the
    reminder runs once per New York day) → two notifications "TSLA  …C00245000 expires
    today (ITM). Review instructions." and "… (near the money) …", none for 300. To repeat,
-   delete kv `last_expiry_reminder_date` from the app DB or wait a day.
+   delete the kv rows `last_expiry_reminder_date:{account_id}` and
+   `expiry_reminded:{account_id}` from the app DB, or wait a day. Switching to another
+   account that holds an expiring contract the same day reminds for it too.
 
 **Prod catalog check (user, once, before relying on screeners)**: check the real prod
 screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the

@@ -686,7 +686,10 @@ the money or within 2% of it. Only while InvestPro is running and connected."
 Notification title "InvestPro: option expiry", one per contract, body `{OSI} expires
 today ({ITM|near the money}). Review instructions.` (exact OSI). Checked from the
 portfolio poller (selected account's long option positions) with a fresh underlying
-snapshot; at most once per New York day (kv `last_expiry_reminder_date`).
+snapshot; at most once per contract, account and New York day (kv
+`expiry_reminded:{account_id}` / `last_expiry_reminder_date:{account_id}`; an underlying
+without a price leaves the day open, so the next poll retries without repeating the
+contracts already notified).
 
 ---
 

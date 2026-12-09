@@ -539,8 +539,9 @@ account and balance.
 ### P6-05 Expiry-day reminders
 - **Done when**: at 09:00 ET (or app start after that) on an expiry date, one
   notification per held contract within 2 % of the money or ITM: "{OSI} expires today
-  ({ITM|near the money}). Review instructions."; once per day (`kv`
-  `last_expiry_reminder_date`).
+  ({ITM|near the money}). Review instructions."; once per day per account (`kv`
+  `last_expiry_reminder_date:{account_id}`, `expiry_reminded:{account_id}`; see
+  DB_SCHEMA.md).
 
 ---
 

@@ -340,7 +340,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(move |update| {
             portfolio_pause.poll_succeeded(std::time::Instant::now());
             portfolio_alerts.on_positions(update.account_id, &update.positions);
-            expiry.on_positions(&update.positions);
+            expiry.on_positions(update.account_id, &update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }

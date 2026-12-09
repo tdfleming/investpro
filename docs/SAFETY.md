@@ -362,7 +362,9 @@ Rust unit tests (fake `ClearStreetApi`, fake dialog that returns a scripted answ
   reject (not listed afterwards), and timeout (stored, found by the lookup).
 - Expiry reminders (P6-05, `expiry.rs` tests): ITM call and put, exactly 2 % from the
   strike counts as near (just beyond does not), far OTM, not expiring today, already
-  reminded today, before 09:00 New York, DST dates (EDT in summer, and the Mondays after the March and November switches).
+  reminded today, before 09:00 New York, DST dates (EDT in summer, and the Mondays after the March and November switches),
+  `another_account_the_same_day_is_still_reminded`,
+  `missing_price_leaves_the_day_open_without_renotifying`.
 
 Manual live checks (the user does these, Phase 3 "done when"): 1-share limit order far
 from market → preview → confirm → appears open → replace price → cancel. Kill switch with
