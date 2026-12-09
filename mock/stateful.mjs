@@ -10,6 +10,7 @@ import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { addExpiringOption } from "./expiring.mjs";
 import { OMNI_SCENARIOS, createOmniRoutes } from "./omni.mjs";
 import { createOrderRoutes } from "./orders.mjs";
 import { createScreenerRoutes } from "./screeners.mjs";
@@ -652,6 +653,15 @@ export function createMockHandler({
       if (method === "POST" && pathname === "/__mock/price") {
         void readJsonBody(req)
           .then((body) => setPriceFromBody(state, body))
+          .catch(() => ({ status: 400, error: "Body must be JSON." }))
+          .then((r) =>
+            r.error ? sendApiError(res, r.status, r.error) : sendJson(res, r.status, r.data),
+          );
+        return;
+      }
+      if (method === "POST" && pathname === "/__mock/expiring-option") {
+        void readJsonBody(req)
+          .then((body) => addExpiringOption(state, body))
           .catch(() => ({ status: 400, error: "Body must be JSON." }))
           .then((r) =>
             r.error ? sendApiError(res, r.status, r.error) : sendJson(res, r.status, r.data),
