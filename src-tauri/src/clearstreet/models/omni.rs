@@ -142,8 +142,19 @@ pub struct StructuredActionPart {
 pub enum StructuredAction {
     PrefillOrder(PrefillOrderAction),
     OpenChart(OpenChartAction),
+    /// Passed through, with filter literals rewritten from numbers to exact decimal text
+    /// (`screener::stringify_filter_numbers`) so the UI never sees a float there.
+    #[serde(deserialize_with = "open_screener_action")]
     OpenScreener(serde_json::Value),
     OpenEntitlementConsent(OpenEntitlementConsentAction),
+}
+
+fn open_screener_action<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<serde_json::Value, D::Error> {
+    let mut v = serde_json::Value::deserialize(d)?;
+    super::screener::stringify_filter_numbers(&mut v);
+    Ok(v)
 }
 
 /// Tagged by `action_type`. All three only fill in forms (SAFETY.md S-13).
@@ -295,6 +306,37 @@ mod tests {
             .parts;
         assert!(matches!(parts[0], ContentPart::Text { .. }));
         assert!(matches!(parts[1], ContentPart::Thinking { .. }));
+    }
+
+    #[test]
+    fn open_screener_filter_numbers_reach_the_ui_as_strings() {
+        let part: ContentPart = serde_json::from_value(json!({
+            "type": "structured_action",
+            "action_id": "a5", "clicked": false,
+            "action": { "open_screener": {
+                "filters": [
+                    { "left": { "name": "market_cap" }, "op": { "name": "GREATER_OR_EQUAL" },
+                      "right": [{ "value": 1000000000.0 }] },
+                    { "left": { "name": "sector" }, "op": { "name": "EQUAL" },
+                      "right": [{ "value": "Technology" }] }
+                ],
+                "unknown_key": 1
+            }}
+        }))
+        .expect("parses");
+        let out = serde_json::to_value(&part).expect("serialises");
+        let filters = &out["action"]["open_screener"]["filters"];
+        assert_eq!(filters[0]["right"][0]["value"], json!("1000000000"));
+        assert_eq!(filters[1]["right"][0]["value"], json!("Technology"));
+        assert_eq!(out["action"]["open_screener"]["unknown_key"], json!(1));
+
+        // A malformed payload still parses (the UI shows "Unsupported suggestion.").
+        let odd: ContentPart = serde_json::from_value(json!({
+            "type": "structured_action", "action_id": "a6", "clicked": false,
+            "action": { "open_screener": "nope" }
+        }))
+        .expect("parses");
+        assert!(matches!(odd, ContentPart::StructuredAction(_)));
     }
 
     #[test]

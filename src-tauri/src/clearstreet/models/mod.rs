@@ -21,6 +21,7 @@ pub mod omni;
 pub mod option_contract;
 pub mod order;
 pub mod position;
+pub mod screener;
 pub mod watchlist;
 
 pub use account::*;
@@ -35,6 +36,7 @@ pub use omni::*;
 pub use option_contract::*;
 pub use order::*;
 pub use position::*;
+pub use screener::*;
 pub use watchlist::*;
 
 /// Shorthands for the decimal-as-string serde adapters.
