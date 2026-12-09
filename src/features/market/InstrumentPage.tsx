@@ -5,6 +5,8 @@ import { exchangeName } from "../../lib/exchanges";
 import { getBorrowRate, getInstrument } from "../../lib/ipc";
 import { toAppError, type Instrument, type Side } from "../../lib/types";
 import { useTicketStore } from "../orders/useTicketStore";
+import { InstrumentTabs } from "../research/InstrumentTabs";
+import { researchPath } from "../research/paths";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
 import { borrowLine, instrumentBadges, showsBorrowLine } from "./instrument";
 import { OpenChartButton } from "./OpenChartButton";
@@ -49,6 +51,7 @@ export function InstrumentPage() {
             <QuoteBlock instrumentId={instrument.data.id} />
           </Card>
           <Actions inst={instrument.data} />
+          <InstrumentTabs instrumentId={instrument.data.id} />
         </>
       )}
     </section>
@@ -147,7 +150,7 @@ function Actions({ inst }: { inst: Instrument }) {
           Option chain
         </Button>
       )}
-      <Button onClick={() => navigate(`/research/${encodeURIComponent(inst.id)}`)}>Research</Button>
+      <Button onClick={() => navigate(researchPath(inst.id))}>Research</Button>
     </div>
   );
 }

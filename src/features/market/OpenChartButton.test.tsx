@@ -14,6 +14,7 @@ vi.mock("../../lib/ipc", () => ({
   openChartWindow: vi.fn(),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
   listWatchlists: vi.fn(() => Promise.resolve([])),
+  getResearch: vi.fn(() => Promise.resolve({ kind: "fundamentals", data: null })),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({

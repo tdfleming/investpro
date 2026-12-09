@@ -32,6 +32,25 @@ describe("ipc", () => {
   });
 });
 
+describe("research wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue({});
+    const id = "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b";
+    await ipc.getResearch(id, "income");
+    await ipc.getResearch(id, "transcripts", "tok-2");
+    await ipc.getNews({ instrumentIds: [id], pageToken: "n2" });
+    await ipc.openNewsLink("https://example.com/news/1");
+    expect(invoke.mock.calls).toEqual([
+      ["get_research", { instrumentId: id, kind: "income", pageToken: undefined }],
+      ["get_research", { instrumentId: id, kind: "transcripts", pageToken: "tok-2" }],
+      ["get_news", { params: { instrumentIds: [id], pageToken: "n2" } }],
+      ["open_news_link", { url: "https://example.com/news/1" }],
+    ]);
+  });
+});
+
 describe("live trading wrappers", () => {
   beforeEach(() => invoke.mockReset());
 

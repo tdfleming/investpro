@@ -4,6 +4,8 @@ import {
   fmtAccount,
   fmtAgo,
   fmtClientId,
+  fmtCompact,
+  fmtCompactMoney,
   fmtFixed,
   fmtMoney,
   fmtPct,
@@ -146,5 +148,17 @@ describe("JWT expiry helpers", () => {
     const now = Date.parse("2026-12-04T00:00:00Z");
     expect(daysUntil("2026-12-09T00:00:00Z", now)).toBe(5);
     expect(daysUntil("2026-12-01T00:00:00Z", now)).toBe(0);
+  });
+});
+
+describe("fmtCompact / fmtCompactMoney", () => {
+  it("compacts from a million using string digits only", () => {
+    expect(fmtCompact("29943000000")).toBe("29.94B");
+    expect(fmtCompact("-2600000000")).toBe("−2.60B");
+    expect(fmtCompact("999999")).toBeNull();
+    expect(fmtCompactMoney("352583000000")).toBe("$352.58B");
+    expect(fmtCompactMoney("-23000000000")).toBe("−$23.00B");
+    expect(fmtCompactMoney("1.5")).toBeNull();
+    expect(fmtCompactMoney("n/a")).toBeNull();
   });
 });

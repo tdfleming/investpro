@@ -975,3 +975,161 @@ export type CreateScreenerRequest = {
 
 /** Absent = unchanged; `[]` clears. */
 export type PatchScreenerRequest = Partial<CreateScreenerRequest>;
+
+// ---------------------------------------------------------------------------------------
+// Research (P6-01) and news (P6-02): commands/research.rs. API objects keep snake_case;
+// every money / ratio / per-share value is a decimal string (null = no data).
+// ---------------------------------------------------------------------------------------
+
+export type ResearchKind =
+  "fundamentals" | "income" | "balance" | "cashflow" | "analysts" | "transcripts" | "events";
+
+/** Statement kinds: one page = up to 8 periods (columns), newest first. */
+export type StatementKind = "income" | "balance" | "cashflow";
+
+/** One page of a paged list (`nextPageToken` absent on the last page). */
+export type ResearchPage<T> = { items: T[]; nextPageToken?: string };
+
+export type Fundamentals = {
+  /** Shares per day over 30 days (a whole-number string). */
+  average_volume: string | null;
+  beta: string | null;
+  description: string | null;
+  /** TTM yield as a ratio ("0.005" = 0.5%). */
+  dividend_yield: string | null;
+  earnings_per_share: string | null;
+  fifty_two_week_high: string | null;
+  fifty_two_week_low: string | null;
+  industry: string | null;
+  list_date: string | null;
+  logo_url: string | null;
+  market_cap: string | null;
+  previous_close: string | null;
+  price_to_earnings: string | null;
+  reporting_currency: string | null;
+  sector: string | null;
+};
+
+export type AnalystRating = "STRONG_BUY" | "BUY" | "HOLD" | "SELL" | "STRONG_SELL" | "OTHER";
+
+export type AnalystConsensus = {
+  date: string;
+  distribution: {
+    strong_buy: number;
+    buy: number;
+    hold: number;
+    sell: number;
+    strong_sell: number;
+  } | null;
+  price_target: { high: string; low: string; average: string; currency: string } | null;
+  rating: AnalystRating | null;
+};
+
+export type FiscalPeriodType = "QUARTERLY" | "ANNUAL" | "TTM" | "BIANNUAL" | "OTHER";
+
+/**
+ * One statement period. `values` holds every decimal line item the API sent, keyed by the
+ * API field name (e.g. `revenue`); null / missing items are absent.
+ */
+export type StatementPeriod = {
+  year: number;
+  period: string;
+  period_type: FiscalPeriodType;
+  reported_currency: string;
+  filing_date: string;
+  accepted_date: string;
+  values: Record<string, string>;
+};
+
+export type EarningsTranscript = {
+  year: number;
+  period: "Q1" | "Q2" | "Q3" | "Q4" | "OTHER";
+  period_type: FiscalPeriodType;
+  date: string;
+  content: string;
+};
+
+export type EarningsEvent = {
+  date: string;
+  eps_actual: string | null;
+  eps_estimate: string | null;
+  /** Already a percent ("2.5" = 2.5%). */
+  eps_surprise_percent: string | null;
+  report_time: "BMO" | "AMC" | "OTHER" | null;
+  revenue_actual: string | null;
+  revenue_estimate: string | null;
+  revenue_surprise_percent: string | null;
+  transcript_available: boolean;
+};
+
+export type DividendEvent = {
+  ex_date: string;
+  adjusted_dividend_amount: string;
+  declaration_date: string | null;
+  dividend_amount: string | null;
+  /** Percent per the spec example ("0.44" = 0.44%). */
+  dividend_yield: string | null;
+  frequency: string | null;
+  payment_date: string | null;
+  record_date: string | null;
+};
+
+export type SplitEvent = {
+  date: string;
+  numerator: string;
+  denominator: string;
+  split_type: string;
+};
+
+/** IPO amounts are free text in the spec. */
+export type IpoEvent = {
+  date: string;
+  actions: string | null;
+  announced_at: string | null;
+  company: string | null;
+  exchange: string | null;
+  market_cap: string | null;
+  offering_amount: string | null;
+  price_range: string | null;
+  shares: string | null;
+};
+
+export type InstrumentEvents = {
+  instrument_id: string;
+  earnings: EarningsEvent[];
+  dividends: DividendEvent[];
+  splits: SplitEvent[];
+  ipos: IpoEvent[];
+  reporting_currency: string | null;
+};
+
+/** `get_research` result, typed per kind. `null` data = ClearStreet has none. */
+export type Research =
+  | { kind: "fundamentals"; data: Fundamentals | null }
+  | { kind: "income"; data: ResearchPage<StatementPeriod> }
+  | { kind: "balance"; data: ResearchPage<StatementPeriod> }
+  | { kind: "cashflow"; data: ResearchPage<StatementPeriod> }
+  | { kind: "analysts"; data: AnalystConsensus | null }
+  | { kind: "transcripts"; data: ResearchPage<EarningsTranscript> }
+  | { kind: "events"; data: InstrumentEvents };
+
+export type NewsInstrument = {
+  instrument_id: string;
+  name: string | null;
+  /** Show exactly as given (OSI symbols keep their spaces). */
+  symbol: string | null;
+};
+
+export type NewsItem = {
+  instruments: NewsInstrument[];
+  news_type: "NEWS" | "PRESS_RELEASE" | "OTHER";
+  published_at: string;
+  publisher: string;
+  site: string | null;
+  text: string | null;
+  title: string;
+  /** A safe http(s) link Rust will open with `open_news_link`; null when there is none. */
+  url: string | null;
+};
+
+export type NewsParams = { instrumentIds?: string[]; pageToken?: string };

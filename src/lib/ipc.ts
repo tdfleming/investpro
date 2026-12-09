@@ -44,6 +44,11 @@ import type {
   ScreenerEntry,
   ScreenerPage,
   ScreenerSearchRequest,
+  NewsItem,
+  NewsParams,
+  Research,
+  ResearchKind,
+  ResearchPage,
 } from "./types";
 
 export type BuildInfo = {
@@ -233,3 +238,22 @@ export const listAlerts = () => invoke<AlertRule[]>("list_alerts");
 /** Creates (no `id`) or edits a rule. Rejects with `validation` (details keyed by field). */
 export const saveAlert = (rule: AlertRuleInput) => invoke<AlertRule>("save_alert", { rule });
 export const deleteAlert = (id: string) => invoke<void>("delete_alert", { id });
+
+// commands/research.rs (read-only research and news; nothing here touches an order)
+/**
+ * One research view for an instrument UUID (symbols are refused with `validation`).
+ * `pageToken` (from `data.nextPageToken`) only for statements and transcripts.
+ */
+export const getResearch = <K extends ResearchKind>(
+  instrumentId: string,
+  kind: K,
+  pageToken?: string,
+) => invoke<Extract<Research, { kind: K }>>("get_research", { instrumentId, kind, pageToken });
+/** One page of news (20 items), optionally for some instrument UUIDs. */
+export const getNews = (params: NewsParams) =>
+  invoke<ResearchPage<NewsItem>>("get_news", { params });
+/**
+ * Rust opens the link in the system browser. Only http(s) links a recent `getNews`
+ * returned are accepted (else `blocked`); the webview can't open URLs itself.
+ */
+export const openNewsLink = (url: string) => invoke<void>("open_news_link", { url });
