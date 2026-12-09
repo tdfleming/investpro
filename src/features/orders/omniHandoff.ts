@@ -8,7 +8,7 @@
 
 import { validateOrder } from "../../lib/ipc";
 import { toAppError, type AppError, type OrderDraft } from "../../lib/types";
-import { BLOCK_REASON_TEXT, shortBlocked } from "./ShortCallout";
+import { blockedShortMessage, shortBlocked } from "./ShortCallout";
 import { useTicketStore, type BatchItem } from "./useTicketStore";
 
 export type OmniNotAdded = { draft: OrderDraft; reason: string };
@@ -46,10 +46,7 @@ export async function loadOmniDraftsIntoBatch(
     try {
       const v = await validateOrder(draft);
       if (shortBlocked(v.short)) {
-        const why = v.short?.blockReason
-          ? BLOCK_REASON_TEXT[v.short.blockReason]
-          : BLOCK_REASON_TEXT.unknown_shortability;
-        reason = `Can't short ${draft.symbol}: ${why}.`;
+        reason = blockedShortMessage(v.short, draft.symbol);
       } else if (!v.ok) {
         reason = firstFieldError(v.fieldErrors);
       } else {

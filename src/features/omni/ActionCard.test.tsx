@@ -162,6 +162,42 @@ describe("SUGGESTED ORDER (PREFILL_ORDER NEW)", () => {
     expectNothingSent();
   });
 
+  it("an option sell that would write gets the option_writing reason, OSI kept exact", async () => {
+    const user = userEvent.setup();
+    const osi = "TSLA  270115C00250000";
+    const d = draft({ symbol: osi, side: "SELL", quantity: "3" });
+    vi.mocked(ipc.omniActionToDrafts).mockResolvedValue([d]);
+    vi.mocked(ipc.validateOrder).mockResolvedValue({
+      ok: false,
+      fieldErrors: {},
+      planned: [],
+      short: {
+        heldLong: "1",
+        openSellQty: "0",
+        shortQty: "2",
+        closeQty: "1",
+        allowed: false,
+        blockReason: "option_writing",
+        shortableAttribute: "NOT_SHORTABLE",
+        rule201: null,
+      },
+    });
+    renderWithProviders(<ActionCard part={NEW_PART} responseId="r-1" final />);
+    const warning = await screen.findByTestId("omni-short-warning");
+    expect(warning).toHaveAttribute("data-tone", "loss");
+    expect(warning).toHaveTextContent(
+      "Can't sell TSLA 270115C00250000 to open: writing options isn't supported in InvestPro.",
+    );
+    expect(within(warning).getByText(osi, { normalizer: (s) => s }).textContent).toBe(osi);
+    await user.click(screen.getByRole("button", { name: "Open in order ticket" }));
+    const notAdded = await screen.findByText(/Not added:/);
+    expect(notAdded.textContent).toContain(
+      `Can't sell ${osi} to open: writing options isn't supported in InvestPro.`,
+    );
+    expect(useTicketStore.getState().batch).toHaveLength(0);
+    expectNothingSent();
+  });
+
   it("history suggestions (no response id) can't be converted", () => {
     renderWithProviders(<ActionCard part={NEW_PART} responseId={null} final />);
     expect(screen.getByText(SUGGESTION_EXPIRED)).toBeInTheDocument();

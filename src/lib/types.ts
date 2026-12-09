@@ -126,10 +126,15 @@ export type ShortBlockReason =
   | "short_prohibited"
   | "cash_account"
   | "unknown_shortability"
-  /** SHORTS_ENABLED = false (until Phase 6). */
-  | "shorts_disabled";
+  /** SHORTS_ENABLED = false (it was until Phase 6). */
+  | "shorts_disabled"
+  /** An option SELL beyond what is held long (writing): never allowed. */
+  | "option_writing";
 
-/** IPC.md `ShortAnalysis` (SELL drafts only). Quantities are decimal strings. */
+/**
+ * IPC.md `ShortAnalysis` (stock SELL drafts, and option SELLs that would write).
+ * Quantities are decimal strings.
+ */
 export type ShortAnalysis = {
   heldLong: string;
   /** Open SELL quantity, including earlier drafts in the same batch. */
