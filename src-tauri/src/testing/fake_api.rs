@@ -1,0 +1,671 @@
+//! `FakeApi`: an in-memory ClearStreet for the order flow tests (docs/TESTING.md §2).
+//!
+//! Serves positions, open orders, balances and instruments; answers previews; submits per
+//! a scripted [`SubmitBehaviour`]; remembers what "ClearStreet" holds so reconciliation
+//! can find it; records every call (including whether a `TradingGuard` came with it).
+
+// Shared test fake: not every test module uses every builder.
+#![allow(dead_code)]
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use reqwest::Method;
+use serde_json::{Value, json};
+
+use crate::clearstreet::api::{ClearStreetApi, is_order_mutation};
+use crate::clearstreet::envelope::{Envelope, ResponseMetadata};
+use crate::error::AppError;
+use crate::safety::TradingGuard;
+
+pub const ACCOUNT: i64 = 19816;
+pub const AAPL_ID: &str = "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b";
+pub const XLE_ID: &str = "1f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5c";
+
+#[derive(Debug, Clone)]
+pub struct RecordedCall {
+    pub method: Method,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub body: Option<Value>,
+    pub guarded: bool,
+    pub timeout: Option<Duration>,
+}
+
+/// How `POST …/orders/preview` answers.
+#[derive(Debug, Clone)]
+pub enum PreviewBehaviour {
+    /// One `{ id, preview }` per order; amount = quantity × (limit price or 100).
+    Echo,
+    /// Like `Echo`, but orders for these symbols get an `error` entry.
+    ErrorFor(Vec<String>),
+    /// The call fails.
+    Fail(AppError),
+}
+
+/// How `POST …/orders` answers.
+#[derive(Debug, Clone)]
+pub enum SubmitBehaviour {
+    /// Every order accepted with status `NEW` (and stored).
+    Ok,
+    /// 200; order `i` gets `statuses[i]` (stored).
+    Statuses(Vec<&'static str>),
+    /// 200 but order `i` is missing from `data` (all stored).
+    Omit(usize),
+    /// Transport timeout. `stored`: ClearStreet kept the orders anyway.
+    Timeout { stored: bool },
+    /// A full HTTP answer the client passes through (`Ok(envelope)`), e.g. 400 / 422.
+    Reply(u16, Value),
+    /// The client returns this error (401, 403, 429, 5xx…).
+    Err(AppError),
+    /// ClearStreet stores the orders but the answer never comes (the app is killed while
+    /// waiting: tests drop the future).
+    Hang,
+}
+
+/// How `PATCH …/orders/{id}`, `DELETE …/orders/{id}` and `DELETE …/orders` answer.
+#[derive(Debug, Clone)]
+pub enum MutationBehaviour {
+    /// HTTP 200; the answer carries the order(s) with this status (real API: `PENDING_CANCEL`,
+    /// `PENDING_REPLACE`; the Prism mock: `CANCELED`, `NEW`). Afterwards the fake holds
+    /// cancelled orders as `CANCELED` (no longer open) and replaced ones with the new fields.
+    Ok(&'static str),
+    /// A full HTTP answer the client passes through (`Ok(envelope)`), e.g. 400 / 404.
+    Reply(u16, Value),
+    /// Transport timeout. `applied`: ClearStreet acted on it anyway.
+    Timeout { applied: bool },
+    /// The client returns this error (401, 403, 429, 5xx…).
+    Err(AppError),
+}
+
+struct State {
+    positions: Vec<Value>,
+    open_orders: Vec<Value>,
+    instruments: Vec<Value>,
+    balances: Value,
+    preview: PreviewBehaviour,
+    submits: VecDeque<SubmitBehaviour>,
+    mutations: VecDeque<MutationBehaviour>,
+    broker_orders: Vec<Value>,
+    hide_lookups: usize,
+    lookup_errors: VecDeque<AppError>,
+    lookups: usize,
+    fail_from: Option<(usize, AppError)>,
+    calls: Vec<RecordedCall>,
+}
+
+/// Runs right before a guarded request would leave the "client" (before its precheck).
+pub type BeforeGuardedSend = Box<dyn Fn() + Send + Sync>;
+
+pub struct FakeApi {
+    state: Mutex<State>,
+    before_guarded_send: Option<BeforeGuardedSend>,
+    during_preview: Option<BeforeGuardedSend>,
+}
+
+fn env(data: Value, status: u16) -> Envelope<Value> {
+    Envelope {
+        data: Some(data),
+        error: None,
+        metadata: ResponseMetadata {
+            request_id: "rid-fake".into(),
+            ..Default::default()
+        },
+        http_status: status,
+    }
+}
+
+fn fixture(file: &str, example: &str) -> Value {
+    let path = format!("{}/tests/fixtures/{file}.json", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).expect("fixture file");
+    let all: Value = serde_json::from_str(&text).expect("fixture json");
+    all[example]["data"].clone()
+}
+
+/// A tradable, fractionable, easy-to-borrow common stock.
+pub fn instrument(symbol: &str, id: &str) -> Value {
+    let mut v = fixture("instrument", "EasyToBorrowInstrument");
+    v["symbol"] = json!(symbol);
+    v["id"] = json!(id);
+    v["is_fractionable"] = json!(true);
+    v["shortable_attribute"] = json!("EASY_TO_BORROW");
+    v
+}
+
+pub fn position(symbol: &str, id: &str, qty: &str, long: bool) -> Value {
+    json!({
+        "account_id": ACCOUNT, "instrument_id": id, "instrument_type": "COMMON_STOCK",
+        "symbol": symbol, "position_type": if long { "LONG" } else { "SHORT" },
+        "quantity": qty, "available_quantity": qty, "market_value": "0"
+    })
+}
+
+/// An order as ClearStreet returns it.
+pub fn order(client_id: &str, symbol: &str, side: &str, qty: &str, status: &str) -> Value {
+    json!({
+        "id": format!("broker-{client_id}"), "client_order_id": client_id, "account_id": ACCOUNT,
+        "symbol": symbol, "side": side, "status": status, "order_type": "LIMIT",
+        "time_in_force": "DAY", "quantity": qty, "filled_quantity": "0", "leaves_quantity": qty,
+        "details": [], "venue": "XNAS",
+        "created_at": "2026-12-07T15:00:00Z", "updated_at": "2026-12-07T15:00:00Z"
+    })
+}
+
+fn order_from_request(req: &Value, status: &str) -> Value {
+    order(
+        req["id"].as_str().unwrap_or("no-id"),
+        req["symbol"].as_str().unwrap_or("?"),
+        req["side"].as_str().unwrap_or("BUY"),
+        req["quantity"].as_str().unwrap_or("0"),
+        status,
+    )
+}
+
+fn decode(seg: &str) -> String {
+    let bytes = seg.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(&seg[i + 1..i + 3], 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).expect("utf8")
+}
+
+impl Default for FakeApi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeApi {
+    /// AAPL and XLE instruments, no positions, no open orders, margin balances.
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(State {
+                positions: vec![],
+                open_orders: vec![],
+                instruments: vec![instrument("AAPL", AAPL_ID), instrument("XLE", XLE_ID)],
+                balances: fixture("balances", "MarginAccountBalances"),
+                preview: PreviewBehaviour::Echo,
+                submits: VecDeque::new(),
+                mutations: VecDeque::new(),
+                broker_orders: vec![],
+                hide_lookups: 0,
+                lookup_errors: VecDeque::new(),
+                lookups: 0,
+                fail_from: None,
+                calls: vec![],
+            }),
+            before_guarded_send: None,
+            during_preview: None,
+        }
+    }
+
+    /// Runs `f` when a guarded request reaches the fake, before the guard's precheck (like
+    /// something changing while the real client waits for the rate limiter).
+    pub fn before_guarded_send(mut self, f: BeforeGuardedSend) -> Self {
+        self.before_guarded_send = Some(f);
+        self
+    }
+
+    /// Runs `f` while `POST …/orders/preview` is in flight (e.g. a session change).
+    pub fn during_preview(mut self, f: BeforeGuardedSend) -> Self {
+        self.during_preview = Some(f);
+        self
+    }
+
+    fn st(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("fake lock")
+    }
+
+    pub fn with_positions(self, positions: Vec<Value>) -> Self {
+        self.st().positions = positions;
+        self
+    }
+    pub fn with_open_orders(self, orders: Vec<Value>) -> Self {
+        self.st().open_orders = orders;
+        self
+    }
+    pub fn with_preview(self, b: PreviewBehaviour) -> Self {
+        self.st().preview = b;
+        self
+    }
+    pub fn on_submit(self, b: SubmitBehaviour) -> Self {
+        self.st().submits.push_back(b);
+        self
+    }
+    pub fn on_mutation(self, b: MutationBehaviour) -> Self {
+        self.st().mutations.push_back(b);
+        self
+    }
+    /// The `PATCH`/`DELETE` calls on orders.
+    pub fn mutations(&self) -> Vec<RecordedCall> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.method == Method::PATCH || c.method == Method::DELETE)
+            .collect()
+    }
+    pub fn open_orders(&self) -> Vec<Value> {
+        self.st().open_orders.clone()
+    }
+    /// The first `n` `order_ids` lookups find nothing.
+    pub fn hide_lookups(self, n: usize) -> Self {
+        self.st().hide_lookups = n;
+        self
+    }
+    pub fn lookup_error(self, e: AppError) -> Self {
+        self.st().lookup_errors.push_back(e);
+        self
+    }
+    /// Lookup number `n` (1-based) and every later one fail with `e`.
+    pub fn fail_lookups_from(self, n: usize, e: AppError) -> Self {
+        self.st().fail_from = Some((n, e));
+        self
+    }
+    pub fn with_broker_orders(self, orders: Vec<Value>) -> Self {
+        self.st().broker_orders = orders;
+        self
+    }
+    pub fn set_positions(&self, positions: Vec<Value>) {
+        self.st().positions = positions;
+    }
+    pub fn set_open_orders(&self, orders: Vec<Value>) {
+        self.st().open_orders = orders;
+    }
+
+    pub fn calls(&self) -> Vec<RecordedCall> {
+        self.st().calls.clone()
+    }
+
+    pub fn calls_to(&self, method: Method, path_suffix: &str) -> Vec<RecordedCall> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.method == method && c.path.ends_with(path_suffix))
+            .collect()
+    }
+
+    /// The `POST …/orders` calls (submits, not previews).
+    pub fn submits(&self) -> Vec<RecordedCall> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.method == Method::POST && c.path.ends_with("/orders"))
+            .collect()
+    }
+
+    fn preview(&self, body: &Value) -> Result<Envelope<Value>, AppError> {
+        let behaviour = self.st().preview.clone();
+        let failing = match behaviour {
+            PreviewBehaviour::Fail(e) => return Err(e),
+            PreviewBehaviour::Echo => vec![],
+            PreviewBehaviour::ErrorFor(symbols) => symbols,
+        };
+        let orders = body.as_array().cloned().unwrap_or_default();
+        let data: Vec<Value> = orders
+            .iter()
+            .map(|o| {
+                let symbol = o["symbol"].as_str().unwrap_or_default();
+                if failing.iter().any(|s| s == symbol) {
+                    return json!({ "id": o["id"], "error": { "code": 400, "message": format!("Security not found: {symbol}") } });
+                }
+                let qty: rust_decimal::Decimal =
+                    o["quantity"].as_str().unwrap_or("0").parse().unwrap_or_default();
+                let px: rust_decimal::Decimal = o["limit_price"]
+                    .as_str()
+                    .unwrap_or("100.00")
+                    .parse()
+                    .unwrap_or_default();
+                let amt = qty * px;
+                let change = if o["side"] == "BUY" { -amt } else { amt };
+                let delta = |b: rust_decimal::Decimal, c: rust_decimal::Decimal| {
+                    json!({ "before": b.to_string(), "after": (b + c).to_string(), "change": c.to_string() })
+                };
+                let zero = rust_decimal::Decimal::ZERO;
+                let bp = rust_decimal::Decimal::new(18_000_000, 2);
+                json!({ "id": o["id"], "preview": {
+                    "account_id": ACCOUNT, "currency": "USD",
+                    "amount": { "gross_amount": amt.to_string(), "net_amount": amt.to_string() },
+                    "buying_power": delta(bp, change),
+                    "equity": delta(rust_decimal::Decimal::new(12_500_000, 2), zero),
+                    "errors": [],
+                    "margin_details": {
+                        "initial_margin_excess": delta(zero, zero), "initial_margin_requirement": delta(zero, zero),
+                        "maintenance_margin_excess": delta(zero, zero), "maintenance_margin_requirement": delta(zero, zero),
+                        "overnight_margin_excess": delta(zero, zero), "overnight_margin_requirement": delta(zero, zero)
+                    },
+                    "positions": []
+                }})
+            })
+            .collect();
+        Ok(env(Value::Array(data), 200))
+    }
+
+    /// `None`: never answer ([`SubmitBehaviour::Hang`]).
+    fn submit(&self, body: &Value) -> Option<Result<Envelope<Value>, AppError>> {
+        let mut st = self.st();
+        let behaviour = st.submits.pop_front().unwrap_or(SubmitBehaviour::Ok);
+        let reqs = body.as_array().cloned().unwrap_or_default();
+        let store = |st: &mut State, statuses: &[&str]| -> Vec<Value> {
+            let orders: Vec<Value> = reqs
+                .iter()
+                .enumerate()
+                .map(|(i, r)| order_from_request(r, statuses.get(i).copied().unwrap_or("NEW")))
+                .collect();
+            st.broker_orders.extend(orders.iter().cloned());
+            orders
+        };
+        Some(match behaviour {
+            SubmitBehaviour::Ok => Ok(env(Value::Array(store(&mut st, &[])), 200)),
+            SubmitBehaviour::Statuses(s) => Ok(env(Value::Array(store(&mut st, &s)), 200)),
+            SubmitBehaviour::Omit(i) => {
+                let mut orders = store(&mut st, &[]);
+                orders.remove(i);
+                Ok(env(Value::Array(orders), 200))
+            }
+            SubmitBehaviour::Timeout { stored } => {
+                if stored {
+                    store(&mut st, &[]);
+                }
+                Err(AppError::network("ClearStreet didn't respond in time."))
+            }
+            SubmitBehaviour::Reply(status, body) => {
+                let mut e: Envelope<Value> = serde_json::from_value(body).expect("envelope");
+                e.http_status = status;
+                Ok(e)
+            }
+            SubmitBehaviour::Err(e) => Err(e),
+            SubmitBehaviour::Hang => {
+                store(&mut st, &[]);
+                return None;
+            }
+        })
+    }
+
+    fn apply_mutation(st: &mut State, method: &Method, target: Option<&str>, body: &Value) {
+        let matches = |o: &Value| match target {
+            Some(id) => o["id"].as_str() == Some(id) || o["client_order_id"].as_str() == Some(id),
+            None => true,
+        };
+        if *method == Method::DELETE {
+            for o in st.broker_orders.iter_mut().filter(|o| matches(o)) {
+                o["status"] = json!("CANCELED");
+            }
+            let cancelled: Vec<Value> = st
+                .open_orders
+                .iter()
+                .filter(|o| matches(o))
+                .cloned()
+                .map(|mut o| {
+                    o["status"] = json!("CANCELED");
+                    o
+                })
+                .collect();
+            st.open_orders.retain(|o| !matches(o));
+            st.broker_orders.extend(cancelled);
+        } else {
+            for o in st
+                .open_orders
+                .iter_mut()
+                .chain(st.broker_orders.iter_mut())
+                .filter(|o| matches(o))
+            {
+                if let Some(fields) = body.as_object() {
+                    for (k, v) in fields {
+                        o[k.as_str()] = v.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    fn mutate(
+        &self,
+        method: &Method,
+        path: &str,
+        body: &Value,
+    ) -> Result<Envelope<Value>, AppError> {
+        let mut st = self.st();
+        let behaviour = st
+            .mutations
+            .pop_front()
+            .unwrap_or(MutationBehaviour::Ok("PENDING_CANCEL"));
+        let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+        let target = match segs.as_slice() {
+            ["v1", "accounts", _, "orders", id] => Some(decode(id)),
+            ["v1", "accounts", _, "orders"] => None,
+            _ => panic!("FakeApi: unexpected {method} {path}"),
+        };
+        match behaviour {
+            MutationBehaviour::Ok(status) => {
+                let matches = |o: &Value| match &target {
+                    Some(id) => {
+                        o["id"].as_str() == Some(id.as_str())
+                            || o["client_order_id"].as_str() == Some(id.as_str())
+                    }
+                    None => true,
+                };
+                let mut hits: Vec<Value> = st
+                    .open_orders
+                    .iter()
+                    .filter(|o| matches(o))
+                    .cloned()
+                    .collect();
+                if hits.is_empty() && target.is_some() {
+                    hits = st
+                        .broker_orders
+                        .iter()
+                        .filter(|o| matches(o))
+                        .cloned()
+                        .collect();
+                }
+                if hits.is_empty() {
+                    let message = if target.is_some() {
+                        "Order not found for account"
+                    } else {
+                        "No orders match the specified filters"
+                    };
+                    return Ok(Envelope {
+                        data: None,
+                        error: Some(crate::clearstreet::envelope::ApiError {
+                            code: 404,
+                            message: message.into(),
+                            details: None,
+                        }),
+                        metadata: ResponseMetadata {
+                            request_id: "rid-fake".into(),
+                            ..Default::default()
+                        },
+                        http_status: 404,
+                    });
+                }
+                Self::apply_mutation(&mut st, method, target.as_deref(), body);
+                let answered: Vec<Value> = hits
+                    .into_iter()
+                    .map(|mut o| {
+                        if let (true, Some(fields)) = (*method == Method::PATCH, body.as_object()) {
+                            for (k, v) in fields {
+                                o[k.as_str()] = v.clone();
+                            }
+                        }
+                        o["status"] = json!(status);
+                        o
+                    })
+                    .collect();
+                let data = match target {
+                    Some(_) => answered.into_iter().next().unwrap_or(Value::Null),
+                    None => Value::Array(answered),
+                };
+                Ok(env(data, 200))
+            }
+            MutationBehaviour::Reply(status, reply) => {
+                let mut e: Envelope<Value> = serde_json::from_value(reply).expect("envelope");
+                e.http_status = status;
+                Ok(e)
+            }
+            MutationBehaviour::Timeout { applied } => {
+                if applied {
+                    Self::apply_mutation(&mut st, method, target.as_deref(), body);
+                }
+                Err(AppError::network("ClearStreet didn't respond in time."))
+            }
+            MutationBehaviour::Err(e) => Err(e),
+        }
+    }
+
+    fn lookup(&self, ids: &str) -> Result<Envelope<Value>, AppError> {
+        let mut st = self.st();
+        st.lookups += 1;
+        if let Some((n, e)) = &st.fail_from
+            && st.lookups >= *n
+        {
+            return Err(e.clone());
+        }
+        if let Some(e) = st.lookup_errors.pop_front() {
+            return Err(e);
+        }
+        if st.hide_lookups > 0 {
+            st.hide_lookups -= 1;
+            return Ok(env(json!([]), 200));
+        }
+        let wanted: Vec<&str> = ids.split(',').collect();
+        let found: Vec<Value> = st
+            .broker_orders
+            .iter()
+            .filter(|o| {
+                wanted.iter().any(|w| {
+                    o["client_order_id"].as_str() == Some(w) || o["id"].as_str() == Some(w)
+                })
+            })
+            .cloned()
+            .collect();
+        Ok(env(Value::Array(found), 200))
+    }
+}
+
+#[async_trait]
+impl ClearStreetApi for FakeApi {
+    async fn get_json(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Envelope<Value>, AppError> {
+        self.st().calls.push(RecordedCall {
+            method: Method::GET,
+            path: path.to_string(),
+            query: query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+            body: None,
+            guarded: false,
+            timeout: None,
+        });
+        let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+        match segs.as_slice() {
+            ["v1", "accounts", _, "positions"] => {
+                Ok(env(Value::Array(self.st().positions.clone()), 200))
+            }
+            ["v1", "accounts", _, "balances"] => Ok(env(self.st().balances.clone(), 200)),
+            ["v1", "accounts", _, "executions"] => Ok(env(json!([]), 200)),
+            ["v1", "accounts", _, "orders"] => {
+                match query.iter().find(|(k, _)| *k == "order_ids") {
+                    Some((_, ids)) => self.lookup(ids),
+                    None => Ok(env(Value::Array(self.st().open_orders.clone()), 200)),
+                }
+            }
+            ["v1", "accounts", _, "orders", id] => {
+                let id = decode(id);
+                let st = self.st();
+                let found = st
+                    .open_orders
+                    .iter()
+                    .chain(st.broker_orders.iter())
+                    .find(|o| {
+                        o["id"].as_str() == Some(id.as_str())
+                            || o["client_order_id"].as_str() == Some(id.as_str())
+                    })
+                    .cloned();
+                match found {
+                    Some(o) => Ok(env(o, 200)),
+                    None => {
+                        Err(AppError::api(format!("Order {id} not found")).with_http_status(404))
+                    }
+                }
+            }
+            ["v1", "instruments", seg] => {
+                let key = decode(seg);
+                let found = self
+                    .st()
+                    .instruments
+                    .iter()
+                    .find(|i| {
+                        i["id"].as_str() == Some(key.as_str())
+                            || i["symbol"].as_str() == Some(key.as_str())
+                    })
+                    .cloned();
+                match found {
+                    Some(i) => Ok(env(i, 200)),
+                    None => Err(AppError::api("Instrument not found").with_http_status(404)),
+                }
+            }
+            _ => panic!("FakeApi: unexpected GET {path}"),
+        }
+    }
+
+    async fn send_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        guard: Option<&TradingGuard<'_>>,
+        timeout: Duration,
+    ) -> Result<Envelope<Value>, AppError> {
+        // Like the real client: a guarded request whose precheck fails is never sent
+        // (and so never recorded).
+        if let Some(guard) = guard {
+            if let Some(f) = &self.before_guarded_send {
+                f();
+            }
+            guard.precheck()?;
+        }
+        self.st().calls.push(RecordedCall {
+            method: method.clone(),
+            path: path.to_string(),
+            query: vec![],
+            body: body.clone(),
+            guarded: guard.is_some(),
+            timeout: Some(timeout),
+        });
+        // Same S-1 check as the real client.
+        if guard.is_none() && is_order_mutation(&method, path) {
+            return Err(AppError::blocked("no guard"));
+        }
+        let body = body.unwrap_or(Value::Null);
+        if method == Method::POST && path.ends_with("/orders/preview") {
+            if let Some(f) = &self.during_preview {
+                f();
+            }
+            return self.preview(&body);
+        }
+        if method == Method::POST && path.ends_with("/orders") {
+            return match self.submit(&body) {
+                Some(r) => r,
+                None => std::future::pending().await,
+            };
+        }
+        if method == Method::PATCH || method == Method::DELETE {
+            return self.mutate(&method, path, &body);
+        }
+        panic!("FakeApi: unexpected {method} {path}");
+    }
+}

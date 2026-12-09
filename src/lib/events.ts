@@ -3,7 +3,13 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
-import type { AccountBalances, MarketDataSnapshot, Position, SessionState } from "./types";
+import type {
+  AccountBalances,
+  MarketDataSnapshot,
+  OrderUpdate,
+  Position,
+  SessionState,
+} from "./types";
 
 export type PollerKind = "quotes" | "portfolio" | "orders" | "omni" | "clock";
 
@@ -29,12 +35,25 @@ export type PositionUpdateEvent = {
 
 export type MarketDataEvent = { at: string; snapshots: MarketDataSnapshot[] };
 
+/** IPC.md `preview-invalidated`: disable Submit, show "Preview expired. Preview again." */
+export type PreviewInvalidatedEvent = { token: string; reason: "expired" | "edited" };
+
 /** Query key for one instrument's latest snapshot (IPC.md `market-data`). */
 export const snapshotKey = (instrumentId: string) => ["snapshot", instrumentId] as const;
 
 /** Query keys for account-scoped portfolio data; the account id keeps accounts apart. */
 export const balancesKey = (accountId: number | undefined) => ["balances", accountId] as const;
 export const positionsKey = (accountId: number | undefined) => ["positions", accountId] as const;
+
+/** Query keys for account-scoped order data (IPC.md `order-update`, `list_orders`). */
+export const openOrdersKey = (accountId: number | undefined) =>
+  ["orders", "open", accountId] as const;
+export const allOrdersKey = (accountId: number | undefined) =>
+  ["orders", "all", accountId] as const;
+export const unknownOrdersKey = (accountId: number | undefined) =>
+  ["orders", "unknown", accountId] as const;
+export const fillsTodayKey = (accountId: number | undefined) =>
+  ["executions", "today", accountId] as const;
 
 export type TauriEventMap = {
   "session-changed": SessionState;
@@ -44,14 +63,10 @@ export type TauriEventMap = {
   "market-status": MarketStatusEvent;
   "position-update": PositionUpdateEvent;
   "market-data": MarketDataEvent;
-  "order-update": {
-    at: string;
-    open: unknown[];
-    recentExecutions: unknown[];
-    unknown: { clientOrderId: string; state: "checking" | "found" | "not_found" }[];
-  };
+  /** Open orders, today's fills and unknown-outcome rows for `accountId`. */
+  "order-update": OrderUpdate;
   "alert-fired": { alertId: string; message: string; at: string };
-  "preview-invalidated": { token: string; reason: "expired" | "edited" };
+  "preview-invalidated": PreviewInvalidatedEvent;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(

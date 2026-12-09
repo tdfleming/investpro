@@ -32,6 +32,20 @@ describe("ipc", () => {
   });
 });
 
+describe("live trading wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names", async () => {
+    invoke.mockResolvedValue(false);
+    await ipc.getLiveTrading();
+    await ipc.setLiveTrading(true);
+    await ipc.setLiveTrading(false);
+    expect(invoke).toHaveBeenNthCalledWith(1, "get_live_trading");
+    expect(invoke).toHaveBeenNthCalledWith(2, "set_live_trading", { on: true });
+    expect(invoke).toHaveBeenNthCalledWith(3, "set_live_trading", { on: false });
+  });
+});
+
 describe("session wrappers", () => {
   beforeEach(() => invoke.mockReset());
 
@@ -138,5 +152,74 @@ describe("watchlist wrappers", () => {
       watchlistId: "w1",
       itemId: "i1",
     });
+  });
+});
+
+describe("order wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  const draft = {
+    draftId: "d1",
+    symbol: "TSLA  250117C00190000",
+    side: "BUY" as const,
+    quantity: "1",
+    orderType: "LIMIT" as const,
+    limitPrice: "17.85",
+    timeInForce: "DAY" as const,
+    strategy: "SOR" as const,
+    extendedHours: false,
+    source: "ticket" as const,
+  };
+
+  it("validate and preview pass drafts unchanged under IPC.md names", async () => {
+    invoke.mockResolvedValue({});
+    await ipc.validateOrder(draft);
+    await ipc.previewBatch([draft]);
+    expect(invoke).toHaveBeenNthCalledWith(1, "validate_order", { draft });
+    expect(invoke).toHaveBeenNthCalledWith(2, "preview_batch", { drafts: [draft] });
+  });
+
+  it("listOrders passes the filter under the IPC.md name", async () => {
+    invoke.mockResolvedValue({ items: [] });
+    await ipc.listOrders({ status: "open", pageToken: "p2" });
+    expect(invoke).toHaveBeenCalledWith("list_orders", {
+      filter: { status: "open", pageToken: "p2" },
+    });
+  });
+
+  it("submit passes only the token", async () => {
+    invoke.mockResolvedValue({ accepted: [], rejected: [], unknown: [] });
+    await ipc.submitBatch("pv-1");
+    expect(invoke).toHaveBeenCalledWith("submit_batch", { token: "pv-1" });
+  });
+
+  it("replace wrappers pass orderId/changes and only the token", async () => {
+    invoke.mockResolvedValue({});
+    await ipc.previewReplace("0195f6c7", { limitPrice: "49.00" });
+    await ipc.submitReplace("rp-1");
+    expect(invoke).toHaveBeenNthCalledWith(1, "preview_replace", {
+      orderId: "0195f6c7",
+      changes: { limitPrice: "49.00" },
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, "submit_replace", { token: "rp-1" });
+  });
+
+  it("cancel wrappers use the IPC.md names", async () => {
+    invoke.mockResolvedValue({ requested: 0 });
+    await ipc.cancelOrder("0195f6c7");
+    await ipc.cancelAllOrders();
+    expect(invoke).toHaveBeenNthCalledWith(1, "cancel_order", { orderId: "0195f6c7" });
+    expect(invoke).toHaveBeenNthCalledWith(2, "cancel_all_orders");
+  });
+
+  it("unknown-order wrappers pass clientOrderId in camelCase", async () => {
+    invoke.mockResolvedValue({ found: false });
+    const id = "ip-0193a7f2-0000-7000-8000-000000000000";
+    await ipc.checkUnknownOrder(id);
+    await ipc.dismissUnknownOrder(id);
+    await ipc.resubmitUnknownOrder(id);
+    expect(invoke).toHaveBeenNthCalledWith(1, "check_unknown_order", { clientOrderId: id });
+    expect(invoke).toHaveBeenNthCalledWith(2, "dismiss_unknown_order", { clientOrderId: id });
+    expect(invoke).toHaveBeenNthCalledWith(3, "resubmit_unknown_order", { clientOrderId: id });
   });
 });

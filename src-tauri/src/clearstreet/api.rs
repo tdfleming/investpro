@@ -32,16 +32,25 @@ pub trait ClearStreetApi: Send + Sync {
         method: Method,
         path: &str,
         body: Option<Value>,
-        guard: Option<&TradingGuard>,
+        guard: Option<&TradingGuard<'_>>,
         timeout: Duration,
     ) -> Result<Envelope<Value>, AppError>;
 }
 
 /// True for the five order-changing endpoints of SAFETY.md S-1. `POST …/orders/preview`
 /// sends nothing and is not included. `path` may carry a query string.
+///
+/// Errs on the side of "mutation": empty segments (`//`) are ignored, and each segment is
+/// percent-decoded and lower-cased before matching. `HttpClient` also runs this on the
+/// joined, dot-segment-normalised URL path.
 pub fn is_order_mutation(method: &Method, path: &str) -> bool {
-    let path = path.split('?').next().unwrap_or(path);
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let decoded: Vec<String> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| percent_decode(s).to_ascii_lowercase())
+        .collect();
+    let segs: Vec<&str> = decoded.iter().map(String::as_str).collect();
     match segs.as_slice() {
         ["v1", "accounts", _, "orders"] => *method == Method::POST || *method == Method::DELETE,
         ["v1", "accounts", _, "orders", id] => {
@@ -50,6 +59,28 @@ pub fn is_order_mutation(method: &Method, path: &str) -> bool {
         ["v1", "accounts", _, "positions", "instructions"] => *method == Method::POST,
         _ => false,
     }
+}
+
+/// `%XX` → byte; anything malformed is kept as is. Lossy UTF-8 (only used for matching).
+fn percent_decode(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            // Two hex digits: always < 256.
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -82,6 +113,20 @@ mod tests {
             &Method::POST,
             "/v1/accounts/19816/positions/instructions"
         ));
+    }
+
+    #[test]
+    fn s1_disguised_order_paths_still_count() {
+        for path in [
+            "/v1//accounts/19816/orders",
+            "/v1/accounts/19816/%6Frders",
+            "/V1/Accounts/19816/ORDERS",
+            "v1/accounts/19816/orders/",
+            "/v1/accounts/19816/orders#x",
+        ] {
+            assert!(is_order_mutation(&Method::POST, path), "{path}");
+        }
+        assert_eq!(percent_decode("%2e%2E%zz%4"), "..%zz%4");
     }
 
     #[test]

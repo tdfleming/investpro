@@ -789,5 +789,9 @@ export function createSeedState() {
     // Seeded snapshots win over generated chain snapshots (keeps the TSLA_CALL quote).
     snapshots: { ...chain.snapshots, ...makeSnapshots() },
     optionContracts: chain.contracts,
+    // Stateful trading data (task P3-01): every account starts with none.
+    orders: [],
+    executions: [],
+    instructions: [],
   };
 }

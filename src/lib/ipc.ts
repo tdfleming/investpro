@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountBalances,
+  CancelAllResult,
   ExecutionPage,
   HistoryRange,
   MarketDataSnapshot,
@@ -11,11 +12,21 @@ import type {
   InstrumentCore,
   MarketHoursDetail,
   OptionChain,
+  Order,
+  OrderDraft,
+  OrderListFilter,
+  OrderPage,
   PortfolioHistorySegment,
   Position,
+  PreviewResult,
+  ReplaceChanges,
+  ReplacePreview,
   SessionState,
   Settings,
   SettingsPatch,
+  SubmitResult,
+  UnknownOrderCheck,
+  ValidationResult,
   WatchlistDetail,
   WatchlistEntry,
 } from "./types";
@@ -35,6 +46,72 @@ export const updateSettings = (patch: SettingsPatch) =>
 /** Opens (or retargets) the isolated chart window. Options open their underlying. */
 export const openChartWindow = (symbol: string, exchange: string, interval?: string) =>
   invoke<void>("open_chart_window", { symbol, exchange, interval });
+
+// commands/live.rs
+export const getLiveTrading = () => invoke<boolean>("get_live_trading");
+/**
+ * `true` makes Rust raise the native "Turn on live trading?" dialog; rejects with
+ * `cancelled_by_user` if the safe button is pressed. `false` turns it off, no dialog.
+ * The UI shows the value from the `live-trading-changed` event, not from this result.
+ */
+export const setLiveTrading = (on: boolean) => invoke<boolean>("set_live_trading", { on });
+
+// commands/orders.rs (the gate: nothing here can send an order without a native dialog;
+// the UI never passes orders to submit, only a token)
+/** Read-only: one page of the selected account's orders. */
+export const listOrders = (filter: OrderListFilter) => invoke<OrderPage>("list_orders", { filter });
+/** Field rules + short analysis + planned legs for one draft. Never rejects for bad input. */
+export const validateOrder = (draft: OrderDraft) =>
+  invoke<ValidationResult>("validate_order", { draft });
+/**
+ * Fresh positions/orders, full validation, split, client IDs, ClearStreet preview. Sends
+ * nothing. Rejects with `validation` (details keyed "<draftId>.<field>", or the 50-order
+ * limit) or `blocked` (short not allowed). Any earlier token stops working.
+ */
+export const previewBatch = (drafts: OrderDraft[]) =>
+  invoke<PreviewResult>("preview_batch", { drafts });
+/**
+ * Rust checks live trading and the token, raises the native "Send n live orders?" dialog,
+ * then sends exactly the previewed orders once. Rejects with `blocked` (live off, preview
+ * expired/used) or `cancelled_by_user` (safe button; the token stays valid until expiry).
+ * The UI cannot pass orders here, only the token.
+ */
+export const submitBatch = (token: string) => invoke<SubmitResult>("submit_batch", { token });
+/**
+ * Reads the order, validates the changes against its type and stores the exact replace
+ * under a one-time token. Sends nothing. Rejects with `validation` (details keyed by the
+ * `changes` field names) or `blocked` (order closed or already pending).
+ */
+export const previewReplace = (orderId: string, changes: ReplaceChanges) =>
+  invoke<ReplacePreview>("preview_replace", { orderId, changes });
+/**
+ * Rust checks live trading and the token, raises the native "Replace this order?" dialog,
+ * then sends the stored replace once. Rejects with `blocked`, `cancelled_by_user`, `api`
+ * (ClearStreet's message) or `outcome_unknown` (never retried).
+ */
+export const submitReplace = (token: string) => invoke<Order>("submit_replace", { token });
+/**
+ * Rust raises the native "Cancel this order?" dialog, then sends one cancel. Allowed with
+ * live trading off. Never retried.
+ */
+export const cancelOrder = (orderId: string) => invoke<void>("cancel_order", { orderId });
+/**
+ * Kill switch: Rust raises the native "Cancel all n open orders?" dialog, then sends one
+ * cancel-all. Allowed with live trading off. `requested: 0` when nothing was open.
+ */
+export const cancelAllOrders = () => invoke<CancelAllResult>("cancel_all_orders");
+/** Looks the order up by client ID now (GET only); updates its local state. */
+export const checkUnknownOrder = (clientOrderId: string) =>
+  invoke<UnknownOrderCheck>("check_unknown_order", { clientOrderId });
+/** Only after a check returned `found:false`; otherwise rejects with `blocked`. */
+export const dismissUnknownOrder = (clientOrderId: string) =>
+  invoke<void>("dismiss_unknown_order", { clientOrderId });
+/**
+ * "Send again…": after one more lookup still finds nothing, returns a NEW preview (new
+ * client ID) from the stored order. Sends nothing; submit it with submitBatch as usual.
+ */
+export const resubmitUnknownOrder = (clientOrderId: string) =>
+  invoke<PreviewResult>("resubmit_unknown_order", { clientOrderId });
 
 // commands/session.rs
 export const getSessionState = () => invoke<SessionState>("get_session_state");

@@ -1,6 +1,8 @@
 import logoUrl from "../../assets/logo.svg";
 import { SearchBox } from "../market/SearchBox";
+import { CancelAllButton } from "../orders/CancelAllButton";
 import { AccountPicker } from "./AccountPicker";
+import { LiveToggle } from "./LiveToggle";
 import { MarketStatus } from "./MarketStatus";
 
 export function TopBar() {
@@ -26,31 +28,11 @@ export function TopBar() {
       <div className="flex shrink-0 items-center gap-2.5">
         <MarketStatus />
 
-        {/* Live trading toggle placeholder, disabled until P3-04 (UI_SPEC §6.1) */}
-        <button
-          type="button"
-          disabled
-          aria-pressed="false"
-          title="Live trading toggle arrives in Phase 3"
-          className="flex h-8 cursor-not-allowed items-center gap-1.5 rounded-sm border border-line bg-s2 px-2.5 text-[12px] font-semibold tracking-[0.04em] text-text-2 uppercase opacity-60"
-        >
-          <span
-            aria-hidden="true"
-            className="inline-block h-2 w-2 rounded-pill border border-text-2"
-          />
-          <span>LIVE TRADING OFF</span>
-        </button>
+        {/* Live trading toggle (UI_SPEC §6.1) */}
+        <LiveToggle />
 
-        {/* Cancel all kill switch placeholder, disabled when 0 open orders (UI_SPEC §4) */}
-        <button
-          type="button"
-          disabled
-          aria-disabled="true"
-          title="No open orders"
-          className="h-8 cursor-not-allowed rounded-sm bg-danger px-3 text-[13px] font-medium text-white opacity-40"
-        >
-          Cancel all (0)
-        </button>
+        {/* Cancel all kill switch with the open-order count (UI_SPEC §4; Rust raises the native dialog) */}
+        <CancelAllButton />
 
         {/* Omni AI dock button placeholder (enabled in Phase 4) */}
         <button

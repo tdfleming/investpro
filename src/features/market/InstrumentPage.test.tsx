@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { Instrument } from "../../lib/types";
+import { useTicketStore } from "../orders/useTicketStore";
 import { borrowLine, instrumentBadges, instrumentPath } from "./instrument";
 import { InstrumentPage } from "./InstrumentPage";
 
@@ -54,6 +55,7 @@ function renderAt(path: string) {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/instrument/:id" element={<InstrumentPage />} />
+          <Route path="/orders" element={<p>Orders page</p>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -105,8 +107,22 @@ describe("InstrumentPage", () => {
       "instrument:0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
       ["0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b"],
     );
-    expect(screen.getByRole("button", { name: "Buy" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Buy" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Option chain" })).toBeEnabled();
+  });
+
+  it("Buy / Sell open the order ticket pre-filled", async () => {
+    useTicketStore.getState().reset();
+    getInstrument.mockResolvedValue(instrument());
+    renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    await userEvent.click(await screen.findByRole("button", { name: "Sell" }));
+    expect(await screen.findByText("Orders page")).toBeInTheDocument();
+    expect(useTicketStore.getState().prefill).toMatchObject({
+      symbol: "AAPL",
+      instrumentId: "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
+      side: "SELL",
+    });
+    useTicketStore.getState().reset();
   });
 
   it("shows NYSE American as AMEX and an unknown MIC as given", async () => {

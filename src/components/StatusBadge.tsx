@@ -1,24 +1,8 @@
+import type { OrderStatus } from "../lib/types";
 import { Badge, type BadgeTone } from "./Badge";
 
-/** ClearStreet order status enum (docs/clearstreet-openapi.yaml `OrderStatus`). */
-export type OrderStatus =
-  | "PENDING_NEW"
-  | "QUEUED"
-  | "PENDING_TRIGGER"
-  | "NEW"
-  | "PARTIALLY_FILLED"
-  | "FILLED"
-  | "CANCELED"
-  | "REJECTED"
-  | "EXPIRED"
-  | "PENDING_CANCEL"
-  | "PENDING_REPLACE"
-  | "REPLACED"
-  | "DONE_FOR_DAY"
-  | "STOPPED"
-  | "SUSPENDED"
-  | "CALCULATED"
-  | "OTHER";
+// Defined once in lib/types (mirrors Rust `OrderStatus`); re-exported for callers here.
+export type { OrderStatus };
 
 export const ORDER_STATUSES: readonly OrderStatus[] = [
   "PENDING_NEW",

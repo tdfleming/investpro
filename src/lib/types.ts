@@ -85,6 +85,186 @@ export type Tif =
   | "AT_OPEN"
   | "AT_CLOSE";
 
+export type Side = "BUY" | "SELL";
+export type Strategy = "SOR" | "VWAP" | "TWAP" | "DMA";
+export type PositionIntent = "OPEN" | "CLOSE";
+export type TrailingOffsetType = "PRICE" | "BPS";
+
+/** What the ticket builds (IPC.md `OrderDraft`; Rust `orders::OrderDraft`). */
+export type OrderDraft = {
+  /** UI-generated uuid, for matching results to rows. */
+  draftId: string;
+  /** Ticker or OSI symbol, exact (never trimmed). */
+  symbol: string;
+  instrumentId?: string;
+  side: Side;
+  quantity: string;
+  orderType: OrderType;
+  limitPrice?: string;
+  stopPrice?: string;
+  trailingOffset?: string;
+  trailingOffsetType?: TrailingOffsetType;
+  limitOffset?: string;
+  timeInForce: Tif;
+  /** ISO UTC, only for GOOD_TILL_DATE. */
+  expiresAt?: string;
+  strategy: Strategy;
+  /** Required when strategy is DMA. */
+  dmaDestination?: string;
+  strategyStartAt?: string;
+  strategyEndAt?: string;
+  extendedHours: boolean;
+  source: "ticket" | "omni";
+};
+
+/** Why a short is refused (IPC.md `ShortAnalysis.blockReason`). */
+export type ShortBlockReason =
+  | "hard_to_borrow"
+  | "not_shortable"
+  | "short_prohibited"
+  | "cash_account"
+  | "unknown_shortability"
+  /** SHORTS_ENABLED = false (until Phase 6). */
+  | "shorts_disabled";
+
+/** IPC.md `ShortAnalysis` (SELL drafts only). Quantities are decimal strings. */
+export type ShortAnalysis = {
+  heldLong: string;
+  /** Open SELL quantity, including earlier drafts in the same batch. */
+  openSellQty: string;
+  /** Quantity this draft would open short ("0" if none). */
+  shortQty: string;
+  /** Quantity that closes the long. */
+  closeQty: string;
+  allowed: boolean;
+  blockReason?: ShortBlockReason;
+  /** Always present; null = unknown (SAFETY.md S-7 treats it as not shortable). */
+  shortableAttribute: ShortableAttribute | null;
+  /** Snapshot short_sale_restricted (Rule 201). null = unknown. */
+  rule201: boolean | null;
+  /** Percent string from /locates/rates. */
+  borrowRate?: string;
+};
+
+/** One API order Rust will actually send, after splitting (IPC.md `PlannedOrder`). */
+export type PlannedOrder = {
+  draftId: string;
+  /** "ip-<uuidv7>", sent as `id`. From validate_order it is not reserved; preview assigns new ones. */
+  clientOrderId: string;
+  side: Side;
+  quantity: string;
+  positionIntent: PositionIntent;
+  /** "SELL 40 XLE LMT 89.40 DAY · CLOSE" (OSI symbols keep their spaces). */
+  summary: string;
+};
+
+/** Result of `validate_order` (IPC.md `ValidationResult`). Never an error for bad input. */
+export type ValidationResult = {
+  ok: boolean;
+  /** Keys are OrderDraft field names. */
+  fieldErrors: Record<string, string>;
+  /** 1 or 2 entries when ok. */
+  planned: PlannedOrder[];
+  /** null for BUY or when the symbol/quantity didn't resolve. */
+  short: ShortAnalysis | null;
+};
+
+/** One non-blocking warning from the risk engine (`preview.errors[]`). */
+export type PreviewWarning = { type: string; description: string };
+
+/** One row of a preview (IPC.md `PreviewEntry`). */
+export type PreviewEntry =
+  | {
+      clientOrderId: string;
+      draftId: string;
+      ok: true;
+      summary: string;
+      netAmount: string;
+      grossAmount: string;
+      buyingPowerAfter: string;
+      buyingPowerChange: string;
+      equityAfter: string;
+      /** Non-blocking warnings from the risk engine. */
+      errors: PreviewWarning[];
+    }
+  | {
+      clientOrderId: string;
+      draftId: string;
+      ok: false;
+      summary: string;
+      errorType: string;
+      errorMessage: string;
+    };
+
+/** Result of `preview_batch` / `resubmit_unknown_order` (IPC.md `PreviewResult`). */
+export type PreviewResult = {
+  /** One-time; expires at expiresAt, on a newer preview, or on an account/session change. */
+  token: string;
+  /** ISO, now + 60 s. */
+  expiresAt: string;
+  entries: PreviewEntry[];
+  readyCount: number;
+  rejectedCount: number;
+};
+
+/** Result of `submit_batch` (IPC.md `SubmitResult`). */
+export type SubmitResult = {
+  /** `status` is the API value as returned (may be one the UI doesn't know). */
+  accepted: { clientOrderId: string; orderId: string; status: string }[];
+  rejected: { clientOrderId: string; errorType: string; message: string }[];
+  /** Outcome unknown (timeout, dropped connection): reconciliation running. */
+  unknown: { clientOrderId: string }[];
+  requestId?: string;
+};
+
+/**
+ * API order status. Unknown values arrive as "OTHER" (Rust `#[serde(other)]`). "UNKNOWN"
+ * is local only: `list_orders` rows for a submit whose outcome is unknown (never from the API).
+ */
+export type OrderStatus =
+  | "PENDING_NEW"
+  | "QUEUED"
+  | "PENDING_TRIGGER"
+  | "NEW"
+  | "PARTIALLY_FILLED"
+  | "FILLED"
+  | "CANCELED"
+  | "REJECTED"
+  | "EXPIRED"
+  | "PENDING_CANCEL"
+  | "PENDING_REPLACE"
+  | "REPLACED"
+  | "DONE_FOR_DAY"
+  | "STOPPED"
+  | "SUSPENDED"
+  | "CALCULATED"
+  | "UNKNOWN"
+  | "OTHER";
+
+/** `changes` argument of `preview_replace` (IPC.md). Decimal strings; omitted = unchanged. */
+export type ReplaceChanges = {
+  quantity?: string;
+  limitPrice?: string;
+  stopPrice?: string;
+  trailingOffset?: string;
+  trailingOffsetType?: TrailingOffsetType;
+  limitOffset?: string;
+};
+
+/** Result of `preview_replace` (IPC.md): one-time token plus the dialog's before/after lines. */
+export type ReplacePreview = {
+  token: string;
+  expiresAt: string;
+  before: string;
+  after: string;
+};
+
+/** Result of `cancel_all_orders` (IPC.md). */
+export type CancelAllResult = { requested: number };
+
+/** Result of `check_unknown_order`. `order` is passed through exactly as ClearStreet sent it. */
+export type UnknownOrderCheck = { found: boolean; order?: Order };
+
 export type Settings = {
   density: "compact" | "comfortable";
   defaultOrderType: OrderType;
@@ -406,3 +586,72 @@ export type WatchlistItemEntry = {
 
 /** Mirrors Rust `WatchlistDetail` (GET /v1/watchlists/{id}). */
 export type WatchlistDetail = WatchlistEntry & { items: WatchlistItemEntry[] };
+
+/** Spec `OrderStrategy` as returned on an order: an object tagged by `type`. */
+export type OrderStrategyObject =
+  | { type: "SOR" }
+  | { type: "VWAP" | "TWAP"; start_at?: string; end_at?: string }
+  | { type: "DMA"; destination: string }
+  | { type: "OTHER" };
+
+/**
+ * Mirrors Rust `Order` (GET …/orders), passed through unchanged. Unknown enum values
+ * arrive as "OTHER". Money and quantities are strings.
+ */
+export type Order = {
+  id: string;
+  client_order_id: string;
+  account_id: number;
+  /** Ticker or OSI symbol, exact (OSI keeps its spaces). */
+  symbol?: string | null;
+  instrument_id?: string | null;
+  instrument_type?: SecurityType | null;
+  side: Side | "OTHER";
+  status: OrderStatus;
+  order_type: OrderType | "OTHER";
+  time_in_force: Tif | "OTHER";
+  quantity: string;
+  filled_quantity: string;
+  leaves_quantity: string;
+  average_fill_price?: string | null;
+  limit_price?: string | null;
+  stop_price?: string | null;
+  limit_offset?: string | null;
+  trailing_offset?: string | null;
+  trailing_offset_type?: TrailingOffsetType | "OTHER" | null;
+  trailing_limit_px?: string | null;
+  trailing_stop_px?: string | null;
+  trailing_watermark_px?: string | null;
+  trailing_watermark_ts?: string | null;
+  strategy?: OrderStrategyObject | null;
+  extended_hours?: boolean | null;
+  expires_at?: string | null;
+  releases_at?: string | null;
+  details: string[];
+  venue: string;
+  created_at: string;
+  updated_at: string;
+  underlying_instrument_id?: string | null;
+  underlying_instrument_type?: SecurityType | null;
+};
+
+/** `filter` argument of `list_orders` (IPC.md). */
+export type OrderListFilter = { status?: "open" | "today" | "all"; pageToken?: string };
+
+/** Return type of `list_orders` (IPC.md). */
+export type OrderPage = { items: Order[]; nextPageToken?: string };
+
+/** One entry of `order-update.unknown` (IPC.md): a submit whose outcome is unknown. */
+export type UnknownOrderStatus = {
+  clientOrderId: string;
+  state: "checking" | "found" | "not_found";
+};
+
+/** Payload of the `order-update` event (IPC.md). */
+export type OrderUpdate = {
+  at: string;
+  accountId: number;
+  open: Order[];
+  recentExecutions: Execution[];
+  unknown: UnknownOrderStatus[];
+};

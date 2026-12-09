@@ -24,10 +24,14 @@ pub async fn connect_account(
     key: String,
     state: State<'_, AppState>,
 ) -> Result<SessionState, AppError> {
-    state
-        .session
-        .connect(state.api.as_ref(), SecretString::from(key))
-        .await
+    crate::session::connect_with_new_key(
+        &state.session,
+        &state.live,
+        &state.previews,
+        state.api.as_ref(),
+        SecretString::from(key),
+    )
+    .await
 }
 
 #[tauri::command]

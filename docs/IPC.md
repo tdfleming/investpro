@@ -89,7 +89,8 @@ type ShortAnalysis = {
   shortQty: string;         // qty this draft would open short ("0" if none)
   closeQty: string;         // qty that closes the long
   allowed: boolean;
-  blockReason?: 'hard_to_borrow' | 'not_shortable' | 'short_prohibited' | 'cash_account' | 'unknown_shortability';
+  blockReason?: 'hard_to_borrow' | 'not_shortable' | 'short_prohibited' | 'cash_account' | 'unknown_shortability'
+             | 'shorts_disabled';   // SHORTS_ENABLED = false (until Phase 6): "short selling arrives in Phase 6"
   shortableAttribute?: 'EASY_TO_BORROW' | 'HARD_TO_BORROW' | 'NOT_SHORTABLE' | null;
   rule201: boolean | null;  // snapshot short_sale_restricted
   borrowRate?: string;      // from /locates/rates, percent string
@@ -184,17 +185,17 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
-| `list_orders` | `filter: { status?: 'open'\|'today'\|'all'; pageToken?: string }` | `{ items: Order[]; nextPageToken?: string }` | `open` = statuses PENDING_NEW, QUEUED, PENDING_TRIGGER, NEW, PARTIALLY_FILLED, PENDING_CANCEL, PENDING_REPLACE. Includes local UNKNOWN rows from SQLite with `status: 'UNKNOWN'`. |
+| `list_orders` | `filter: { status?: 'open'\|'today'\|'all'; pageToken?: string }` | `{ items: Order[]; nextPageToken?: string }` | `open` = statuses PENDING_NEW, QUEUED, PENDING_TRIGGER, NEW, PARTIALLY_FILLED, PENDING_CANCEL, PENDING_REPLACE; `today` = `from` New York midnight; missing = `all`. One page of 100. Read-only (service `fetch_orders_page` in `pollers/orders.rs`, shared with the orders poller). For `open` and `all`, the **first** page (no `pageToken`) starts with the account's local `unknown_orders` rows in state `checking`/`not_found`, newest first, as `Order`s built from the stored request: `status: 'UNKNOWN'` (local only; an API value `UNKNOWN` still reads as `OTHER`), `id` = the client ID, nothing filled, `venue: ''`. Rows ClearStreet already lists by client ID aren't repeated. `today` and later pages are ClearStreet's only; page tokens are unaffected. The UI's open-list fallback drops these rows (unknown state comes from `order-update.unknown`); "All orders" shows them. |
 | `validate_order` | `draft: OrderDraft` | `ValidationResult` | Pure + reads cached positions/open orders/instrument. Called on every ticket change (debounce 250 ms). Never errors for bad input; returns `ok:false`. |
-| `preview_batch` | `drafts: OrderDraft[]` (1–50) | `PreviewResult` | Refreshes positions + open orders first, re-validates (SAFETY.md §2), splits, assigns client IDs, calls `POST …/orders/preview`, stores the batch under a token. |
+| `preview_batch` | `drafts: OrderDraft[]` (1–50) | `PreviewResult` | Refreshes positions + open orders first, re-validates (SAFETY.md §2), splits, assigns client IDs, calls `POST …/orders/preview`, stores the batch under a token. Field errors → `validation` with `details` keyed `"<draftId>.<field>"`; blocked short → `blocked`. Only one token is live: a new preview invalidates the previous one (`preview-invalidated {reason:'edited'}`); the UI drops its token on any ticket edit. |
 | `submit_batch` | `token: string` | `SubmitResult` | Gate: live trading on → token valid & unexpired → native dialog → `POST …/orders` with exactly the stored orders. `cancelled_by_user` if the safe button is pressed. |
-| `preview_replace` | `orderId: string, changes: { quantity?; limitPrice?; stopPrice?; trailingOffset?; trailingOffsetType?; limitOffset? }` | `{ token: string; expiresAt: string; before: string; after: string }` | Validates against the order type. |
-| `submit_replace` | `token: string` | `Order` | Gate + native dialog → `PATCH …/orders/{id}`. |
-| `cancel_order` | `orderId: string` | `void` | Native dialog → `DELETE …/orders/{id}`. Allowed with live trading off. |
-| `cancel_all_orders` | — | `{ requested: number }` | Native dialog → `DELETE …/orders`. Allowed with live trading off. |
-| `check_unknown_order` | `clientOrderId: string` | `{ found: boolean; order?: Order }` | `GET …/orders?order_ids=<clientOrderId>`; updates SQLite. |
-| `dismiss_unknown_order` | `clientOrderId: string` | `void` | Only allowed after a check returned `found:false`; marks it `not_submitted`. |
-| `resubmit_unknown_order` | `clientOrderId: string` | `PreviewResult` | Creates a **new** preview (new client ID) from the stored draft; the user must submit it normally. |
+| `preview_replace` | `orderId: string, changes: { quantity?; limitPrice?; stopPrice?; trailingOffset?; trailingOffsetType?; limitOffset? }` | `{ token: string; expiresAt: string; before: string; after: string }` | Reads the order fresh (GET), validates against the order type (field errors → `validation` with `details` keyed by the `changes` field names; nothing changed → `validation` `details.changes`; closed / pending-cancel / pending-replace → `blocked`). Sends only the fields that differ. One live token at a time, 60 s, single use, dropped on account switch. Sends nothing. |
+| `submit_replace` | `token: string` | `Order` | Gate: live trading on (S-2) → token valid → native dialog → one `PATCH …/orders/{id}` (never retried). Returns the order as ClearStreet answered (real API `PENDING_REPLACE`, mock `NEW`). 4xx → `api` with ClearStreet's message; timeout/5xx → `outcome_unknown` whose message carries the order's re-read status. |
+| `cancel_order` | `orderId: string` | `void` | Reads the order (GET; not open → `blocked`), native dialog → one `DELETE …/orders/{id}` (never retried). Allowed with live trading off. `PENDING_CANCEL` (real API) and `CANCELED` (mock) both succeed. 4xx → `api` with ClearStreet's message; timeout/5xx → `outcome_unknown` with the re-read status. |
+| `cancel_all_orders` | — | `{ requested: number }` | Reads open orders (GET; none → `{requested:0}` with no dialog and no request), native dialog → one `DELETE …/orders` (no filters, never retried). Allowed with live trading off. 404 "No orders match the specified filters" → `{requested:0}`, not an error. Timeout/5xx → `outcome_unknown` saying how many still show as open. |
+| `check_unknown_order` | `clientOrderId: string` | `{ found: boolean; order?: Order }` | `GET …/orders?order_ids=<clientOrderId>`; updates SQLite (`found`, or `not_found` unless the automatic 0–60 s schedule is still running for it). `blocked` for a dismissed/resent row. |
+| `dismiss_unknown_order` | `clientOrderId: string` | `void` | Only allowed after a check returned `found:false` (row state `not_found`, else `blocked`); marks it `dismissed` (DB_SCHEMA.md state name). |
+| `resubmit_unknown_order` | `clientOrderId: string` | `PreviewResult` | Only for a `not_found` row of the selected account, and only if one more lookup still finds nothing (else `blocked`). Creates a **new** preview (new client ID) from the stored leg draft and marks the row `resubmitted`; the user must submit it normally. |
 
 ### `commands/live.rs`
 | Command | Args | Returns | Notes |
@@ -274,7 +275,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `session-changed` | `SessionState` | session, client on 401 | Route to `/connect`, `/unlock`, or show 401 banner. |
 | `market-data` | `{ at: string; snapshots: MarketDataSnapshot[] }` | quote poller | `queryClient.setQueryData(['snapshot', id], …)` per snapshot. |
 | `position-update` | `{ at: string; balances: AccountBalances; positions: Position[] }` | portfolio poller | Update `['balances']`, `['positions']`. |
-| `order-update` | `{ at: string; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller | Update `['orders','open']`, fills, unknown rows; announce status changes. |
+| `order-update` | `{ at: string; accountId: number; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller (2 s while orders are open, else 30 s); reconciliation (on every unknown-order state change, for the selected account). Both build the same payload. `unknown` lists the account's `checking` and `not_found` rows and rows `found` in the last 5 min; `dismissed`/`resubmitted` rows are never listed. | Update `['orders','open',accountId]`, `['executions','today',accountId]` (fills since New York midnight), `['orders','unknown',accountId]`; announce status changes in the live region; invalidate `['orders','all',accountId]` when the open set changed. `accountId` keys the cache even when `open` is empty. |
 | `omni-response` | `{ responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string }` | Omni poller | Render parts; when `final` stop spinner. |
 | `market-status` | `{ at: string; isOpen: boolean; session: 'overnight'\|'pre_market'\|'regular'\|'after_hours'\|null; nextChange?: string }` | clock poller | Top-bar status; poll pacing. |
 | `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |

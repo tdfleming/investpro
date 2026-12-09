@@ -14,7 +14,10 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::error::AppError;
 
 /// Embedded migrations, applied in order. Never edit an applied one; add a new file.
-const MIGRATIONS: &[(i32, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_pending_send.sql")),
+];
 
 /// Unknown-order rows in these final states are pruned after this many days.
 const UNKNOWN_ORDER_RETENTION_DAYS: i64 = 30;
@@ -131,8 +134,12 @@ macro_rules! text_enum {
 }
 
 text_enum!(
-    /// State of an order whose submit outcome was unknown (SAFETY.md §5).
+    /// State of an order whose submit outcome was unknown (SAFETY.md §5). `PendingSend`
+    /// rows are written just before `POST /orders` and are never shown or reconciled:
+    /// they become `Checking` if the outcome is unknown (or the app restarts), and are
+    /// deleted once the outcome is known.
     UnknownState {
+        PendingSend => "pending_send",
         Checking => "checking",
         Found => "found",
         NotFound => "not_found",
@@ -257,6 +264,66 @@ pub fn insert_unknown_order(db: &Db, row: &UnknownOrder) -> Result<(), AppError>
     Ok(())
 }
 
+/// Inserts all `rows` in one transaction: either every row is written or none is.
+pub fn insert_unknown_orders(db: &Db, rows: &[UnknownOrder]) -> Result<(), AppError> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    for row in rows {
+        tx.execute(
+            "INSERT INTO unknown_orders (client_order_id, account_id, draft_json, request_json,
+                summary, state, attempts, broker_order_id, last_error, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                row.client_order_id,
+                row.account_id,
+                row.draft_json,
+                row.request_json,
+                row.summary,
+                row.state.as_str(),
+                row.attempts,
+                row.broker_order_id,
+                row.last_error,
+                ts(row.created_at),
+                ts(row.updated_at),
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Deletes the `pending_send` rows among `client_order_ids` (their submit outcome is
+/// known). Rows in any other state are left alone. Returns how many were deleted.
+pub fn delete_pending_sends(db: &Db, client_order_ids: &[String]) -> Result<usize, AppError> {
+    let conn = db.conn()?;
+    let mut deleted = 0;
+    for id in client_order_ids {
+        deleted += conn.execute(
+            "DELETE FROM unknown_orders WHERE client_order_id = ?1 AND state = 'pending_send'",
+            [id],
+        )?;
+    }
+    Ok(deleted)
+}
+
+/// App start: a `pending_send` row means the app stopped during (or right before) its
+/// `POST /orders`, so the outcome is unknown: every such row becomes `checking` and is
+/// reconciled once the session connects (SAFETY.md §5 step 5). Returns how many moved.
+pub fn recover_pending_sends(db: &Db, now: DateTime<Utc>) -> Result<usize, AppError> {
+    let moved = db.conn()?.execute(
+        "UPDATE unknown_orders SET state = 'checking', updated_at = ?1
+          WHERE state = 'pending_send'",
+        [ts(now)],
+    )?;
+    if moved > 0 {
+        tracing::warn!(
+            moved,
+            "orders whose send was interrupted are now being checked"
+        );
+    }
+    Ok(moved)
+}
+
 pub fn update_unknown_order_state(
     db: &Db,
     client_order_id: &str,
@@ -328,6 +395,57 @@ pub fn list_unknown_orders(
         }
     }
     Ok(out)
+}
+
+/// One unknown-order row, or `None`.
+pub fn get_unknown_order(db: &Db, client_order_id: &str) -> Result<Option<UnknownOrder>, AppError> {
+    Ok(list_unknown_orders(db, &[])?
+        .into_iter()
+        .find(|o| o.client_order_id == client_order_id))
+}
+
+/// Moves a row to `to` only if it is currently in one of `from` (so a late automatic
+/// check can't overwrite what a manual check or the user already decided). Sets
+/// `attempts`, the broker id (when given) and `last_error`. Returns whether it changed.
+pub fn transition_unknown_order(
+    db: &Db,
+    client_order_id: &str,
+    from: &[UnknownState],
+    to: UnknownState,
+    broker_order_id: Option<&str>,
+    attempts: u32,
+    last_error: Option<&str>,
+) -> Result<bool, AppError> {
+    let conn = db.conn()?;
+    let current: Option<String> = conn
+        .query_row(
+            "SELECT state FROM unknown_orders WHERE client_order_id = ?1",
+            [client_order_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
+        return Ok(false);
+    };
+    if !from.contains(&UnknownState::parse(&current)?) {
+        return Ok(false);
+    }
+    let changed = conn.execute(
+        "UPDATE unknown_orders
+            SET state = ?2, broker_order_id = COALESCE(?3, broker_order_id), attempts = ?4,
+                last_error = ?5, updated_at = ?6
+          WHERE client_order_id = ?1 AND state = ?7",
+        params![
+            client_order_id,
+            to.as_str(),
+            broker_order_id,
+            attempts,
+            last_error,
+            ts(Utc::now()),
+            current
+        ],
+    )?;
+    Ok(changed == 1)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -603,8 +721,10 @@ pub fn kv_set(db: &Db, key: &str, value: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Retention (DB_SCHEMA.md): finished unknown orders after 30 days, instructions after a
-/// year. The audit log is kept forever.
+/// Retention (DB_SCHEMA.md): finished unknown orders (`found`, `dismissed`,
+/// `resubmitted`) after 30 days, instructions after a year. Rows still in play
+/// (`pending_send`, `checking`, `not_found`) and the audit log are kept forever. Called
+/// once at startup (`lib.rs`, on a blocking thread).
 pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
     let conn = db.conn()?;
     let unknown_cutoff = ts(now - chrono::Duration::days(UNKNOWN_ORDER_RETENTION_DAYS));
@@ -626,6 +746,19 @@ pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
         );
     }
     Ok(())
+}
+
+/// `(action, outcome)` of every audit row, oldest first (tests).
+#[cfg(test)]
+pub fn audit_rows(db: &Db) -> Vec<(String, Option<String>)> {
+    let conn = db.conn().expect("conn");
+    let mut stmt = conn
+        .prepare("SELECT action, outcome FROM audit_log ORDER BY id")
+        .expect("prepare");
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("query")
+        .map(|r| r.expect("row"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -699,10 +832,74 @@ mod tests {
     #[test]
     fn migrations_set_user_version_and_rerun_is_a_no_op() {
         let db = Db::open_in_memory().expect("open");
-        assert_eq!(user_version(&db), 1);
+        assert_eq!(user_version(&db), 2);
         migrate(&mut db.conn().expect("conn")).expect("second migrate");
-        assert_eq!(user_version(&db), 1);
+        assert_eq!(user_version(&db), 2);
         kv_set(&db, "k", "v").expect("tables still usable");
+    }
+
+    #[test]
+    fn migration_2_keeps_unknown_rows_and_allows_pending_send() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        conn.execute_batch(MIGRATIONS[0].1).expect("v1");
+        conn.pragma_update(None, "user_version", 1).expect("v1");
+        let db = Db(Mutex::new(conn));
+        insert_unknown_order(&db, &unknown("ip-old", UnknownState::NotFound, t(1)))
+            .expect("v1 row");
+        assert!(
+            insert_unknown_order(&db, &unknown("ip-p", UnknownState::PendingSend, t(1))).is_err(),
+            "v1 doesn't know pending_send"
+        );
+        migrate(&mut db.conn().expect("conn")).expect("to v2");
+        assert_eq!(user_version(&db), 2);
+        let old = get_unknown_order(&db, "ip-old")
+            .expect("get")
+            .expect("kept");
+        assert_eq!(old.state, UnknownState::NotFound);
+        insert_unknown_order(&db, &unknown("ip-p", UnknownState::PendingSend, t(1)))
+            .expect("v2 knows pending_send");
+    }
+
+    #[test]
+    fn pending_send_rows_insert_atomically_delete_and_recover() {
+        let db = Db::open_in_memory().expect("open");
+        insert_unknown_order(&db, &unknown("ip-dup", UnknownState::Checking, t(1))).expect("i");
+        // One bad row (duplicate id): nothing of the batch is written.
+        let err = insert_unknown_orders(
+            &db,
+            &[
+                unknown("ip-a", UnknownState::PendingSend, t(2)),
+                unknown("ip-dup", UnknownState::PendingSend, t(2)),
+            ],
+        );
+        assert!(err.is_err());
+        assert!(get_unknown_order(&db, "ip-a").expect("get").is_none());
+
+        insert_unknown_orders(
+            &db,
+            &[
+                unknown("ip-a", UnknownState::PendingSend, t(2)),
+                unknown("ip-b", UnknownState::PendingSend, t(2)),
+                unknown("ip-c", UnknownState::PendingSend, t(2)),
+            ],
+        )
+        .expect("batch");
+        // Only pending_send rows are deleted.
+        let n = delete_pending_sends(&db, &["ip-a".into(), "ip-dup".into()]).expect("delete");
+        assert_eq!(n, 1);
+        assert!(get_unknown_order(&db, "ip-a").expect("get").is_none());
+        assert!(get_unknown_order(&db, "ip-dup").expect("get").is_some());
+        // App start: the rest become checking.
+        assert_eq!(recover_pending_sends(&db, t(3)).expect("recover"), 2);
+        let checking = list_unknown_orders(&db, &[UnknownState::Checking]).expect("list");
+        let mut ids: Vec<&str> = checking
+            .iter()
+            .map(|r| r.client_order_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["ip-b", "ip-c", "ip-dup"]);
+        assert_eq!(recover_pending_sends(&db, t(3)).expect("again"), 0);
     }
 
     #[test]
@@ -746,6 +943,53 @@ mod tests {
         assert_eq!(found.broker_order_id.as_deref(), Some("0195f6d0"));
         assert_eq!(found.attempts, 2);
         assert_eq!(found.created_at, t(1));
+    }
+
+    #[test]
+    fn transition_only_from_the_expected_states() {
+        let db = Db::open_in_memory().expect("open");
+        insert_unknown_order(&db, &unknown("ip-1", UnknownState::Checking, t(1))).expect("insert");
+        assert!(
+            transition_unknown_order(
+                &db,
+                "ip-1",
+                &[UnknownState::Checking],
+                UnknownState::Found,
+                Some("b-1"),
+                2,
+                None
+            )
+            .expect("ok")
+        );
+        // A late automatic "not found" can't overwrite Found.
+        assert!(
+            !transition_unknown_order(
+                &db,
+                "ip-1",
+                &[UnknownState::Checking],
+                UnknownState::NotFound,
+                None,
+                6,
+                Some("x")
+            )
+            .expect("ok")
+        );
+        let row = get_unknown_order(&db, "ip-1").expect("get").expect("row");
+        assert_eq!(row.state, UnknownState::Found);
+        assert_eq!(row.broker_order_id.as_deref(), Some("b-1"));
+        assert!(
+            !transition_unknown_order(
+                &db,
+                "nope",
+                &[UnknownState::Checking],
+                UnknownState::Found,
+                None,
+                1,
+                None
+            )
+            .expect("ok")
+        );
+        assert!(get_unknown_order(&db, "nope").expect("get").is_none());
     }
 
     #[test]
@@ -864,6 +1108,23 @@ mod tests {
         insert_unknown_order(&db, &unknown("old-found", UnknownState::Found, old)).expect("i");
         insert_unknown_order(&db, &unknown("old-checking", UnknownState::Checking, old))
             .expect("i");
+        // Rows still in play are never pruned, however old.
+        for (id, state) in [
+            ("old-pending", UnknownState::PendingSend),
+            ("old-not-found", UnknownState::NotFound),
+        ] {
+            insert_unknown_order(&db, &unknown(id, state, old - chrono::Duration::days(400)))
+                .expect("i");
+        }
+        insert_unknown_order(&db, &unknown("old-dismissed", UnknownState::Dismissed, old))
+            .expect("i");
+        insert_unknown_order(
+            &db,
+            &unknown("old-resubmitted", UnknownState::Resubmitted, old),
+        )
+        .expect("i");
+        insert_unknown_order(&db, &unknown("recent-found", UnknownState::Found, recent))
+            .expect("i");
         insert_unknown_order(
             &db,
             &unknown("recent-dismissed", UnknownState::Dismissed, recent),
@@ -878,15 +1139,37 @@ mod tests {
 
         prune(&db, now).expect("prune");
 
-        let left: Vec<String> = list_unknown_orders(&db, &[])
+        let mut left: Vec<String> = list_unknown_orders(&db, &[])
             .expect("list")
             .into_iter()
             .map(|o| o.client_order_id)
             .collect();
+        left.sort();
         assert_eq!(
             left,
-            vec!["old-checking".to_string(), "recent-dismissed".to_string()]
+            vec![
+                "old-checking".to_string(),
+                "old-not-found".to_string(),
+                "old-pending".to_string(),
+                "recent-dismissed".to_string(),
+                "recent-found".to_string(),
+            ]
         );
+        // The audit log is never pruned.
+        audit(
+            &db,
+            &AuditEntry {
+                at: now - chrono::Duration::days(4000),
+                account_id: Some(19816),
+                action: AuditAction::Cancel,
+                token: None,
+                client_ids: vec![],
+                summary: None,
+            },
+        )
+        .expect("audit");
+        prune(&db, now).expect("prune again");
+        assert_eq!(audit_rows(&db).len(), 1);
         let ins: Vec<String> = list_instructions(&db, 19816)
             .expect("list")
             .into_iter()

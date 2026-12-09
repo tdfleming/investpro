@@ -21,6 +21,8 @@ use crate::clearstreet::models::Account;
 use crate::error::{AppError, ErrorKind};
 use crate::keystore::{KeyBackend, jwt};
 use crate::pollers::PollerHub;
+use crate::safety::live::{KEY_CHECK_MESSAGE, LiveTrading};
+use crate::safety::preview::PreviewStore;
 
 /// Warn this many days (or fewer) before the key's JWT `exp` (PLAN.md §4.6, UI_SPEC §6.2).
 pub const KEY_EXPIRY_WARNING_DAYS: i64 = 7;
@@ -61,10 +63,10 @@ pub fn rate_limited_event(now: DateTime<Utc>, pause: Duration) -> RateLimited {
 }
 
 /// Side effects of every session state change (run before `session-changed` is emitted):
-/// pollers run only while connected. Live trading must also be forced off here on any
-/// non-connected state (SAFETY.md §7) once `safety/live.rs` exists (task P3-04); until
-/// then there is no live-trading state to turn off.
-pub fn apply_state_effects(state: &SessionState, pollers: &PollerHub) {
+/// live trading is forced off on any non-connected state or account switch (SAFETY.md §7,
+/// [`LiveTrading::observe_session`]), and pollers run only while connected.
+pub fn apply_state_effects(state: &SessionState, pollers: &PollerHub, live: &LiveTrading) {
+    live.observe_session(state);
     match state {
         SessionState::Connected { .. } => pollers.resume_all(),
         SessionState::NoKey
@@ -74,16 +76,40 @@ pub fn apply_state_effects(state: &SessionState, pollers: &PollerHub) {
     }
 }
 
-/// The HTTP client's 401 hook (PLAN.md §4.6): stop every poller and move a connected
-/// session to `Expired` (which emits `session-changed {state:'expired'}`). Nothing is
-/// retried. A 401 while a pasted key is being validated is that key's rejection, not the
-/// session's, and is ignored (see [`Session::connect`]).
-pub fn handle_unauthorized(session: &Session, pollers: &PollerHub) {
+/// The HTTP client's 401 hook (PLAN.md §4.6): turn live trading off (SAFETY.md §7), stop
+/// every poller and move a connected session to `Expired` (which emits
+/// `session-changed {state:'expired'}`). Nothing is retried. A 401 while a pasted key is
+/// being validated is that key's rejection, not the session's, and is ignored (see
+/// [`Session::connect`]).
+pub fn handle_unauthorized(session: &Session, pollers: &PollerHub, live: &LiveTrading) {
     if session.is_validating() {
         return;
     }
+    live.force_off("ClearStreet answered 401");
     pollers.pause_all();
     session.on_unauthorized();
+}
+
+/// Service behind `connect_account`: pasting an API key (a new one, or the same one, even
+/// if it connects to the same account) is a key replacement. Live trading is forced off
+/// and every preview token dropped **before** the pasted key is validated, because the
+/// pasted key is what the HTTP client uses from that moment (user decision, Phase 3). A
+/// rejected paste leaves live trading off too.
+///
+/// While the pasted key is validated (the session still shows the old account), live
+/// trading can't be turned on, nothing can be previewed or submitted, and every guarded
+/// request is refused by the client ([`Session::guarded_precheck`]), all with `blocked`
+/// "Checking your new API key…".
+pub async fn connect_with_new_key(
+    session: &Session,
+    live: &LiveTrading,
+    previews: &PreviewStore,
+    api: &dyn ClearStreetApi,
+    key: SecretString,
+) -> Result<SessionState, AppError> {
+    let _live_check = live.begin_key_check();
+    let _preview_check = previews.begin_key_check();
+    session.connect(api, key).await
 }
 
 /// Payload of `get_session_state` and the `session-changed` event.
@@ -207,6 +233,19 @@ impl Session {
         self.validating.load(Ordering::SeqCst)
     }
 
+    /// The HTTP client's app-wide check before any guarded (order-changing) request
+    /// (`HttpClient::set_guarded_precheck`): refused while a pasted key is being validated
+    /// or when the session isn't connected. Nothing is sent when this fails.
+    pub fn guarded_precheck(&self) -> Result<(), AppError> {
+        if self.is_validating() {
+            return Err(AppError::blocked(KEY_CHECK_MESSAGE));
+        }
+        if self.selected_account_id().is_none() {
+            return Err(AppError::not_connected());
+        }
+        Ok(())
+    }
+
     fn inner(&self) -> Result<std::sync::RwLockWriteGuard<'_, Inner>, AppError> {
         self.inner
             .write()
@@ -299,11 +338,12 @@ impl Session {
             return Err(AppError::validation(details));
         }
         let previous = self.keys.get();
-        let validating = ValidatingGuard::set(&self.validating);
+        // Held until `connect` returns: the previous key is restored (or the new state
+        // set) before the flag clears, so no request sees the new key outside validation.
+        let _validating = ValidatingGuard::set(&self.validating);
         self.keys
             .set(Some(SecretString::from(key.expose_secret().to_owned())));
         let fetched = Self::fetch_accounts(api).await;
-        drop(validating);
         let accounts = match fetched {
             Ok(a) => a,
             Err(e) => {
@@ -490,7 +530,7 @@ mod tests {
             _: Method,
             _: &str,
             _: Option<Value>,
-            _: Option<&TradingGuard>,
+            _: Option<&TradingGuard<'_>>,
             _: Duration,
         ) -> Result<Envelope<Value>, AppError> {
             unreachable!()
@@ -602,6 +642,128 @@ mod tests {
             h.events.lock().expect("lock").last(),
             Some(SessionState::Connected { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn key_replacement_forces_live_trading_off_even_for_the_same_account() {
+        use crate::safety::live::test_support::{live, turn_on};
+        use crate::safety::preview::test_support::store;
+        let store_ = Arc::new(MemStore::default());
+        let h = harness(KeyBackend::Store(Box::new(store_)));
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("first connect");
+        let (live, rec) = live();
+        turn_on(&live).await; // on for 19816, the account the session selects
+        let (previews, invalidated) = store();
+        previews.insert(19816, vec![]);
+
+        // The same key again, landing on the same account 19816.
+        let state =
+            connect_with_new_key(&h.session, &live, &previews, &api(&h), secret("good-key"))
+                .await
+                .expect("reconnect");
+        assert!(matches!(
+            state,
+            SessionState::Connected {
+                selected_account_id: 19816,
+                ..
+            }
+        ));
+        assert!(!live.is_on(), "a pasted key always turns live trading off");
+        assert_eq!(rec.emitted(), vec![true, false]);
+        assert!(previews.is_empty(), "preview tokens dropped");
+        assert_eq!(invalidated.lock().expect("lock").len(), 1);
+
+        // A rejected paste: still off (it was turned off before validation).
+        turn_on(&live).await;
+        let err = connect_with_new_key(&h.session, &live, &previews, &api(&h), secret("bad-key"))
+            .await
+            .expect_err("rejected");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert!(!live.is_on());
+    }
+
+    /// Runs `probe` while the pasted key is being validated, then answers like `inner`.
+    struct ProbeApi<'a> {
+        inner: FakeApi,
+        probe: &'a (dyn Fn() + Send + Sync),
+    }
+
+    #[async_trait]
+    impl ClearStreetApi for ProbeApi<'_> {
+        async fn get_json(
+            &self,
+            path: &str,
+            q: &[(&str, String)],
+        ) -> Result<Envelope<Value>, AppError> {
+            (self.probe)();
+            self.inner.get_json(path, q).await
+        }
+
+        async fn send_json(
+            &self,
+            _: Method,
+            _: &str,
+            _: Option<Value>,
+            _: Option<&TradingGuard<'_>>,
+            _: Duration,
+        ) -> Result<Envelope<Value>, AppError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn s2_nothing_gated_while_a_pasted_key_is_validated() {
+        use crate::safety::live::test_support::{live, turn_on};
+        use crate::safety::preview::test_support::store;
+        let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("first connect");
+        assert!(h.session.guarded_precheck().is_ok(), "connected");
+        let (live, _) = live();
+        turn_on(&live).await;
+        let (previews, _) = store();
+
+        let probes = Mutex::new(vec![]);
+        let probe = || {
+            probes.lock().expect("lock").push((
+                h.session.is_validating(),
+                live.key_check_in_progress(),
+                previews.require_no_key_check().map_err(|e| e.message),
+                h.session.guarded_precheck().map_err(|e| e.message),
+            ));
+        };
+        let client = ProbeApi {
+            inner: api(&h),
+            probe: &probe,
+        };
+        // Same key, same account: still a replacement.
+        connect_with_new_key(&h.session, &live, &previews, &client, secret("good-key"))
+            .await
+            .expect("reconnect");
+        let msg = Err(KEY_CHECK_MESSAGE.to_string());
+        assert_eq!(
+            probes.lock().expect("lock").clone(),
+            vec![(true, true, msg.clone(), msg)]
+        );
+        // Afterwards: preview and guarded requests work again; live trading stays off.
+        assert!(!h.session.is_validating());
+        assert!(!live.key_check_in_progress());
+        assert!(previews.require_no_key_check().is_ok());
+        assert!(h.session.guarded_precheck().is_ok());
+        assert!(!live.is_on());
+
+        // A rejected key ends the check too.
+        let err = connect_with_new_key(&h.session, &live, &previews, &client, secret("typo"))
+            .await
+            .expect_err("rejected");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert!(!h.session.is_validating() && !live.key_check_in_progress());
+        assert!(previews.require_no_key_check().is_ok());
     }
 
     #[tokio::test]
@@ -789,6 +951,7 @@ mod tests {
     // ---- P1-05: session errors ----
 
     use crate::pollers::{HealthEmitter, Intervals, PollFn, PollerKind};
+    use crate::safety::live::test_support as live_support;
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use std::sync::atomic::AtomicUsize;
@@ -818,7 +981,7 @@ mod tests {
             _: Method,
             _: &str,
             _: Option<Value>,
-            _: Option<&TradingGuard>,
+            _: Option<&TradingGuard<'_>>,
             _: Duration,
         ) -> Result<Envelope<Value>, AppError> {
             unreachable!()
@@ -860,21 +1023,16 @@ mod tests {
     }
 
     #[test]
-    fn state_effects_run_pollers_only_while_connected() {
+    fn s3_state_effects_force_live_off_and_run_pollers_only_while_connected() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .expect("runtime");
         rt.block_on(async {
             let (hub, _) = counting_hub();
-            let connected = SessionState::Connected {
-                host: "h".into(),
-                build: "mock".into(),
-                account_ids: vec![1],
-                selected_account_id: 1,
-                key_expires_at: None,
-            };
-            apply_state_effects(&connected, &hub);
+            let (live, rec) = live_support::live();
+            let connected = live_support::connected(live_support::MARGIN.id);
+            apply_state_effects(&connected, &hub, &live);
             assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
             for state in [
                 SessionState::Expired,
@@ -882,27 +1040,84 @@ mod tests {
                 SessionState::Locked,
                 SessionState::NeedsPassphrase,
             ] {
-                apply_state_effects(&connected, &hub);
-                apply_state_effects(&state, &hub);
+                apply_state_effects(&connected, &hub, &live);
+                live_support::turn_on(&live).await;
+                assert!(live.is_on());
+                apply_state_effects(&state, &hub, &live);
+                assert!(!live.is_on(), "live trading forced off on {state:?}");
+                assert_eq!(rec.emitted().last(), Some(&false), "{state:?}");
                 assert_eq!(
                     hub.is_paused(PollerKind::Portfolio),
                     Some(true),
                     "{state:?}"
                 );
             }
+
+            // Account switch while connected: pollers keep running, live trading goes off.
+            apply_state_effects(&connected, &hub, &live);
+            live_support::turn_on(&live).await;
+            apply_state_effects(&live_support::connected(22070), &hub, &live);
+            assert!(!live.is_on(), "live trading forced off on account switch");
+            assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
         });
     }
 
+    /// Wired like `lib.rs`: the session's emitter runs `apply_state_effects`.
+    fn wired_harness() -> (Session, Arc<KeyHolder>, Arc<LiveTrading>, Arc<PollerHub>) {
+        let keys = Arc::new(KeyHolder::default());
+        let (live, _) = live_support::live();
+        let hub = Arc::new(counting_hub().0);
+        let emit_live = live.clone();
+        let emit_hub = hub.clone();
+        let emit: Emitter = Arc::new(move |s| apply_state_effects(s, &emit_hub, &emit_live));
+        let session = Session::new(
+            KeyBackend::Store(Box::new(Arc::new(MemStore::default()))),
+            keys.clone(),
+            emit,
+            "localhost:4011".into(),
+            "mock".into(),
+        );
+        (session, keys, live, hub)
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn unauthorized_expires_session_and_stops_pollers() {
+    async fn s3_account_switch_and_forget_key_turn_live_off() {
+        let (session, keys, live, _) = wired_harness();
+        let fake = FakeApi {
+            keys,
+            valid: "good-key".into(),
+            down: false,
+        };
+        session
+            .connect(&fake, secret("good-key"))
+            .await
+            .expect("connect");
+        assert_eq!(session.selected_account_id(), Some(19816));
+
+        live_support::turn_on(&live).await;
+        session.select_account(19816).expect("same account");
+        assert!(live.is_on(), "re-selecting the same account keeps it on");
+        session.select_account(22070).expect("switch");
+        assert!(!live.is_on(), "account switch turns it off");
+
+        session.select_account(19816).expect("back");
+        live_support::turn_on(&live).await;
+        session.forget().expect("forget");
+        assert!(!live.is_on(), "forget_key turns it off");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn s3_unauthorized_expires_session_stops_pollers_and_turns_live_off() {
         let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
         let (hub, runs) = counting_hub();
+        let (live, _) = live_support::live();
         let state = h
             .session
             .connect(&api(&h), secret("good-key"))
             .await
             .expect("connect");
-        apply_state_effects(&state, &hub);
+        apply_state_effects(&state, &hub, &live);
+        live_support::turn_on(&live).await;
         tokio::task::yield_now().await;
         assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
         let before = runs.load(Ordering::SeqCst);
@@ -910,7 +1125,7 @@ mod tests {
 
         // The key is revoked server-side: the next request gets 401.
         h.keys.set(Some(secret("revoked")));
-        let on_401 = || handle_unauthorized(&h.session, &hub);
+        let on_401 = || handle_unauthorized(&h.session, &hub, &live);
         let client = HookApi {
             inner: api(&h),
             on_401: &on_401,
@@ -918,6 +1133,7 @@ mod tests {
         let err = client.get_json("/v1/accounts", &[]).await.expect_err("401");
         assert_eq!(err.kind, ErrorKind::Unauthorized);
 
+        assert!(!live.is_on(), "401 turns live trading off");
         assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(true));
         assert_eq!(
             h.events.lock().expect("lock").last(),
@@ -938,22 +1154,27 @@ mod tests {
             .await
             .expect("reconnect");
         assert!(matches!(state, SessionState::Connected { .. }));
-        apply_state_effects(&state, &hub);
+        apply_state_effects(&state, &hub, &live);
         assert_eq!(hub.is_paused(PollerKind::Portfolio), Some(false));
+        assert!(
+            !live.is_on(),
+            "reconnecting doesn't turn live trading back on"
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn rejected_replacement_key_does_not_expire_the_session() {
         let h = harness(KeyBackend::Store(Box::new(Arc::new(MemStore::default()))));
         let (hub, _) = counting_hub();
+        let (live, _) = live_support::live();
         let state = h
             .session
             .connect(&api(&h), secret("good-key"))
             .await
             .expect("connect");
-        apply_state_effects(&state, &hub);
+        apply_state_effects(&state, &hub, &live);
 
-        let on_401 = || handle_unauthorized(&h.session, &hub);
+        let on_401 = || handle_unauthorized(&h.session, &hub, &live);
         let client = HookApi {
             inner: api(&h),
             on_401: &on_401,

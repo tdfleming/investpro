@@ -7,21 +7,28 @@ pub mod error;
 pub mod keystore;
 pub mod logging;
 pub mod option_chain;
+pub mod orders;
 pub mod pollers;
 pub mod safety;
 pub mod session;
 pub mod settings;
 pub mod state;
+#[cfg(test)]
+pub(crate) mod testing;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tauri::{Emitter as _, Manager};
 use tauri_plugin_store::StoreExt as _;
 
 use crate::clearstreet::{HttpClient, RateLimiter};
 use crate::keystore::KeyBackend;
+use crate::orders::reconcile::Reconciler;
 use crate::pollers::{HealthEmitter, PollerHub};
 use crate::safety::dialog::TauriConfirmDialog;
+use crate::safety::live::{LiveTrading, LiveTradingChanged};
+use crate::safety::preview::{ContextCache, PreviewStore};
+use crate::safety::replace::ReplaceStore;
 use crate::session::{Emitter, KeyHolder, Session};
 use crate::settings::SettingsService;
 use crate::state::AppState;
@@ -57,11 +64,80 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let pollers = Arc::new(PollerHub::new_paused(health_emit));
     pollers.set_tray_mode(settings.get().tray_mode);
 
+    let db = Arc::new(db::open(
+        &app.path().app_data_dir()?.join("investpro.sqlite3"),
+    )?);
+    // SAFETY.md §5: orders whose POST was interrupted by the app stopping are unknown;
+    // they are reconciled once the session connects (`Reconciler::resume`).
+    db::recover_pending_sends(&db, chrono::Utc::now())?;
+    // DB_SCHEMA.md § Retention: drop old finished rows, off the async runtime. Never
+    // touches `pending_send` / `checking` / `not_found` rows or the audit log; a failure is
+    // only logged (the app works the same with a few extra old rows).
+    let prune_db = db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = db::prune(&prune_db, chrono::Utc::now()) {
+            tracing::warn!(error = %e.message, "couldn't prune the local database");
+        }
+    });
+
+    // Live trading: off at every start, memory only (SAFETY.md S-3, §7).
+    let live_handle = handle.clone();
+    let audit_db = db.clone();
+    let live = Arc::new(LiveTrading::new(
+        Arc::new(move |on| {
+            if let Err(e) = live_handle.emit("live-trading-changed", LiveTradingChanged { on }) {
+                tracing::warn!(error = %e, "couldn't emit live-trading-changed");
+            }
+        }),
+        Arc::new(move |entry, outcome| {
+            // SQLite is blocking IO: keep it off the caller (which may be async code).
+            let db = audit_db.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let res = db::audit(&db, &entry)
+                    .and_then(|id| db::audit_outcome(&db, id, outcome, None, None));
+                if let Err(e) = res {
+                    tracing::error!(error = %e.message, action = entry.action.as_str(), "couldn't write audit row");
+                }
+            });
+        }),
+    ));
+
+    // Preview tokens (SAFETY.md S-6): expire after 60 s, on a newer preview, and on any
+    // session change away from the account.
+    let preview_handle = handle.clone();
+    let previews = Arc::new(PreviewStore::new(Arc::new(move |event| {
+        if let Err(e) = preview_handle.emit("preview-invalidated", event) {
+            tracing::warn!(error = %e, "couldn't emit preview-invalidated");
+        }
+    })));
+
+    let replaces = Arc::new(ReplaceStore::new());
+
     let keys = Arc::new(KeyHolder::default());
     let emit_handle = handle.clone();
     let emit_pollers = pollers.clone();
+    let emit_live = live.clone();
+    let emit_previews = previews.clone();
+    let emit_replaces = replaces.clone();
+    // Set once the reconciler exists (it needs the HTTP client, which needs the session).
+    let reconciler_cell: Arc<OnceLock<Arc<Reconciler>>> = Arc::new(OnceLock::new());
+    let emit_reconciler = reconciler_cell.clone();
     let emit: Emitter = Arc::new(move |state| {
-        session::apply_state_effects(state, &emit_pollers);
+        session::apply_state_effects(state, &emit_pollers, &emit_live);
+        emit_previews.observe_session(state);
+        emit_replaces.observe_session(state);
+        // SAFETY.md §5 step 5: resume checking unknown orders once connected (app start
+        // and every reconnect; rows already being checked are skipped).
+        if matches!(state, session::SessionState::Connected { .. })
+            && let Some(reconciler) = emit_reconciler.get()
+        {
+            let reconciler = reconciler.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = reconciler.resume().await {
+                    tracing::error!(error = %e.message, "couldn't resume unknown-order checks");
+                }
+            });
+        }
         if let Err(e) = emit_handle.emit("session-changed", state) {
             tracing::warn!(error = %e, "couldn't emit session-changed");
         }
@@ -85,9 +161,42 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     )?);
     let hook_session = session.clone();
     let hook_pollers = pollers.clone();
+    let hook_live = live.clone();
     api.set_on_unauthorized(Arc::new(move || {
-        session::handle_unauthorized(&hook_session, &hook_pollers);
+        session::handle_unauthorized(&hook_session, &hook_pollers, &hook_live);
     }));
+    // Every guarded (order-changing) request, checked right before it is sent: the
+    // session is connected and no pasted key is being validated.
+    let precheck_session = session.clone();
+    api.set_guarded_precheck(Arc::new(move || precheck_session.guarded_precheck()));
+
+    // Reconciliation: every state change emits a fresh `order-update` for the selected
+    // account.
+    let order_handle = handle.clone();
+    let order_api = api.clone();
+    let order_db = db.clone();
+    let order_session = session.clone();
+    let reconciler = Arc::new(Reconciler::new(
+        api.clone(),
+        db.clone(),
+        Arc::new(move |account_id| {
+            if order_session.selected_account_id() != Some(account_id) {
+                return;
+            }
+            let (handle, api, db) = (order_handle.clone(), order_api.clone(), order_db.clone());
+            tauri::async_runtime::spawn(async move {
+                match orders::reconcile::order_update_event(api.as_ref(), &db, account_id).await {
+                    Ok(event) => {
+                        if let Err(e) = handle.emit("order-update", event) {
+                            tracing::warn!(error = %e, "couldn't emit order-update");
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e.message, "couldn't build order-update"),
+                }
+            });
+        }),
+    ));
+    let _ = reconciler_cell.set(reconciler.clone());
 
     let rl_handle = handle.clone();
     api.set_on_rate_limited(Arc::new(move |pause| {
@@ -121,6 +230,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     );
 
+    // Orders poller (P3-08): read-only GETs, 2 s while orders are open, else 30 s.
+    let orders_handle = handle.clone();
+    let orders_session = session.clone();
+    pollers::orders::register_orders_poller(
+        &pollers,
+        api.clone(),
+        Arc::new(move || orders_session.selected_account_id()),
+        pollers::orders::unknown_from_db(db.clone()),
+        Arc::new(move |update| {
+            if let Err(e) = orders_handle.emit("order-update", update) {
+                tracing::warn!(error = %e, "couldn't emit order-update");
+            }
+        }),
+    );
+
     let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
     let quotes_handle = handle.clone();
     pollers::quotes::register_quote_poller(
@@ -138,6 +262,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         session,
         api,
         dialog: Arc::new(TauriConfirmDialog(handle)),
+        live,
+        db,
+        previews,
+        replaces,
+        order_context: Arc::new(ContextCache::new()),
+        reconciler,
         settings,
         pollers,
         quotes,
@@ -185,10 +315,13 @@ pub fn run() {
             commands::accounts::get_positions,
             commands::accounts::get_portfolio_history,
             commands::accounts::get_executions,
+            commands::orders::list_orders,
             commands::app::get_build_info,
             commands::app::get_settings,
             commands::app::update_settings,
             commands::app::open_chart_window,
+            commands::live::get_live_trading,
+            commands::live::set_live_trading,
             commands::market::get_market_status,
             commands::market::get_snapshots,
             commands::market::set_quote_subscriptions,
@@ -197,6 +330,16 @@ pub fn run() {
             commands::market::get_borrow_rate,
             commands::market::get_option_expiries,
             commands::market::get_option_chain,
+            commands::orders::validate_order,
+            commands::orders::preview_batch,
+            commands::orders::submit_batch,
+            commands::orders::preview_replace,
+            commands::orders::submit_replace,
+            commands::orders::cancel_order,
+            commands::orders::cancel_all_orders,
+            commands::orders::check_unknown_order,
+            commands::orders::dismiss_unknown_order,
+            commands::orders::resubmit_unknown_order,
             commands::session::get_session_state,
             commands::session::connect_account,
             commands::session::set_key_file_passphrase,

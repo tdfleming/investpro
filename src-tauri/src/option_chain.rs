@@ -254,7 +254,7 @@ mod tests {
             _: Method,
             _: &str,
             _: Option<Value>,
-            _: Option<&TradingGuard>,
+            _: Option<&TradingGuard<'_>>,
             _: Duration,
         ) -> Result<Envelope<Value>, AppError> {
             unreachable!("option chain services never send")

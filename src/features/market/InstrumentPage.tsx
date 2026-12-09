@@ -3,7 +3,8 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorState, Skeleton } from "../../components";
 import { exchangeName } from "../../lib/exchanges";
 import { getBorrowRate, getInstrument } from "../../lib/ipc";
-import { toAppError, type Instrument } from "../../lib/types";
+import { toAppError, type Instrument, type Side } from "../../lib/types";
+import { useTicketStore } from "../orders/useTicketStore";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
 import { borrowLine, instrumentBadges, showsBorrowLine } from "./instrument";
 import { OpenChartButton } from "./OpenChartButton";
@@ -129,14 +130,16 @@ export function InstrumentHeader({ inst }: { inst: Instrument }) {
 function Actions({ inst }: { inst: Instrument }) {
   const navigate = useNavigate();
   const isOption = inst.instrument_type === "OPTION";
+  const openTicket = useTicketStore((s) => s.openTicket);
+  // Opens the order ticket pre-filled (UI_SPEC §5.5). Nothing is sent from here.
+  const trade = (side: Side) => {
+    openTicket({ symbol: inst.symbol, instrumentId: inst.id, instrument: inst, side });
+    navigate("/orders");
+  };
   return (
     <div className="flex flex-wrap gap-2">
-      <Button disabled title="Order ticket arrives in Phase 3">
-        Buy
-      </Button>
-      <Button disabled title="Order ticket arrives in Phase 3">
-        Sell
-      </Button>
+      <Button onClick={() => trade("BUY")}>Buy</Button>
+      <Button onClick={() => trade("SELL")}>Sell</Button>
       <AddToWatchlist instrumentId={inst.id} />
       <OpenChartButton inst={inst} />
       {!isOption && (
