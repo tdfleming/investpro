@@ -19,6 +19,9 @@ import {
   VISIBLE_ROWS_DEBOUNCE_MS,
 } from "./ChainPage";
 import { useTicketStore } from "../orders/useTicketStore";
+import { useSessionStore } from "../shell/sessionStore";
+import type { Position } from "../../lib/types";
+import { DIALOG_TITLE } from "./InstructionDialog";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -187,6 +190,7 @@ const READ_ONLY_COMMANDS = new Set([
   "get_option_expiries",
   "get_option_chain",
   "set_quote_subscriptions",
+  "get_positions",
 ]);
 
 describe("ChainPage", () => {
@@ -389,6 +393,51 @@ describe("ChainPage", () => {
     // Only read-only commands were ever invoked.
     for (const [cmd] of invoke.mock.calls) {
       expect(READ_ONLY_COMMANDS.has(cmd)).toBe(true);
+    }
+  });
+
+  it("offers Instruction… only on held long contracts and opens the dialog without sending", async () => {
+    const held = (id: string, symbol: string, over: Partial<Position> = {}): Position => ({
+      account_id: 19816,
+      instrument_id: id,
+      instrument_type: "OPTION",
+      symbol,
+      position_type: "LONG",
+      quantity: "2",
+      available_quantity: "2",
+      market_value: "800.00",
+      underlying_instrument_id: TSLA,
+      ...over,
+    });
+    useSessionStore.getState().setSession({
+      state: "connected",
+      host: "localhost:4011",
+      build: "mock",
+      accountIds: [19816],
+      selectedAccountId: 19816,
+    });
+    handlers.get_positions = () =>
+      Promise.resolve([
+        held("c250", OSI_250C),
+        // Short: no instruction button.
+        held("p250", "TSLA  270115P00250000", { position_type: "SHORT", quantity: "-1" }),
+      ]);
+    try {
+      renderPage();
+      await screen.findByRole("rowheader", { name: "250.00" });
+      // Accessible names collapse whitespace; one button only.
+      const button = await screen.findByRole("button", {
+        name: "Instruction for TSLA 270115C00250000",
+      });
+      expect(screen.getAllByRole("button", { name: /^Instruction for/ })).toHaveLength(1);
+      await userEvent.click(button);
+      const dialog = await screen.findByRole("dialog", { name: DIALOG_TITLE });
+      expect(within(dialog).getByTestId("instruction-osi").textContent).toBe(OSI_250C);
+      for (const [cmd] of invoke.mock.calls) {
+        expect(READ_ONLY_COMMANDS.has(cmd)).toBe(true);
+      }
+    } finally {
+      useSessionStore.getState().setSession(null);
     }
   });
 });

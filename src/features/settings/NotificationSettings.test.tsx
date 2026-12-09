@@ -5,7 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { Settings } from "../../lib/types";
-import { ALERTS_LABEL, NotificationSettings, TRAY_HINT, TRAY_LABEL } from "./NotificationSettings";
+import {
+  ALERTS_LABEL,
+  EXPIRY_HINT,
+  EXPIRY_LABEL,
+  NotificationSettings,
+  TRAY_HINT,
+  TRAY_LABEL,
+} from "./NotificationSettings";
 
 vi.mock("../../lib/ipc", () => ({
   getSettings: vi.fn(),
@@ -51,5 +58,24 @@ describe("NotificationSettings", () => {
     await user.click(alerts);
     expect(ipc.updateSettings).toHaveBeenLastCalledWith({ notificationsAlerts: false });
     await waitFor(() => expect(alerts).not.toBeChecked());
+  });
+
+  it("toggles expiry-day reminders (P6-05) through update_settings", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.updateSettings).mockResolvedValueOnce({
+      ...SETTINGS,
+      notificationsExpiry: false,
+    });
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    const expiry = await screen.findByRole("checkbox", { name: EXPIRY_LABEL });
+    expect(expiry).toBeChecked();
+    expect(expiry).toHaveAccessibleDescription(EXPIRY_HINT);
+    await user.click(expiry);
+    expect(ipc.updateSettings).toHaveBeenCalledWith({ notificationsExpiry: false });
+    await waitFor(() => expect(expiry).not.toBeChecked());
   });
 });

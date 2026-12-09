@@ -13,6 +13,9 @@ import type {
   MarketDataSnapshot,
   Instrument,
   InstrumentCore,
+  InstructionList,
+  InstructionRequest,
+  InstructionResult,
   MarketHoursDetail,
   OmniActionResult,
   OmniEntitlementStatus,
@@ -233,3 +236,13 @@ export const listAlerts = () => invoke<AlertRule[]>("list_alerts");
 /** Creates (no `id`) or edits a rule. Rejects with `validation` (details keyed by field). */
 export const saveAlert = (rule: AlertRuleInput) => invoke<AlertRule>("save_alert", { rule });
 export const deleteAlert = (id: string) => invoke<void>("delete_alert", { id });
+
+// commands/instructions.rs (option exercise instructions; SAFETY.md §5)
+/** ClearStreet's instructions plus local REJECTED / UNKNOWN rows. Read-only. */
+export const listOptionInstructions = () => invoke<InstructionList>("list_option_instructions");
+/**
+ * Rust checks live trading and the held position, raises the native confirm and sends one
+ * instruction (never retried). The safe button rejects with `cancelled_by_user`.
+ */
+export const submitOptionInstruction = (req: InstructionRequest) =>
+  invoke<InstructionResult>("submit_option_instruction", { req });
