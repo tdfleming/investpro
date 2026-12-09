@@ -299,18 +299,19 @@ pub fn check_filter(catalog: &Catalog, f: &SearchFilter) -> Result<(), String> {
     Ok(())
 }
 
-/// Short label for messages (`GREATER_OR_EQUAL` → `≥`), mirroring the builder.
+/// Label for messages (`GREATER_OR_EQUAL` → `At least`), the same words as the builder's
+/// operator select (src/features/screener/model.ts `OPERATORS`).
 fn op_label(op: &str) -> &str {
     match op {
-        "LESS_THAN" => "<",
-        "LESS_OR_EQUAL" => "\u{2264}",
-        "GREATER_THAN" => ">",
-        "GREATER_OR_EQUAL" => "\u{2265}",
-        "EQUAL" => "=",
+        "LESS_THAN" => "Less than",
+        "LESS_OR_EQUAL" => "At most",
+        "GREATER_THAN" => "Greater than",
+        "GREATER_OR_EQUAL" => "At least",
+        "EQUAL" => "Equals",
         "BETWEEN" => "Between",
         "NOT_BETWEEN" => "Not between",
         "ONE_OF" => "One of",
-        "REGEX" => "Matches",
+        "REGEX" => "Matches pattern",
         "BEGINS_WITH" => "Begins with",
         "ENDS_WITH" => "Ends with",
         "CONTAINS" => "Contains",
@@ -971,7 +972,7 @@ mod tests {
             err_of(
                 json!({ "left": { "name": "symbol" }, "op": { "name": "GREATER_THAN" }, "right": [{ "value": "A" }] })
             ),
-            "> can't be used with Symbol."
+            "Greater than can't be used with Symbol."
         );
         assert_eq!(
             err_of(
