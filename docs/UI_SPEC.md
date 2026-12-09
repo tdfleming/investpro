@@ -338,7 +338,10 @@ Replace (`ReplaceTicket.tsx`): the row's "Replace" swaps the order ticket for a
    offset" (TRAILING_STOP_LIMIT; may be negative). Field errors from Rust show under the
    fields; with nothing changed: "Change at least one field." Any edit discards the
    preview.
-4. Error callout (loss; amber for `outcome_unknown`) with the request ID if any.
+4. Error callout (loss; amber for `outcome_unknown`) with the request ID if any. A
+   `blocked` preview refusal shows its message here, e.g. raising a SELL beyond what is
+   held: "This replace would sell more than you hold. Cancel it and place a new order
+   instead." (SAFETY.md §5).
 5. After "Preview replace": a `--s2` box with "Before" and the current order line, then
    "After" and the changed line (mono, `white-space: pre`). The token lasts 60 s; then
    "Preview expired. Preview again." (live colour) and "Replace order…" is disabled.

@@ -18,7 +18,7 @@ their name, e.g. `fn s7_short_blocked_when_hard_to_borrow()`.
 | | **Known limitation (accepted by the user):** `tauri-plugin-dialog` 2.8 (rfd 0.17) can't choose the keyboard default or the Escape button, so the safe button is placed per OS (`button_slots` in `safety/dialog.rs`). **macOS:** Enter = first slot = the safe button; Escape works only on a button titled exactly "Cancel" (so it works for the submit dialog, whose safe label is "Cancel"; for other dialogs Escape does nothing and there is no close button). **Windows:** Enter = first slot = the safe button; Escape/close returns a result that is neither label, i.e. safe. **Linux (GTK 3):** no default button is set, so Enter presses whichever button has focus (possibly the confirm button: the remaining gap); Escape/close maps to the second slot, which holds the safe label. On every OS only a press of the exact confirm label confirms; anything else (Escape, close, unexpected result) is the safe outcome. Closing the gap needs an upstream plugin/rfd change or direct platform calls (a new dependency). |
 | S-5 | `submit_batch(token)` sends **exactly** the orders stored with that token at preview time: same count, same client IDs, same fields. The UI cannot pass orders to submit. |
 | S-6 | A preview token is single-use and expires 60 s after preview. Rust also drops it (`preview-invalidated`) when a newer preview replaces it (`edited`), on an account switch, when the session leaves `Connected` (401, key removed, key file locked) and on any API key paste (`expired`); a preview still in flight when that happens is not stored ("Session changed. Preview again."). A ticket/batch edit is handled in the UI only: the ticket drops the token and marks the preview expired, so Submit can't be pressed (there is no `invalidate_preview` command); the Rust token simply lives until it expires (≤ 60 s) or is replaced. That is safe because a token can only send its stored orders, and the native dialog lists exactly those orders before anything is sent. Expired/used tokens → `blocked`. |
-| S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. For an **option** contract, any SELL beyond what is held long (writing) is always blocked with `option_writing` (user decision 2026-12-09; §3). |
+| S-7 | A SELL that would open or increase a short is blocked before preview unless: `shortable_attribute == EASY_TO_BORROW` **and** `is_short_prohibited == false` **and** balances `margin_type` ∉ {`NONE`, `OTHER`}. Missing data (`shortable_attribute` null, instrument fetch failed) → blocked with `unknown_shortability`. For an **option** contract, any SELL beyond what is held long (writing) is always blocked with `option_writing` (user decision 2026-12-09; §3). A **replace** that raises a SELL's quantity is checked again in `preview_replace`, before any token is stored (§5 "Replacing a SELL with a larger quantity"). |
 | S-8 | Short quantity is computed from **fresh** positions and open orders fetched inside `preview_batch` (not from the poller cache). |
 | S-9 | A SELL that partly closes a long and partly opens a short is split into two orders: `CLOSE` for the long part, `OPEN` for the short part. Both appear in the preview and the dialog. |
 | S-10 | `position_intent` is always set explicitly: BUY with no short held → `OPEN`; BUY covering a short → `CLOSE` (split if it also opens a long, same as S-9); SELL ≤ available long → `CLOSE`; short part → `OPEN`. |
@@ -205,6 +205,26 @@ submit_batch(token)
 Cancel/replace timeouts: re-fetch the order by id; show its real status. Never repeat the
 DELETE/PATCH automatically.
 
+Replacing a SELL with a larger quantity (S-7, `safety/replace.rs` `check_sell_increase`).
+A replace can't be split into CLOSE + OPEN legs, and ClearStreet's `Order` doesn't say
+which intent the order was sent with. So when `preview_replace` sees a SELL whose new
+quantity is above its current quantity, it fetches fresh positions, open orders (without
+this order's own leaves), balances and the instrument, and plans the order's new leaves
+(new quantity − filled) like a new SELL draft (§3). If they still only close, the replace
+goes ahead. Otherwise it is refused with `blocked`, nothing stored:
+- option contract (instrument type `OPTION` or an OSI-shaped symbol, on the instrument or
+  the order) → `option_writing` ("Can't sell {OSI} to open: writing options isn't
+  supported in InvestPro.");
+- any of it is held long (the order is, or partly is, a CLOSE sell) → "This replace would
+  sell more than you hold. Cancel it and place a new order instead.";
+- nothing held long (the order is an OPEN short sell) → the full S-7 eligibility again;
+  any block reason → its message ("Can't short GME: it's hard to borrow (locates aren't
+  supported).").
+
+A smaller quantity, a price-only change, and any BUY change make no extra request. Omni
+MODIFY suggestions open the same replace ticket and go through the same `preview_replace`
+(§6), so they are checked the same way.
+
 Pending states: an order in `PENDING_REPLACE` can be cancelled but not replaced again
 (refused before any preview: "This order can't be replaced (PENDING_REPLACE)."). An order
 in `PENDING_CANCEL` can be neither cancelled ("A cancel is already pending for this
@@ -319,6 +339,11 @@ Rust unit tests (fake `ClearStreetApi`, fake dialog that returns a scripted answ
 - Reconcile: `reconcile_found_on_second_try`, `reconcile_not_found_after_all_tries`,
   `reconcile_resumes_on_startup`
 - Every V-rule has at least one passing and one failing case.
+- Replace short checks (`safety/replace.rs` tests, §5):
+  `s7_replace_cannot_increase_close_sell_into_short`,
+  `s7_replace_cannot_increase_option_sell_into_write`,
+  `s7_replace_increase_open_short_rechecks_eligibility` (HTB → blocked, ETB margin →
+  allowed), `replace_sell_decrease_needs_no_short_check`, `replace_buy_increase_unaffected`.
 - Option instructions (P6-04, `safety/instruction.rs` tests):
   `s1_instruction_goes_through_trading_with_a_guard_and_client_id`,
   `s2_instruction_blocked_when_live_off`, `s4_instruction_dialog_copy_and_confirm`,
