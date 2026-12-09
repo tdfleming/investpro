@@ -1392,6 +1392,8 @@ mod tests {
     async fn s7_replace_cannot_increase_close_sell_into_short() {
         use crate::testing::fake_api::{AAPL_ID, position};
         // Hold 10 AAPL, SELL 10 working (a CLOSE): raising it to 15 would open 5 short.
+        // AAPL is easy to borrow on a margin account, so a new short order would be
+        // allowed; the replace is still refused because it can't be split into CLOSE + OPEN.
         let h = H::new(
             FakeApi::new()
                 .with_positions(vec![position("AAPL", AAPL_ID, "10", true)])
@@ -1404,9 +1406,6 @@ mod tests {
         assert_eq!(err.message, MSG_REPLACE_OVERSELL);
         assert!(h.store.is_empty(), "no token is stored");
         assert!(h.api.mutations().is_empty());
-        // Also refused on an ETB margin account where a new short would be allowed: the
-        // replace can't be split into CLOSE + OPEN.
-
         // Within the long (hold 20, other SELL 5 working → 15 available), raising to 15 is
         // a plain close and allowed.
         let mut other = order("ip-2", "AAPL", "SELL", "5", "NEW");
