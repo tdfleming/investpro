@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { LiveRegion } from "../../components";
 import { useMarketDataUpdates, usePositionUpdates } from "../../lib/events";
+import { useAlertFired } from "../alerts/queries";
 import { OmniDock } from "../omni/OmniDock";
 import { useOmniStore } from "../omni/omniStore";
 import { useOmniResponses } from "../omni/queries";
@@ -36,6 +37,8 @@ export function Shell() {
   // Omni poller → ['omni','turns'] query cache.
   useOmniResponses();
   useOmniShortcut();
+  // Alerts engine → live region + row highlight (the OS notification comes from Rust).
+  useAlertFired();
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg text-text">
@@ -59,7 +62,7 @@ export function Shell() {
 
       <StatusBar />
 
-      {/* The one polite live region (UI_SPEC §9): order status changes. */}
+      {/* The one polite live region (UI_SPEC §9): order status changes, alert fires. */}
       <LiveRegion />
     </div>
   );

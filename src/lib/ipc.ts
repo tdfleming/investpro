@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountBalances,
+  AlertRule,
+  AlertRuleInput,
   CancelAllResult,
   EntitlementAgreement,
   ExecutionPage,
@@ -202,3 +204,9 @@ export const omniFeedback = (messageId: string, rating: "up" | "down", comment?:
  */
 export const omniActionToDrafts = (accountId: number, responseId: string, actionId: string) =>
   invoke<OmniActionResult>("omni_action_to_drafts", { accountId, responseId, actionId });
+
+// commands/alerts.rs (alerts only notify: nothing here touches an order)
+export const listAlerts = () => invoke<AlertRule[]>("list_alerts");
+/** Creates (no `id`) or edits a rule. Rejects with `validation` (details keyed by field). */
+export const saveAlert = (rule: AlertRuleInput) => invoke<AlertRule>("save_alert", { rule });
+export const deleteAlert = (id: string) => invoke<void>("delete_alert", { id });

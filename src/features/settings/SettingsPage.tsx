@@ -1,8 +1,9 @@
-// Settings (`/settings`, docs/UI_SPEC.md §5.10). Only the Omni section exists so far
+// Settings (`/settings`, docs/UI_SPEC.md §5.10). Notifications (P5) and Omni exist so far
 // (task P4-01); the other sections arrive with their phases.
 
 import { Card } from "../../components";
 import { OmniAccessSetting } from "../omni/Consent";
+import { NotificationSettings } from "./NotificationSettings";
 
 export function SettingsPage() {
   return (
@@ -10,6 +11,9 @@ export function SettingsPage() {
       <h1 id="settings-title" className="text-[22px] font-bold text-text">
         Settings
       </h1>
+      <Card title="Notifications">
+        <NotificationSettings />
+      </Card>
       <Card title="Omni">
         <OmniAccessSetting />
       </Card>

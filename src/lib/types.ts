@@ -280,6 +280,43 @@ export type Settings = {
 
 export type SettingsPatch = Partial<Settings>;
 
+/** Client-side alert rules (IPC.md `commands/alerts.rs`, DB_SCHEMA.md `alert_rules`). */
+export type AlertKind =
+  "price_above" | "price_below" | "pct_move" | "position_pnl_above" | "position_pnl_below";
+export type AlertRepeat = "once" | "every_time";
+
+export type AlertRule = {
+  id: string;
+  /** Absent for a portfolio-level P&L rule. */
+  instrumentId?: string;
+  /** Exact symbol (OSI symbols keep their spaces). */
+  symbol?: string;
+  kind: AlertKind;
+  /** Decimal string: price, percent ("5" = 5 %) or money. */
+  value: string;
+  repeat: AlertRepeat;
+  enabled: boolean;
+  lastFiredAt?: string;
+  /** The observed value that fired it. */
+  lastValue?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** `save_alert` input: no `id` creates a rule; an `id` edits that rule. */
+export type AlertRuleInput = {
+  id?: string;
+  instrumentId?: string;
+  symbol?: string;
+  kind: AlertKind;
+  value: string;
+  repeat: AlertRepeat;
+  enabled: boolean;
+};
+
+/** IPC.md `alert-fired`. */
+export type AlertFiredEvent = { alertId: string; message: string; at: string };
+
 export type MarginType =
   | "OTHER"
   | "NONE"

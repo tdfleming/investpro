@@ -32,6 +32,8 @@ export type DataTableProps<T> = {
   maxHeight?: string;
   /** Accessible label for a row (used when rows are clickable). */
   rowLabel?: (row: T) => string;
+  /** Extra classes for a row, e.g. a highlight; replaces the zebra background when set. */
+  rowClassName?: (row: T) => string | undefined;
   className?: string;
 };
 
@@ -48,6 +50,7 @@ export function DataTable<T>({
   caption,
   maxHeight,
   rowLabel,
+  rowClassName,
   className,
 }: DataTableProps<T>) {
   const rowHeight = density === "compact" ? "h-9" : "h-11";
@@ -85,33 +88,37 @@ export function DataTable<T>({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr
-              key={rowKey(row)}
-              tabIndex={onRowClick ? 0 : undefined}
-              aria-label={onRowClick && rowLabel ? rowLabel(row) : undefined}
-              onClick={onRowClick ? () => onRowClick(row) : undefined}
-              onKeyDown={onRowClick ? (e) => handleKeyDown(e, row) : undefined}
-              className={cx(
-                rowHeight,
-                "border-b border-line-soft odd:bg-s1 even:bg-row-alt",
-                onRowClick &&
-                  "cursor-pointer transition-colors duration-150 ease-out hover:bg-s2 focus-visible:-outline-offset-2",
-              )}
-            >
-              {columns.map((c) => (
-                <td
-                  key={c.key}
-                  className={cx(
-                    "px-3 whitespace-nowrap text-text",
-                    c.numeric && "text-right font-num tabular-nums",
-                  )}
-                >
-                  {c.cell(row)}
-                </td>
-              ))}
-            </tr>
-          ))}
+          {rows.map((row) => {
+            const extra = rowClassName?.(row);
+            return (
+              <tr
+                key={rowKey(row)}
+                tabIndex={onRowClick ? 0 : undefined}
+                aria-label={onRowClick && rowLabel ? rowLabel(row) : undefined}
+                onClick={onRowClick ? () => onRowClick(row) : undefined}
+                onKeyDown={onRowClick ? (e) => handleKeyDown(e, row) : undefined}
+                className={cx(
+                  rowHeight,
+                  "border-b border-line-soft",
+                  extra ?? "odd:bg-s1 even:bg-row-alt",
+                  onRowClick &&
+                    "cursor-pointer transition-colors duration-150 ease-out hover:bg-s2 focus-visible:-outline-offset-2",
+                )}
+              >
+                {columns.map((c) => (
+                  <td
+                    key={c.key}
+                    className={cx(
+                      "px-3 whitespace-nowrap text-text",
+                      c.numeric && "text-right font-num tabular-nums",
+                    )}
+                  >
+                    {c.cell(row)}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

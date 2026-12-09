@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { AlertsPage } from "./features/alerts/AlertsPage";
 import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
@@ -56,7 +57,7 @@ export function AppRoutes() {
         <Route path="/options/:underlyingId" element={<ChainPage />} />
         <Route path="/research" element={<PlaceholderPage title="Research" />} />
         <Route path="/research/:id" element={<PlaceholderPage title="Research" />} />
-        <Route path="/alerts" element={<PlaceholderPage title="Alerts" />} />
+        <Route path="/alerts" element={<AlertsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Route>
 
