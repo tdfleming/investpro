@@ -28,6 +28,7 @@ import {
   type ScreenerEntry,
   type ScreenerFieldRef,
   type ScreenerPage as Page,
+  type ScreenerSearchRequest,
   type ScreenerSort,
 } from "../../lib/types";
 import { FilterRow } from "./FilterRow";
@@ -227,6 +228,10 @@ type Results = {
   rows: ResultRow[];
   nextPageToken?: string;
   totalItems?: number;
+  /** The exact request that produced these rows; "Load more" repeats it with the token. */
+  request: ScreenerSearchRequest;
+  /** Which run these rows belong to (a later run makes older responses stale). */
+  runId: number;
 };
 
 type WorkspaceProps = {
@@ -266,19 +271,39 @@ function Workspace({ info, initial, entry, autoRun = false, notice }: WorkspaceP
     ...serverErrors,
   ]);
 
-  const request = (sortsNow: ScreenerSort[]) => ({
+  const request = (sortsNow: ScreenerSort[]): ScreenerSearchRequest => ({
     filters: rowsToFilters(rows),
     ...(sortsNow.length > 0 ? { sorts: sortsNow } : {}),
     ...(columns ? { columns } : {}),
   });
 
+  // Bumped by every run: a response (run or "Load more") from an older run is ignored.
+  const runSeq = useRef(0);
+
   const run = useMutation({
-    mutationFn: (sortsNow: ScreenerSort[]) => runScreener(request(sortsNow)),
-    onSuccess: (page: Page) => {
+    mutationFn: async (sortsNow: ScreenerSort[]) => {
+      const req = request(sortsNow);
+      runSeq.current += 1;
+      const runId = runSeq.current;
+      const page = await runScreener(req);
+      return { page, req, runId };
+    },
+    onSuccess: ({
+      page,
+      req,
+      runId,
+    }: {
+      page: Page;
+      req: ScreenerSearchRequest;
+      runId: number;
+    }) => {
+      if (runId !== runSeq.current) return;
       const next: Results = {
         rows: page.rows.map(toResultRow),
         nextPageToken: page.nextPageToken,
         totalItems: page.totalItems,
+        request: req,
+        runId,
       };
       setResults(next);
       setSending(false);
@@ -291,15 +316,22 @@ function Workspace({ info, initial, entry, autoRun = false, notice }: WorkspaceP
     onError: (e) => setServerErrors(serverRowErrors(toAppError(e).details)),
   });
 
+  // "Load more" repeats the request that produced the rows on screen (never the builder's
+  // current, possibly edited, state) with the page token.
   const more = useMutation({
-    mutationFn: (token: string) => runScreener({ ...request(sorts), page_token: token }),
-    onSuccess: (page: Page) => {
+    mutationFn: async (from: Results) => {
+      const page = await runScreener({ ...from.request, page_token: from.nextPageToken ?? "" });
+      return { page, runId: from.runId };
+    },
+    onSuccess: ({ page, runId }: { page: Page; runId: number }) => {
+      if (runId !== runSeq.current) return;
       setResults((prev) => {
-        if (!prev) return prev;
+        if (!prev || prev.runId !== runId) return prev;
         // Results can shuffle between pages (spec): drop instruments already shown.
         const have = new Set(prev.rows.map((r) => r.instrumentId));
         const added = page.rows.map(toResultRow).filter((r) => !have.has(r.instrumentId));
         return {
+          ...prev,
           rows: [...prev.rows, ...added],
           nextPageToken: page.nextPageToken,
           totalItems: page.totalItems ?? prev.totalItems,
@@ -569,11 +601,7 @@ function Workspace({ info, initial, entry, autoRun = false, notice }: WorkspaceP
                 {results.totalItems !== undefined ? ` of ${results.totalItems}` : ""}
               </span>
               {results.nextPageToken && (
-                <Button
-                  size="sm"
-                  disabled={more.isPending}
-                  onClick={() => more.mutate(results.nextPageToken ?? "")}
-                >
+                <Button size="sm" disabled={more.isPending} onClick={() => more.mutate(results)}>
                   {more.isPending ? "Loading…" : "Load more"}
                 </Button>
               )}

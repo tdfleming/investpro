@@ -101,23 +101,27 @@ export const OPERATORS: Record<string, { label: string; arity: Arity }> = {
 
 const TEXT_OPERATORS = new Set(["REGEX", "BEGINS_WITH", "ENDS_WITH", "CONTAINS"]);
 
-/** Fallback when the catalog lists no operators for a value type. */
-const DEFAULT_OPERATORS: Record<string, string[]> = {
-  DECIMAL: ["GREATER_OR_EQUAL", "LESS_OR_EQUAL", "GREATER_THAN", "LESS_THAN", "EQUAL", "BETWEEN"],
-  INTEGER: ["GREATER_OR_EQUAL", "LESS_OR_EQUAL", "GREATER_THAN", "LESS_THAN", "EQUAL", "BETWEEN"],
-  DATE: ["GREATER_OR_EQUAL", "LESS_OR_EQUAL", "BETWEEN"],
-  STRING: ["EQUAL", "ONE_OF", "CONTAINS", "BEGINS_WITH"],
-  ANALYST_RATING: ["EQUAL", "ONE_OF"],
-};
+/**
+ * True when the builder knows `op`. An own-property check (`Object.hasOwn` semantics; the
+ * ES2020 lib this project targets doesn't type `Object.hasOwn`), so names like
+ * `"toString"` or `"__proto__"` from a catalog or an Omni action never match.
+ */
+export function isKnownOperator(op: string): boolean {
+  return Object.prototype.hasOwnProperty.call(OPERATORS, op);
+}
 
-/** Operators offered for a field: the catalog's, in its order, that the builder knows. */
+/**
+ * Operators offered for a field: the catalog's for its value type, in its order, that the
+ * builder knows. A value type the catalog lists no operators for gets none (Rust refuses
+ * such a filter too), so the field can only be "Not applied".
+ */
 export function operatorsFor(info: CatalogInfo, field: CatalogField): string[] {
-  const listed = info.operatorsByValueType[field.valueType] ?? DEFAULT_OPERATORS[field.valueType];
-  return (listed ?? Object.keys(OPERATORS)).filter((op) => op in OPERATORS);
+  const listed = info.operatorsByValueType[field.valueType] ?? [];
+  return listed.filter(isKnownOperator);
 }
 
 export function arityOf(op: string): Arity {
-  return OPERATORS[op]?.arity ?? 1;
+  return (isKnownOperator(op) ? OPERATORS[op]?.arity : undefined) ?? 1;
 }
 
 export function isTextOperator(op: string): boolean {
@@ -405,8 +409,8 @@ function filterToRow(f: unknown, info: CatalogInfo): BuilderRow | string {
     return `${field.displayName} (malformed operator)`;
   }
   const op = f.op.name;
-  if (!(op in OPERATORS) || !operatorsFor(info, field).includes(op)) {
-    return `${field.displayName} (operator ${OPERATORS[op]?.label ?? op} isn't available)`;
+  if (!isKnownOperator(op) || !operatorsFor(info, field).includes(op)) {
+    return `${field.displayName} (operator ${(isKnownOperator(op) ? OPERATORS[op]?.label : undefined) ?? op} isn't available)`;
   }
   const args = Array.isArray(f.op.args)
     ? (f.op.args as unknown[]).filter((a): a is string => typeof a === "string")

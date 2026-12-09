@@ -240,9 +240,12 @@ pub fn check_filter(catalog: &Catalog, f: &SearchFilter) -> Result<(), String> {
     let Some(arity) = operator_arity(&op.name) else {
         return Err(format!("The operator {} isn't supported.", op.name));
     };
-    if let Some(allowed) = catalog.operators_by_value_type.get(value_type)
-        && !allowed.iter().any(|a| a == &op.name)
-    {
+    // The catalog is the list of valid operators per value type: a type it lists none
+    // for can't be filtered (never "anything goes").
+    let Some(allowed) = catalog.operators_by_value_type.get(value_type) else {
+        return Err(format!("{} can't be filtered.", field.display_name));
+    };
+    if !allowed.iter().any(|a| a == &op.name) {
         return Err(format!(
             "{} can't be used with {}.",
             op_label(&op.name),
@@ -280,6 +283,11 @@ pub fn check_filter(catalog: &Catalog, f: &SearchFilter) -> Result<(), String> {
             (None, Some(var)) => {
                 if var.period.is_some() && var.lookback.is_some() {
                     return Err("A variable takes a period or a lookback, not both.".to_string());
+                }
+                if let Some(m) = &var.modifier
+                    && !catalog.enums.modifier_op.iter().any(|op| op == &m.name)
+                {
+                    return Err("That date or value shift isn't supported.".to_string());
                 }
                 if !catalog.is_builtin_variable(&var.name) {
                     check_field_ref(
@@ -469,12 +477,12 @@ pub async fn run_screener_service(
             format!("Use a page size from 1 to {MAX_PAGE_SIZE}."),
         );
     }
+    // The token goes in the JSON body (never a URL), so any printable non-space ASCII is
+    // fine; only the length and character range are checked.
     if let Some(token) = &req.page_token
         && (token.is_empty()
             || token.len() > MAX_TOKEN_LEN
-            || !token.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'+' | b'/')
-            }))
+            || !token.bytes().all(|b| b.is_ascii_graphic()))
     {
         details.insert("pageToken".into(), "That page token isn't valid.".into());
     }
@@ -872,7 +880,7 @@ mod tests {
     fn catalog() -> Catalog {
         let mut c: Catalog = serde_json::from_value(json!({
             "default_response_fields": ["market_cap"],
-            "enums": { "builtin_variable": ["today", "start_of_year"] },
+            "enums": { "builtin_variable": ["today", "start_of_year"], "modifier_op": ["ADD", "SUBTRACT"] },
             "fields": {
                 "name": ["symbol", "market_cap", "volume", "change_pct", "eps", "consensus_rating", "next_earnings_date"],
                 "display_name": ["Symbol", "Market Cap", "Volume", "Change %", "EPS", "Consensus Rating", "Next Earnings"],
@@ -1271,6 +1279,50 @@ mod tests {
             api.sent()[0].body,
             Some(json!({ "page_token": "AAAAAAAAAAoAAAAAAAAAAg" }))
         );
+    }
+
+    #[test]
+    fn value_types_without_catalog_operators_and_unknown_modifiers_are_refused() {
+        let mut c = catalog();
+        c.operators_by_value_type.remove("DECIMAL");
+        let f = filter(
+            json!({ "left": { "name": "market_cap" }, "op": { "name": "EQUAL" }, "right": [{ "value": "1" }] }),
+        );
+        assert_eq!(
+            check_filter(&c, &f).expect_err("refused"),
+            "Market Cap can't be filtered."
+        );
+
+        let shifted = |name: &str| {
+            filter(
+                json!({ "left": { "name": "next_earnings_date" }, "op": { "name": "GREATER_OR_EQUAL" },
+                "right": [{ "variable": { "name": "today", "modifier": { "name": name, "args": [30, "DAY"] } } }] }),
+            )
+        };
+        assert!(check_filter(&catalog(), &shifted("SUBTRACT")).is_ok());
+        assert_eq!(
+            check_filter(&catalog(), &shifted("MULTIPLY")).expect_err("refused"),
+            "That date or value shift isn't supported."
+        );
+    }
+
+    #[tokio::test]
+    async fn page_tokens_accept_printable_ascii_only() {
+        for token in ["abc.~!*:%", "eyJvIjoxMDB9", "a/b+c=="] {
+            let api = FakeApi::new().send_page(json!([]), None, None);
+            run_screener_service(&api, &catalog(), &req(json!({ "page_token": token })))
+                .await
+                .expect(token);
+            assert_eq!(api.sent()[0].body, Some(json!({ "page_token": token })));
+        }
+        for token in ["", "a b", "tab\there", "é", &"x".repeat(MAX_TOKEN_LEN + 1)] {
+            let api = FakeApi::new();
+            let err = run_screener_service(&api, &catalog(), &req(json!({ "page_token": token })))
+                .await
+                .expect_err("refused");
+            assert!(err.details.expect("details").contains_key("pageToken"));
+            assert!(api.sent().is_empty());
+        }
     }
 
     #[tokio::test]

@@ -6,9 +6,9 @@
 //!
 //! **Numbers.** The spec allows a filter literal (`FilterValue.value`) and a result cell
 //! (`ScreenerColumn.value`) to be a JSON number *or* a string. The app never handles them
-//! as floats (CLAUDE.md rule 3): both are read into a `String` (a JSON number becomes its
-//! exact decimal text via `Decimal`, see [`number_text`]) and literals are always *sent*
-//! as strings, the form the spec's own `OpenScreenerAction` example uses. Enum-like
+//! as floats (CLAUDE.md rule 3): both are read into a `String` (a JSON number becomes
+//! decimal text via `Decimal`, see [`number_text`] for its precision limit) and literals
+//! are always *sent* as strings, the form the spec's own `OpenScreenerAction` example uses. Enum-like
 //! fields (`period`, `lookback`, operator names, sort direction, value types) are plain
 //! strings so values this app doesn't know round-trip unchanged.
 
@@ -119,7 +119,8 @@ pub struct ScreenerSearchRequest {
     pub sort_case_sensitive: Option<bool>,
 }
 
-/// One result cell. `value` is text (numbers arrive as exact decimal strings).
+/// One result cell. `value` is text (a JSON number becomes decimal text, see
+/// [`number_text`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenerColumn {
     /// Display name, e.g. `Market Cap` or `Change (Lookback) % (1w)`.
@@ -355,10 +356,18 @@ impl Catalog {
 
 // ---- Number-or-string helpers ------------------------------------------------------------
 
-/// Exact decimal text for a JSON number, never through float arithmetic of our own:
-/// integers print as is; other numbers go through their shortest round-trip text and
-/// `Decimal` (which also expands exponents) and lose trailing zeros (`1000000000.0` →
+/// Decimal text for a JSON number, with no float arithmetic of our own: integers that fit
+/// `i64`/`u64` print exactly; other numbers print through their shortest round-trip text
+/// and `Decimal` (which also expands exponents) and lose trailing zeros (`1000000000.0` →
 /// `1000000000`). Beyond `Decimal`'s range the JSON text is kept.
+///
+/// **Precision limit:** this crate's `serde_json` is built without `arbitrary_precision`,
+/// so a non-integer JSON number (or an integer beyond `u64`) has *already* been parsed
+/// into an `f64` before this runs. The text is then the shortest text that round-trips
+/// that `f64`: exact for values with up to ~15 significant digits (all ordinary prices,
+/// ratios and market caps), but a number sent with more digits than an `f64` holds comes
+/// back rounded to ~17 significant digits. ClearStreet values sent as JSON *strings* are
+/// kept exactly.
 pub fn number_text(n: &serde_json::Number) -> String {
     if n.is_i64() || n.is_u64() {
         return n.to_string();

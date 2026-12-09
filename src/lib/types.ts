@@ -22,6 +22,8 @@ export type AppError = {
   message: string;
   /** ClearStreet metadata.request_id, when there was a response. */
   requestId?: string;
+  /** ClearStreet's HTTP status, when a response caused the error (e.g. 409 conflict). */
+  httpStatus?: number;
   /** e.g. { limitPrice: "Required for limit orders." } */
   details?: Record<string, string>;
 };

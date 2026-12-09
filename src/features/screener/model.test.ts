@@ -5,6 +5,7 @@ import {
   literalError,
   loadScreener,
   newRow,
+  isKnownOperator,
   operatorsFor,
   rowError,
   rowsToFilters,
@@ -59,6 +60,21 @@ describe("operators and combinations", () => {
   it("skips operators it doesn't know", () => {
     const i = catalogInfo({ ...CATALOG, operators_by_value_type: { STRING: ["EQUAL", "FROB"] } });
     expect(operatorsFor(i, i.byName.get("symbol") ?? field("symbol"))).toEqual(["EQUAL"]);
+  });
+
+  it("offers nothing for a value type the catalog lists no operators for", () => {
+    const i = catalogInfo({ ...CATALOG, operators_by_value_type: { STRING: ["EQUAL"] } });
+    expect(operatorsFor(i, i.byName.get("price") ?? field("price"))).toEqual([]);
+  });
+
+  it("matches only the builder's own operator names (no prototype keys)", () => {
+    const i = catalogInfo({
+      ...CATALOG,
+      operators_by_value_type: { STRING: ["toString", "__proto__", "constructor", "EQUAL"] },
+    });
+    expect(operatorsFor(i, i.byName.get("symbol") ?? field("symbol"))).toEqual(["EQUAL"]);
+    expect(isKnownOperator("hasOwnProperty")).toBe(false);
+    expect(isKnownOperator("BETWEEN")).toBe(true);
   });
 
   it("offers period/lookback choices only when there is one to make", () => {

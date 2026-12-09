@@ -71,7 +71,8 @@ export async function sendRowsToWatchlist(
       summary.added += 1;
     } catch (e) {
       const err = toAppError(e);
-      if (err.kind === "api" && err.message === ALREADY_IN_WATCHLIST) {
+      // 409 = already in the watchlist (Rust maps it to ALREADY_IN_WATCHLIST's text).
+      if (err.kind === "api" && err.httpStatus === 409) {
         summary.skipped += 1;
       } else {
         summary.failed.push({ symbol: r.symbol ?? r.instrumentId ?? "?", message: err.message });

@@ -41,6 +41,7 @@ type AppError = {
     | 'internal';
   message: string;          // user-facing sentence, no jargon
   requestId?: string;       // ClearStreet metadata.request_id when there was a response
+  httpStatus?: number;      // ClearStreet's HTTP status when a response caused it (e.g. 409)
   details?: Record<string, string>; // e.g. { limitPrice: 'Required for LIMIT orders' }
 };
 ```
@@ -239,17 +240,25 @@ saved screener or an Omni `open_screener` action can be forwarded unchanged.
 - **Validation (Rust is authoritative).** `run_screener`, `save_screener` and
   `update_saved_screener` check the request against the catalog before sending: field
   exists; at most one of `period`/`lookback` and only an offered combination; operator
-  known and listed in `operators_by_value_type` for the field's value type; value count
+  known and listed in `operators_by_value_type` for the field's value type (a value type
+  with no entry there can't be filtered: "{Field} can't be filtered."; the builder offers
+  no operator for it); value count
   (`BETWEEN`/`NOT_BETWEEN` 2, `ONE_OF` ≥ 1, `IS_NULL`/`IS_NOT_NULL` 0, others 1); each
   `right` entry is exactly one of `value`/`variable`; literals non-empty, ≤ 256 chars,
   plain decimals for `DECIMAL` (no exponent, grouping or spaces), whole numbers for
   `INTEGER`, `YYYY-MM-DD` for `DATE` (text operators take any text); variables are
-  built-ins or catalog fields. Limits: 50 filters, 5 sorts, 60 columns. Errors →
+  built-ins or catalog fields, and a variable's `modifier.name` must be in the catalog's
+  `enums.modifier_op`. `page_token` (sent in the JSON body, never a URL) is any printable
+  non-space ASCII, 1–512 characters. Limits: 50 filters, 5 sorts, 60 columns. Errors →
   `validation` with `details` keyed `filters.<i>`, `sorts.<i>`, `columns.<i>`, `name`,
   `pageSize`, `pageToken`.
 - **Numbers.** Filter literals (`FilterValue.value`) and result cells
   (`ScreenerColumn.value`) are always strings to the UI: a JSON number from ClearStreet
-  becomes its exact decimal text (`1000000000.0` → `"1000000000"`). Literals are always
+  becomes decimal text (`1000000000.0` → `"1000000000"`). Limit: integers that fit 64
+  bits are exact; a non-integer JSON number has already been parsed as an `f64` by
+  `serde_json` (no `arbitrary_precision`), so its text is the shortest that round-trips
+  that `f64`: exact up to ~15 significant digits, rounded to ~17 beyond. Values sent as
+  JSON strings are kept exactly. Literals are always
   **sent** as strings (the spec allows number or string; its `OpenScreenerAction` example
   sends a string). Response-only `value_type` is stripped from references before sending,
   and an empty `right` on `IS_NULL`/`IS_NOT_NULL` is omitted.

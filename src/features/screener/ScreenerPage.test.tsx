@@ -16,7 +16,7 @@ import {
   ScreenerPage,
 } from "./ScreenerPage";
 import { ALREADY_IN_WATCHLIST, sendRowsToWatchlist, summaryText } from "./SendToWatchlist";
-import { toResultRow } from "./ResultsTable";
+import { resultRowKeys, toResultRow } from "./ResultsTable";
 import { AAPL_ID, CATALOG, GME_ID, PAGE, SAVED, SAVED_ID, row } from "./testData";
 
 vi.mock("../../lib/ipc", () => ({
@@ -217,6 +217,55 @@ describe("ScreenerPage", () => {
     await waitFor(() => expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument());
   });
 
+  it("Load more repeats the request that produced the results, not the edited builder", async () => {
+    const user = userEvent.setup();
+    m.run.mockResolvedValueOnce({ ...PAGE, nextPageToken: "tok-2", totalItems: 3 });
+    renderAt(`/screeners/${SAVED_ID}`);
+    expect(await screen.findByText("Showing 2 of 3")).toBeInTheDocument();
+
+    // Edit the filter value after the run, then load more.
+    const value = screen.getByLabelText("Value (filter 1)");
+    await user.clear(value);
+    await user.type(value, "5");
+    m.run.mockResolvedValueOnce({
+      rows: [row("x-3", "NOSH", "12.40", "850000000")],
+      totalItems: 3,
+    });
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Showing 3 of 3")).toBeInTheDocument();
+    expect(m.run).toHaveBeenLastCalledWith({
+      filters: SAVED.filters,
+      sorts: SAVED.sorts,
+      page_token: "tok-2",
+    });
+  });
+
+  it("ignores a Load more response that arrives after a newer run", async () => {
+    const user = userEvent.setup();
+    m.run.mockResolvedValueOnce({ ...PAGE, nextPageToken: "tok-2", totalItems: 9 });
+    renderAt(`/screeners/${SAVED_ID}`);
+    expect(await screen.findByText("Showing 2 of 9")).toBeInTheDocument();
+
+    let resolveMore: (p: typeof PAGE) => void = () => {};
+    m.run.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveMore = resolve;
+        }),
+    );
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    // A new run (sorting) finishes first.
+    m.run.mockResolvedValueOnce({ rows: [row(GME_ID, "GME", "24.00", "11000000000")] });
+    await user.click(screen.getByRole("button", { name: /^Price: sort descending/ }));
+    expect(await screen.findByText("Showing 1")).toBeInTheDocument();
+
+    // The old page arrives late: dropped.
+    resolveMore({ rows: [row("x-3", "NOSH", "12.40", "850000000")], totalItems: 9 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByText("Showing 1")).toBeInTheDocument();
+    expect(screen.queryByText("NOSH")).not.toBeInTheDocument();
+  });
+
   it("saves a new screener and opens it", async () => {
     const user = userEvent.setup();
     m.save.mockResolvedValue({
@@ -333,7 +382,7 @@ describe("sendRowsToWatchlist", () => {
   it("adds one at a time, counts 409s as skipped and keeps going after a refusal", async () => {
     m.get.mockResolvedValue(core([AAPL_ID]));
     m.add
-      .mockRejectedValueOnce({ kind: "api", message: ALREADY_IN_WATCHLIST })
+      .mockRejectedValueOnce({ kind: "api", message: ALREADY_IN_WATCHLIST, httpStatus: 409 })
       .mockRejectedValueOnce({ kind: "api", message: "Instrument not found: NOSH" })
       .mockResolvedValueOnce(undefined);
     const s = await sendRowsToWatchlist(CORE_ID, rows);
@@ -357,5 +406,18 @@ describe("sendRowsToWatchlist", () => {
     expect(s.failed).toEqual([{ symbol: "GME", message: "Offline." }]);
     expect(s.notTried).toBe(2);
     expect(m.add).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("resultRowKeys", () => {
+  it("keeps keys unique within a page when instruments repeat or have no id", () => {
+    const a = toResultRow(row(AAPL_ID, "AAPL", "1", "1"));
+    const a2 = toResultRow(row(AAPL_ID, "AAPL", "2", "2"));
+    const noId = { instrumentId: null, symbol: "X", cells: a.cells };
+    const noId2 = { ...noId };
+    const keys = resultRowKeys([a, a2, noId, noId2]);
+    expect(new Set(keys.values()).size).toBe(4);
+    expect(keys.get(a)).toBe(AAPL_ID);
+    expect(keys.get(a2)).toBe(`${AAPL_ID}#2`);
   });
 });

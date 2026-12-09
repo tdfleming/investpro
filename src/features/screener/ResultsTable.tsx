@@ -23,6 +23,22 @@ export function toResultRow(row: ScreenerColumn[]): ResultRow {
   };
 }
 
+/**
+ * React keys for a page of rows, unique even when the API repeats an instrument (or sends
+ * rows without one): the instrument id (else the cell values), plus `#2`, `#3`… for repeats.
+ */
+export function resultRowKeys(rows: readonly ResultRow[]): Map<ResultRow, string> {
+  const keys = new Map<ResultRow, string>();
+  const seen = new Map<string, number>();
+  for (const r of rows) {
+    const base = r.instrumentId ?? JSON.stringify(r.cells.map((c) => c.value));
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    keys.set(r, n === 1 ? base : `${base}#${n}`);
+  }
+  return keys;
+}
+
 export type ResultsTableProps = {
   rows: readonly ResultRow[];
   sorts: readonly ScreenerSort[];
@@ -83,12 +99,14 @@ export function ResultsTable({ rows, sorts, onSort, sortDisabled }: ResultsTable
     };
   });
 
+  const keys = resultRowKeys(rows);
+
   return (
     <DataTable
       caption="Screener results"
       columns={columns}
       rows={rows}
-      rowKey={(r) => r.instrumentId ?? JSON.stringify(r.cells.map((c) => c.value))}
+      rowKey={(r) => keys.get(r) ?? ""}
       onRowClick={(r) => {
         if (r.instrumentId) navigate(`/instrument/${encodeURIComponent(r.instrumentId)}`);
       }}
