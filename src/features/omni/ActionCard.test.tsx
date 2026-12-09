@@ -15,6 +15,7 @@ import {
   NO_LONGER_MATCHES,
   SCREENER_SOON,
   SUGGESTION_EXPIRED,
+  TRY_AGAIN,
   UNSUPPORTED,
   otherAccountText,
 } from "./ActionCard";
@@ -469,6 +470,77 @@ describe("SUGGESTED CANCEL checks", () => {
       unmount();
     }
     expect(ipc.omniActionToDrafts).not.toHaveBeenCalled();
+  });
+});
+
+describe("errors can be retried", () => {
+  const cancelPart: StructuredActionPart = {
+    action_id: "a-3",
+    clicked: false,
+    action: {
+      prefill_order: {
+        action_type: "CANCEL",
+        orders: [{ account_id: ACCOUNT, order_id: "o-1" }],
+      },
+    },
+  };
+
+  it("an open-orders error shows the error and a retry, not 'Loading' forever", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.listOrders)
+      .mockRejectedValueOnce({ kind: "network", message: "Can't reach ClearStreet." })
+      .mockResolvedValue({ items: [order()] });
+    renderWithProviders(<ActionCard part={cancelPart} responseId={null} final />);
+    expect(await screen.findByText("Can't reach ClearStreet.")).toBeInTheDocument();
+    expect(screen.queryByText(LOADING_ORDERS)).not.toBeInTheDocument();
+    const cancel = screen.getByRole("button", { name: /Review cancel/ });
+    expect(cancel).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: TRY_AGAIN }));
+    await waitFor(() => expect(cancel).toBeEnabled());
+  });
+
+  it("a transient error from Rust's check can be retried; a refusal can't", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.omniActionToDrafts)
+      .mockRejectedValueOnce({ kind: "network", message: "Can't reach ClearStreet." })
+      .mockResolvedValue({ kind: "cancel", orderIds: ["o-1"] });
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={cancelPart} responseId="r-1" final />, client);
+    expect(await screen.findByText("Can't reach ClearStreet.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: TRY_AGAIN }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Review cancel/ })).toBeEnabled(),
+    );
+    expect(ipc.omniActionToDrafts).toHaveBeenCalledTimes(2);
+    expect(ipc.omniActionToDrafts).toHaveBeenLastCalledWith(ACCOUNT, "r-1", "a-3");
+  });
+
+  it("a refusal from Rust offers no retry", async () => {
+    vi.mocked(ipc.omniActionToDrafts).mockRejectedValue({
+      kind: "validation",
+      message: "This Omni suggestion isn't for the selected account. Ask Omni again.",
+    });
+    const client = createQueryClient();
+    client.setQueryData(openOrdersKey(ACCOUNT), [order()]);
+    renderWithProviders(<ActionCard part={cancelPart} responseId="r-1" final />, client);
+    expect(await screen.findByText(/isn't for the selected account/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: TRY_AGAIN })).not.toBeInTheDocument();
+  });
+
+  it("a transient drafts error on a suggested order can be retried", async () => {
+    const user = userEvent.setup();
+    const d = draft();
+    vi.mocked(ipc.omniActionToDrafts)
+      .mockRejectedValueOnce({ kind: "network", message: "Can't reach ClearStreet." })
+      .mockResolvedValue([d]);
+    vi.mocked(ipc.validateOrder).mockResolvedValue(okValidation(d));
+    renderWithProviders(<ActionCard part={NEW_PART} responseId="r-1" final />);
+    expect(await screen.findByText("Can't reach ClearStreet.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: TRY_AGAIN }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Open in order ticket" })).toBeEnabled(),
+    );
   });
 });
 

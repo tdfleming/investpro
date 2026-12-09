@@ -56,6 +56,7 @@ export const UNSUPPORTED = "Unsupported suggestion.";
 export const NO_LONGER_MATCHES = "This suggestion no longer matches. Ask Omni again.";
 export const CHECKING = "Checking the suggestion…";
 export const LOADING_ORDERS = "Loading open orders…";
+export const TRY_AGAIN = "Try again";
 export const otherAccountText = (a: number) =>
   `This suggestion is for account ${a}. Switch to that account first.`;
 
@@ -222,6 +223,13 @@ function PrefillNewCard({
       ))}
       {responseId === null && <p className="text-[12px] text-muted">{SUGGESTION_EXPIRED}</p>}
       {check.isError && <ErrorLine error={toAppError(check.error)} />}
+      <RetryButton
+        onRetry={
+          check.isError && toAppError(check.error).kind !== "validation"
+            ? () => void check.refetch()
+            : undefined
+        }
+      />
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" size="sm" disabled={disabled} onClick={() => void onOpen()}>
           {busy ? "Opening…" : "Open in order ticket"}
@@ -247,10 +255,15 @@ function PrefillNewCard({
 
 // ---- PREFILL_ORDER MODIFY / CANCEL -----------------------------------------------------
 
-function useOpenOrder(orderId: string): { order: Order | undefined; loaded: boolean } {
+function useOpenOrder(orderId: string) {
   const accountId = useSelectedAccountId();
   const open = useOpenOrders(accountId);
-  return { order: open.data?.find((o) => o.id === orderId), loaded: open.data !== undefined };
+  return {
+    order: open.data?.find((o) => o.id === orderId),
+    loaded: open.data !== undefined,
+    error: open.isError && open.data === undefined ? toAppError(open.error) : undefined,
+    retry: () => void open.refetch(),
+  };
 }
 
 /**
@@ -294,18 +307,21 @@ function useTargetBlock({
   responseId: string | null;
   actionId: string;
   final: boolean;
-}): { order: Order | undefined; block: string | undefined; error: AppError | undefined } {
+}): { order: Order | undefined; block: string | undefined; retry: (() => void) | undefined } {
   const accountId = useSelectedAccountId();
-  const { order, loaded } = useOpenOrder(orderId);
+  const open = useOpenOrder(orderId);
   const targets = useActionTargets(responseId, actionId, final);
   let block: string | undefined;
-  let error: AppError | undefined;
+  let retry: (() => void) | undefined;
   if (typeof itemAccount === "number" && itemAccount !== accountId) {
     block = otherAccountText(itemAccount);
   } else if (responseId !== null) {
     if (targets.isError) {
-      error = toAppError(targets.error);
+      const error = toAppError(targets.error);
       block = error.message;
+      // A refusal (validation) won't change by asking again; anything else may.
+      // Retrying runs the same query: same account, same final response.
+      if (error.kind !== "validation") retry = () => void targets.refetch();
     } else if (!targets.data) {
       block = CHECKING;
     } else if (targets.data.kind !== kind || !targets.data.orderIds.includes(orderId)) {
@@ -313,10 +329,22 @@ function useTargetBlock({
     }
   }
   if (block === undefined) {
-    if (!loaded) block = LOADING_ORDERS;
-    else if (!order) block = ORDER_NOT_OPEN;
+    if (open.error) {
+      block = open.error.message;
+      retry = open.retry;
+    } else if (!open.loaded) block = LOADING_ORDERS;
+    else if (!open.order) block = ORDER_NOT_OPEN;
   }
-  return { order, block, error };
+  return { order: open.order, block, retry };
+}
+
+function RetryButton({ onRetry }: { onRetry: (() => void) | undefined }) {
+  if (!onRetry) return null;
+  return (
+    <Button variant="secondary" size="sm" className="self-start" onClick={onRetry}>
+      {TRY_AGAIN}
+    </Button>
+  );
 }
 
 function ModifyRow({
@@ -332,7 +360,7 @@ function ModifyRow({
 }) {
   const navigate = useNavigate();
   const openReplace = useTicketStore((s) => s.openReplace);
-  const { order, block } = useTargetBlock({
+  const { order, block, retry } = useTargetBlock({
     kind: "modify",
     orderId: item.order_id,
     itemAccount: item.account_id,
@@ -366,6 +394,7 @@ function ModifyRow({
         Open in replace
       </Button>
       {blocked && <span className="text-[12px] text-muted">{blocked}</span>}
+      <RetryButton onRetry={retry} />
     </li>
   );
 }
@@ -381,7 +410,7 @@ function CancelRow({
   responseId: string | null;
   final: boolean;
 }) {
-  const { order, block } = useTargetBlock({
+  const { order, block, retry } = useTargetBlock({
     kind: "cancel",
     orderId: item.order_id,
     itemAccount: item.account_id,
@@ -404,6 +433,7 @@ function CancelRow({
         disabledReason={reason}
       />
       {block && <span className="text-[12px] text-muted">{block}</span>}
+      <RetryButton onRetry={retry} />
     </li>
   );
 }

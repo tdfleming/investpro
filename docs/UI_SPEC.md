@@ -447,7 +447,9 @@ Not drawn on the canvas; build them from the same components:
   Rust reads "Checking the suggestion…", one waiting for open orders "Loading open
   orders…", a mismatch "This suggestion no longer matches. Ask Omni again.", another
   account "This suggestion is for account {n}. Switch to that account first.". Drafts and
-  targets are fetched only once the response is final.
+  targets are fetched only once the response is final. If the open orders, Rust's check
+  or the drafts fail with anything but a refusal (`validation`), the error is shown with
+  a "Try again" button that re-runs the same query (same account, same final response).
 - An unknown or malformed action renders the muted line "Unsupported suggestion.".
   Malformed parts are skipped; a part that still fails to render is replaced by "Omni's
   answer couldn't be shown." (error boundary) without affecting the rest of the dock.
