@@ -21,15 +21,6 @@ const ComponentGallery = import.meta.env.DEV
   ? lazy(() => import("./features/dev/ComponentGallery"))
   : null;
 
-function PlaceholderPage({ title }: { title: string }) {
-  return (
-    <section className="flex flex-col gap-2">
-      <h1 className="text-[22px] font-bold text-text">{title}</h1>
-      <p className="text-[14px] text-muted">Coming in a later phase.</p>
-    </section>
-  );
-}
-
 export function AppRoutes() {
   return (
     <Routes>
