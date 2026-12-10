@@ -11,14 +11,16 @@ import {
   profileSave,
 } from "../../lib/ipc";
 import type { CurrentPlans, InvestorProfileInput, PlanInput } from "../../lib/types";
+import { planHealthKey } from "../../lib/events";
 import { refreshMode } from "../shell/modeStore";
+
+/** Same key the `plan-health` event writes (IPC.md § Events). */
+export { planHealthKey };
 
 export const profileKey = ["profile"] as const;
 export const planCurrentKey = ["plan", "current"] as const;
 export const planVersionsKey = ["plan", "versions"] as const;
 export const planTemplateKey = ["plan", "template"] as const;
-/** Same key the `plan-health` event writes (IPC.md § Events). */
-export const planHealthKey = ["plan", "health"] as const;
 
 export function useProfile() {
   return useQuery({ queryKey: profileKey, queryFn: () => profileGet() });

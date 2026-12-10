@@ -6,8 +6,10 @@ import { getInstrument, getResearch, guidedBroadFunds, planGet, planHealth } fro
 import type { BroadFund, Position } from "../../lib/types";
 import { instrumentKey } from "../market/InstrumentPage";
 import { researchKey } from "../research/queries";
+import { planCurrentKey } from "../plan/queries";
 
-export const planCurrentKey = ["plan", "current"] as const;
+export { planCurrentKey };
+
 export const broadFundsKey = ["guided", "broad-funds"] as const;
 
 /**

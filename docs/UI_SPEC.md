@@ -1397,10 +1397,10 @@ As built (N1-07): mode state lives in `src/features/shell/modeStore.ts` (Zustand
 still enforces every Guided rule). Routes are in `src/routes.tsx`: in Guided the Pro paths
 are simply not declared (catch-all → `/today`); in Pro the Guided paths fall to the
 existing catch-all (`/portfolio`). `/practice` redirects to `/today` with real money.
-Screens later tasks build (`/today`, `/discover`, `/holdings`, `/trade`,
-`/trade/:instrumentId`, `/journal`, `/learn`, `/learn/:lessonId`, `/practice`, `/plan`,
-`/welcome`, `/coach/consent`) are a heading-only `GuidedPlaceholder` inside the shell
-until their task replaces it; `/instrument/:id` and `/settings` are the existing pages.
+`/today` (N1-09), `/plan` and `/welcome` (N1-08) are built. Screens later tasks build
+(`/discover`, `/holdings`, `/trade`, `/trade/:instrumentId`, `/journal`, `/learn`,
+`/learn/:lessonId`, `/practice`, `/coach/consent`) are a heading-only `GuidedPlaceholder`
+inside the shell until their task replaces it; `/instrument/:id` and `/settings` are the existing pages.
 Keyboard: ⌘1…⌘7 take the first seven items of the whole Guided nav in order, divider
 ignored: with practice money ⌘7 = Practice (Settings has no shortcut); with real money
 ⌘7 = Settings. Pro keeps ⌘1…⌘8 (§8). `navShortcutIndex` in `src/lib/keyboard.ts`.
