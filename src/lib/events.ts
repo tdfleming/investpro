@@ -9,6 +9,7 @@ import type {
   AlertFiredEvent,
   AppErrorKind,
   MarketDataSnapshot,
+  ModeState,
   OmniResponseEvent,
   OrderUpdate,
   Position,
@@ -42,7 +43,11 @@ export type PositionUpdateEvent = {
 export type MarketDataEvent = { at: string; snapshots: MarketDataSnapshot[] };
 
 /** IPC.md `preview-invalidated`: disable Submit, show "Preview expired. Preview again." */
-export type PreviewInvalidatedEvent = { token: string; reason: "expired" | "edited" };
+export type PreviewInvalidatedEvent = {
+  token: string;
+  /** "mode_changed": a Guided/Pro or Practice/Real change (N1-03). */
+  reason: "expired" | "edited" | "mode_changed";
+};
 
 /** Query key for one instrument's latest snapshot (IPC.md `market-data`). */
 export const snapshotKey = (instrumentId: string) => ["snapshot", instrumentId] as const;
@@ -78,6 +83,8 @@ export type TauriEventMap = {
   "omni-response": OmniResponseEvent;
   /** P8-04: the quiet launch check found a newer version (prod build only). */
   "update-available": UpdateCheck;
+  /** N1-03: any Guided/Pro or Practice/Real change (main window only). */
+  "mode-changed": ModeState;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(

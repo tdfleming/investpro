@@ -85,6 +85,12 @@
     "allow-submit-option-instruction",
     "allow-check-for-update",
     "allow-install-update",
-    "allow-get-available-update"
+    "allow-get-available-update",
+    "allow-mode-get",
+    "allow-mode-set-pro",
+    "allow-mode-set-guided",
+    "allow-mode-set-money",
+    "allow-mode-pro-check-questions",
+    "allow-mode-pro-check-submit"
   ]
 }

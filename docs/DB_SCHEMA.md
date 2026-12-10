@@ -209,7 +209,7 @@ the table. `db::AuditAction` gained `ModeChange`, `GuidedAck`, `CoachKeySet`,
   startup calls it with the UTC date.
 
 New `kv` keys: `mode_state` (`{"mode":"guided","money":"practice","lastGuidedMoney":"practice","proUnlockedAt":null}`),
-`pro_check_passed_at` (RFC 3339), `daily_closes_last_run` (YYYY-MM-DD).
+`pro_check_passed_at` (RFC 3339), `daily_closes_last_run` (YYYY-MM-DD). `mode_state` and `pro_check_passed_at` as built N1-03 (`mode.rs`; `proUnlockedAt` is RFC 3339 when set).
 
 `daily_closes` recorder (`history.rs`): instruments = holdings (real and paper),
 watchlist items, the accepted plan's core funds; once per New York trading day after

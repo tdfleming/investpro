@@ -59,6 +59,7 @@ import type {
   ResearchKind,
   ResearchPage,
 } from "./types";
+import type { ModeState, Money, ProCheckQuestions, ProCheckResult } from "./types";
 
 /**
  * `invoke` whose rejection is always a displayable AppError (src/lib/errors.ts), so no
@@ -332,3 +333,25 @@ export const installUpdate = (version: string) => invoke<void>("install_update",
  * offered, or null. No network call; always null in mock builds.
  */
 export const getAvailableUpdate = () => invoke<UpdateCheck | null>("get_available_update");
+
+// commands/mode.rs (N1-03; SAFETY.md §9.1, N-8)
+/** Current Guided/Pro mode and Practice/Real money. */
+export const modeGet = () => invoke<ModeState>("mode_get");
+/**
+ * Rust checks the plan is accepted and the Pro check passed (else `blocked` with the N-8
+ * message), then raises the native "Turn on Pro mode?" dialog (safe → `cancelled_by_user`).
+ * Every change turns live trading off and drops preview tokens; `mode-changed` follows.
+ */
+export const modeSetPro = () => invoke<ModeState>("mode_set_pro");
+/** Back to Guided mode: no dialog; money returns to the last Guided money. */
+export const modeSetGuided = () => invoke<ModeState>("mode_set_guided");
+/**
+ * Guided only (Pro → `blocked`). "real" raises the native "Use real money?" dialog
+ * (safe → `cancelled_by_user`); "practice" needs none.
+ */
+export const modeSetMoney = (money: Money) => invoke<ModeState>("mode_set_money", { money });
+/** The static Pro mode check questions (no answers). */
+export const modeProCheckQuestions = () => invoke<ProCheckQuestions>("mode_pro_check_questions");
+/** Grades the answers (question id → option id); a pass is stored in Rust. */
+export const modeProCheckSubmit = (answers: Record<string, string>) =>
+  invoke<ProCheckResult>("mode_pro_check_submit", { answers });

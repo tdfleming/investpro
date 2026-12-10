@@ -1587,6 +1587,10 @@ at $50 or less), "Selling short means…", "Buying on margin means…", "A stop 
 need another look." (wrong ones marked, retry anytime).
 
 **Native dialogs** (Rust, `tauri-plugin-dialog`; safe button first per S-4):
+As built (N1-03, `mode.rs`): "Turn on Pro mode" and "Use real money" exactly as below
+(the account reads `Margin ••••9816` / `Cash ••••2070`, or just `••••9816` when the
+subtype is unknown, as in §6.3). The Pro check's five questions are in
+`src-tauri/resources/pro_check.json`. The Settings card and the check screen are N1-07.
 - **Turn on Pro mode** — Title `Turn on Pro mode?`, message `Pro mode shows every order
   type and turns off Guided limits: no checks against your plan, short selling and
   options allowed where your account permits. Live trading will be turned off. You can go

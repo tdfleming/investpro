@@ -78,6 +78,12 @@ const COMMANDS: &[&str] = &[
     "check_for_update",
     "install_update",
     "get_available_update",
+    "mode_get",
+    "mode_set_pro",
+    "mode_set_guided",
+    "mode_set_money",
+    "mode_pro_check_questions",
+    "mode_pro_check_submit",
 ];
 
 fn main() {

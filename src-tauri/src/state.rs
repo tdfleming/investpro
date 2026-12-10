@@ -46,6 +46,8 @@ pub struct AppState {
     pub alert_pause: Arc<AlertsPauseNotifier>,
     /// News links `get_news` returned recently; `open_news_link` opens only these (P6-02).
     pub news_links: Arc<crate::research::NewsLinks>,
+    /// Guided/Pro and Practice/Real (SAFETY.md §9.1, N-8).
+    pub mode: Arc<crate::mode::ModeService>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

@@ -750,7 +750,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string; errorKind?: AppError['kind'] }` | every poller | Status bar. `errorKind` (P8-07) is the failed run's `AppError.kind` (only on a failure); `forbidden` / `network` drive the 403 / offline banners (UI_SPEC §6.2). |
 | `rate-limited` | `{ until: string }` | client | Banner. |
 | `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine (main window only; after `last_fired_at` is written) | Highlight row, live region, refetch `["alerts"]`. (OS notification is sent from Rust.) |
-| `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` (planned N1: also `'mode_changed'`, § Novice redesign) | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+| `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited'\|'mode_changed' }` (`'mode_changed'` as built N1-03, § Novice redesign) | safety/ timer; `mode.rs` on a mode/money change | Disable Submit, show "Preview expired. Preview again." |
 | `update-available` | `UpdateCheck` (`available: true`) | launch update check (P8-04; prod build only; main window) | Set `['update','available']`; the status bar shows "Update available" (UI_SPEC §4). Never installs. |
 
 `omni-response` details (as built, Phase 4): emitted to the `main` window only.
@@ -784,7 +784,7 @@ conventions as above: camelCase args from TS, `#[serde(rename_all = "camelCase")
 results, money/quantity/percent as decimal **strings**, `AppError` on failure.
 
 **Changes to existing contracts (planned, with the phase that makes them):**
-- `preview-invalidated.reason` gains `'mode_changed'` (N1).
+- `preview-invalidated.reason` gains `'mode_changed'` (N1; as built N1-03).
 - `PreviewResult` gains `guided?: GuidedPreviewInfo` (N3), present only in Guided mode.
 - `preview_batch` gains an optional second argument `guidedPlanId?: string` (N3) that
   links the stored batch to a `GuidedOrderPlan` so Rust can write the journal entry at
@@ -794,7 +794,7 @@ results, money/quantity/percent as decimal **strings**, `AppError` on failure.
   `guided.acknowledge` is set, and refuses before `coolOffUntil` (N-6).
 - `preview_replace` → `blocked` (`guided_replace`) in Guided mode; `submit_option_instruction`
   → `blocked` in Guided mode (N3).
-- Every `mode`/`money` change forces live trading off (`live-trading-changed`) (N1).
+- Every `mode`/`money` change forces live trading off (`live-trading-changed`) (N1; as built N1-03).
 - `omni_*` commands are unchanged; in Guided mode Omni is reached from the coach dock's
   "Ask ClearStreet Omni" tab when entitled (UI_SPEC §10.9).
 
@@ -907,7 +907,7 @@ type GuidedPreviewInfo = {
 };
 ```
 
-### `commands/mode.rs` (N1)
+### `commands/mode.rs` (N1; as built N1-03)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `mode_get` | — | `ModeState` | |
@@ -916,6 +916,25 @@ type GuidedPreviewInfo = {
 | `mode_set_money` | `money: Money` | `ModeState` | Guided only (Pro → `blocked` "Practice is only available in Guided mode."). `real` raises the native "Use real money?" dialog; `practice` needs none. Same side effects. |
 | `mode_pro_check_questions` | — | `{ questions: { id: string; text: string; options: { id: string; text: string }[] }[] }` | Static set (UI_SPEC §10.11), shipped with the app. |
 | `mode_pro_check_submit` | `answers: Record<string, string>` | `{ passed: boolean; wrong: string[] }` | Passing = all correct. Stores `kv` `pro_check_passed_at`. Unlimited tries; `wrong` lists question ids. |
+
+As built (N1-03): `src-tauri/src/mode.rs` (`ModeService` in `AppState.mode`) and
+`commands/mode.rs`. `ModeState` (and the `mode-changed` payload) omits `proUnlockedAt`
+until Pro was first unlocked; `proBlockers` is ordered plan, then check, and `mode_set_pro`
+reports the first. Asking for the state already in effect (`mode_set_pro` in Pro,
+`mode_set_guided` in Guided, `mode_set_money` with the current money) changes nothing:
+no dialog, no side effects, returns the state. `mode_set_money` in Pro is `blocked` for
+both values. `mode_set_money('real')` needs a selected account (`not_connected` otherwise)
+because the dialog names it. Only one mode dialog at a time (a second → `blocked` "The
+mode confirmation is already open."); a dialog whose flow sees another change commit
+meanwhile → `blocked` "Your mode changed while the confirmation was open. Try again." A
+safe button writes `audit_log` `dialog_declined`. Side-effect order on a change: live
+trading forced off (`live-trading-changed {on:false}` + `live_off` only if it was on),
+preview tokens dropped (`preview-invalidated {reason:'mode_changed'}`) and the replace
+token dropped, `kv` `mode_state` saved, `audit_log` `mode_change` (`summary`
+"guided/practice → guided/real"), then `mode-changed` (main window only). The Pro check
+questions are embedded from `src-tauri/resources/pro_check.json` (with answers, which
+are never sent to the UI); `mode_pro_check_submit` lists unanswered questions in `wrong`
+too.
 
 ### `commands/profile.rs` (N1)
 | Command | Args | Returns | Notes |
@@ -1131,7 +1150,7 @@ In practice mode, `get_holdings`/`get_balances_summary` read the paper account.
 
 | Event | Payload | Emitted by | UI reaction |
 |---|---|---|---|
-| `mode-changed` | `ModeState` | `mode.rs` after any change | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). |
+| `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). |
 | `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept` | `setQueryData(['plan','health'])`. |
 | `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). |
 | `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |

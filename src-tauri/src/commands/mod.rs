@@ -7,6 +7,7 @@ pub mod app;
 pub mod instructions;
 pub mod live;
 pub mod market;
+pub mod mode;
 pub mod omni;
 pub mod orders;
 pub mod research;
