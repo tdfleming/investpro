@@ -774,7 +774,7 @@ hook in `src/lib/events.ts`).
 
 ## Novice redesign: planned (N-phases)
 
-**Status: planned (N-phases). None of these commands or events exists yet.** Names,
+**Status: planned (N-phases). None of these commands or events exists yet, except those marked "as built" below.** Names,
 arguments and types below are the contract for the N-tasks (`TASKS.md` § Novice
 redesign); build them exactly as written, and update this section (drop "planned", add
 "As built" notes) in the same change. Rules: `SAFETY.md` §9 (N-rules, C-rules). Screens:
@@ -1122,10 +1122,18 @@ In practice mode, `get_holdings`/`get_balances_summary` read the paper account.
 | `learn_mark_done` | `id: string, quizAnswers?: Record<string, string>` | `{ done: boolean; wrong: string[] }` | |
 | `learn_graduation` | — | `{ items: { id: 'plan_accepted' \| 'practice_trades' \| 'rebalance_done' \| 'basics_done'; done: boolean; detail: string }[] }` | The "graduate to real money" checklist (a suggestion, never a gate). |
 
-### `commands/history.rs` (N1)
+### `commands/history.rs` (N1): as built (N1-06)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_daily_closes` | `instrumentId: string, days?: number` | `{ date: string; close: string; source: 'last_trade' \| 'previous_close' }[]` | From the local `daily_closes` recorder (NOVICE_REDESIGN §8); oldest first; `days` 1–400, default 30. |
+
+`get_daily_closes` (as built, N1-06; service `src-tauri/src/history.rs`): local only, no
+API call. Returns the rows dated from today − (`days` − 1) through today (New York
+calendar days, today included), oldest first; `close` is the stored decimal string (scale
+kept). `instrumentId` must be a UUID; a bad `instrumentId` or `days` outside 1–400 is
+`validation` with `details` keyed `instrumentId` / `days`. TS wrapper `getDailyCloses`
+(type `DailyCloseRow`). No event: the recorder runs in the background (DB_SCHEMA.md
+§ 0003 recorder notes).
 
 ### Events (planned)
 

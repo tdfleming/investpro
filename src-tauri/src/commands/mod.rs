@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod alerts;
 pub mod app;
+pub mod history;
 pub mod instructions;
 pub mod live;
 pub mod market;

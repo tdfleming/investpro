@@ -218,6 +218,27 @@ watchlist items, the accepted plan's core funds; once per New York trading day a
 `session.previous_close` if missing (`source = 'previous_close'`); never overwrites a
 `last_trade` row. Pruned to 400 days.
 
+As built (N1-06, `src-tauri/src/history.rs`, `DailyCloseRecorder`):
+- Fed by the portfolio poller (so it runs only while connected). A run's *target day* is
+  today once it is a trading day and 16:15 New York time has passed, else the previous
+  trading day; a run is due while `kv` `daily_closes_last_run` is older than the target
+  day (missed days are caught up at the next start). After a run the key holds the
+  target day; a poll with nothing due makes no request.
+- Trading days: Saturday/Sunday locally; other dates via `GET
+  /v1/calendars/market-hours?market=us_equities&date=YYYY-MM-DD` (`status.day_type`
+  `TRADING_DAY`/`EARLY_CLOSE` = trading, `HOLIDAY`/`WEEKEND` = not), cached per date.
+- Instruments: the selected account's held stocks/funds (non-zero quantity; options and
+  cash left out), every watchlist item (`GET /v1/watchlists` + each list), plus an
+  injected extra-ids input for the plan's core funds (broad-fund list) and practice
+  holdings, empty until those land (N1 broad-fund list, N2 paper). UUIDs only, de-duplicated.
+- One snapshot read in chunks of 100 ids. `last_trade.price` is written for `ohlv_date`
+  **only** when the run is on that New York date at or after 16:15 (a catch-up run the
+  next morning would otherwise store a pre-market print). `previous_close` is written for
+  the trading day before `ohlv_date`. Snapshots without `ohlv_date` (indexes) or with a
+  price ≤ 0 add nothing.
+- Any failure (calendar, watchlists, snapshot, database) marks nothing done; the next
+  poll retries, at most every 5 minutes. Read-only: only `get_json`.
+
 ### `0004_paper.sql` (N2)
 
 ```sql

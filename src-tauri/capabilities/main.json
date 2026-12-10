@@ -83,6 +83,7 @@
     "allow-list-option-instructions",
     "allow-get-option-positions",
     "allow-submit-option-instruction",
+    "allow-get-daily-closes",
     "allow-check-for-update",
     "allow-install-update",
     "allow-get-available-update"

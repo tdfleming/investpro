@@ -75,6 +75,7 @@ const COMMANDS: &[&str] = &[
     "list_option_instructions",
     "get_option_positions",
     "submit_option_instruction",
+    "get_daily_closes",
     "check_for_update",
     "install_update",
     "get_available_update",
