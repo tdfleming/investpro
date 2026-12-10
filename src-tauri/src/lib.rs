@@ -4,6 +4,7 @@ pub mod clearstreet;
 pub mod commands;
 pub mod config;
 pub mod db;
+pub mod economic_calendar;
 pub mod error;
 pub mod expiry;
 pub mod keystore;
@@ -494,6 +495,7 @@ pub fn run() {
             commands::live::get_live_trading,
             commands::live::set_live_trading,
             commands::market::get_market_status,
+            commands::market::get_economic_events,
             commands::market::get_snapshots,
             commands::market::set_quote_subscriptions,
             commands::market::search_instruments,

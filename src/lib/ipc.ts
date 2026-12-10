@@ -8,6 +8,8 @@ import type {
   AlertRule,
   AlertRuleInput,
   CancelAllResult,
+  EconomicEvent,
+  EconomicEventsParams,
   EntitlementAgreement,
   ExecutionPage,
   HistoryRange,
@@ -169,6 +171,9 @@ export const getExecutions = (pageToken?: string) =>
 
 // commands/market.rs
 export const getMarketStatus = () => invoke<MarketHoursDetail>("get_market_status");
+/** US economic calendar, sorted by time: today and the next 7 days (New York) by default. */
+export const getEconomicEvents = (params?: EconomicEventsParams) =>
+  invoke<EconomicEvent[]>("get_economic_events", params ? { params } : undefined);
 export const getSnapshots = (instrumentIds: string[]) =>
   invoke<MarketDataSnapshot[]>("get_snapshots", { instrumentIds });
 /** No API call: tells the quote poller what `owner` has on screen. `[]` removes it. */

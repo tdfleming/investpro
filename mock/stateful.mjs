@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { addExpiringOption } from "./expiring.mjs";
+import { createMarketsRoutes } from "./markets.mjs";
 import { OMNI_SCENARIOS, createOmniRoutes } from "./omni.mjs";
 import { createOrderRoutes } from "./orders.mjs";
 import { createScreenerRoutes } from "./screeners.mjs";
@@ -195,6 +196,9 @@ export function createMockHandler({
     readJsonBody,
   });
 
+  // Markets screen (P8-01): economic calendar and general headlines, ./markets.mjs.
+  const marketsRoutes = createMarketsRoutes({ envelope, sendJson, sendApiError });
+
   async function handleScenario(req, res) {
     let body;
     try {
@@ -234,10 +238,10 @@ export function createMockHandler({
 
   function findInstrument(idOrSymbol) {
     const decoded = decodeURIComponent(idOrSymbol);
+    // Seeded instruments first, then the Markets index ETFs (P8-01).
+    const all = [...state.instruments, ...state.marketInstruments];
     return (
-      state.instruments.find((inst) => inst.id === decoded) ??
-      state.instruments.find((inst) => inst.symbol === decoded) ??
-      null
+      all.find((inst) => inst.id === decoded) ?? all.find((inst) => inst.symbol === decoded) ?? null
     );
   }
 
@@ -723,6 +727,10 @@ export function createMockHandler({
     }
 
     if (orderRoutes.handle(method, segs, url, req, res, { parseAccountId, getListParam })) {
+      return;
+    }
+
+    if (marketsRoutes.handle(method, segs, url, res)) {
       return;
     }
 

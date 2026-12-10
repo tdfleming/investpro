@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 
 import { INSTRUMENT_IDS, TSLA_CALL_OSI, TSLA_OPTION_EXPIRIES, WATCHLIST_IDS } from "./seed.mjs";
 import { newYorkToday } from "./expiring.mjs";
+import { MARKET_ETF_IDS } from "./markets.mjs";
 import { parseOrderText } from "./omni.mjs";
 import { toCents } from "./prices.mjs";
 import { RATE_LIMIT_RETRY_AFTER_SECS, createMockHandler } from "./stateful.mjs";
@@ -1693,5 +1694,104 @@ describe("short selling data (P6-03, TESTING.md §6 step 5)", () => {
 
     const cash = await invoke(handler, { url: "/v1/accounts/22070/balances", headers: AUTH });
     assert.equal(cash.json.data.margin_type, "NONE");
+  });
+});
+
+describe("markets screen data (P8-01)", () => {
+  it("serves the index ETFs by symbol and their snapshots by UUID", async () => {
+    const { handler } = createMockHandler({
+      proxy: () => assert.fail("seeded ETFs are not proxied"),
+    });
+    const ids = [];
+    for (const symbol of ["SPY", "QQQ", "DIA", "IWM"]) {
+      const res = await invoke(handler, { url: `/v1/instruments/${symbol}`, headers: AUTH });
+      assert.equal(res.status, 200);
+      assert.equal(res.json.data.symbol, symbol);
+      assert.equal(res.json.data.id, MARKET_ETF_IDS[symbol]);
+      ids.push(res.json.data.id);
+    }
+    const snaps = await invoke(handler, {
+      url: `/v1/market-data/snapshot?instrument_ids=${ids.join(",")}`,
+      headers: AUTH,
+    });
+    assert.deepEqual(
+      snaps.json.data.map((s) => [s.symbol, s.last_trade.price, s.session.change]),
+      [
+        ["SPY", "601.25", "2.85"],
+        ["QQQ", "527.80", "-2.15"],
+        ["DIA", "441.10", "0.90"],
+        ["IWM", "232.45", "0.00"],
+      ],
+    );
+  });
+
+  it("serves US economic events from today to 7 days ahead, honouring filters", async () => {
+    const { handler } = createMockHandler({
+      proxy: () => assert.fail("economic events are not proxied"),
+    });
+    const all = await invoke(handler, { url: "/v1/calendars/economic-events", headers: AUTH });
+    assert.equal(all.status, 200);
+    const events = all.json.data;
+    assert.equal(events.length, 10);
+    const times = events.map((e) => e.timestamp);
+    assert.deepEqual([...times].sort(), times, "sorted by time");
+    assert.equal(newYorkToday(new Date(times[0])), newYorkToday());
+    for (const e of events) {
+      assert.equal(e.country, "US");
+      assert.ok(e.estimate === null || typeof e.estimate === "string");
+    }
+
+    const high = await invoke(handler, {
+      url: "/v1/calendars/economic-events?impact=HIGH",
+      headers: AUTH,
+    });
+    assert.ok(high.json.data.length > 0);
+    assert.ok(high.json.data.every((e) => e.impact === "HIGH"));
+
+    const gte = encodeURIComponent(times[2]);
+    const lt = encodeURIComponent(times[4]);
+    const windowed = await invoke(handler, {
+      url: `/v1/calendars/economic-events?timestamp.gte=${gte}&timestamp.lt=${lt}`,
+      headers: AUTH,
+    });
+    assert.deepEqual(
+      windowed.json.data.map((e) => e.timestamp),
+      times.slice(2, 4),
+    );
+
+    const eu = await invoke(handler, {
+      url: "/v1/calendars/economic-events?country=EU",
+      headers: AUTH,
+    });
+    assert.deepEqual(eu.json.data, []);
+
+    const bad = await invoke(handler, {
+      url: "/v1/calendars/economic-events?timestamp.gte=nope",
+      headers: AUTH,
+    });
+    assert.equal(bad.status, 400);
+  });
+
+  it("serves general headlines without instrument_ids and proxies filtered news", async () => {
+    let proxied = 0;
+    const { handler } = createMockHandler({
+      proxy: (_req, res) => {
+        proxied += 1;
+        res.writeHead(200);
+        res.end("{}");
+      },
+    });
+    const res = await invoke(handler, { url: "/v1/news?page_size=20", headers: AUTH });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.length, 6);
+    assert.ok(res.json.data[0].published_at > res.json.data[1].published_at, "newest first");
+    assert.ok(
+      res.json.data.some((n) => !n.url.startsWith("https://")),
+      "one link the app must refuse",
+    );
+    assert.equal(proxied, 0);
+
+    await invoke(handler, { url: `/v1/news?instrument_ids=${INSTRUMENT_IDS.AAPL}`, headers: AUTH });
+    assert.equal(proxied, 1);
   });
 });

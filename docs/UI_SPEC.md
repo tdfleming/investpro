@@ -187,9 +187,12 @@ string-based formatter, or ask before adding a library).
   poller is older than 3× its interval, its text turns `--live` and reads "Quotes stale
   · 41s".
 
-Routes: `/portfolio` (default), `/orders`, `/markets`, `/instrument/:id`, `/watchlists`,
-`/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options/:underlyingId`, `/research/:id`,
-`/alerts`, `/settings`, `/connect`, `/connect/passphrase`, `/unlock`.
+Routes: `/portfolio` (default), `/orders`, `/markets` (§5.11), `/instrument/:id`,
+`/watchlists`, `/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options`,
+`/options/:underlyingId`, `/research`, `/research/:id`, `/alerts`, `/settings`, `/connect`,
+`/connect/passphrase`, `/unlock`. `/options` and `/research` (no id) exist too: `/research`
+shows the Research search, `/options` is still a placeholder until P8-02 (§5.12). Unknown
+paths redirect to `/portfolio`.
 
 ---
 
@@ -715,6 +718,57 @@ snapshot; at most once per contract, account and New York day (kv
 `expiry_reminded:{account_id}` / `last_expiry_reminder_date:{account_id}`; an underlying
 without a price leaves the day open, so the next poll retries without repeating the
 contracts already notified).
+
+### 5.11 Markets (`/markets`, task P8-01)
+Read-only overview; nothing on it can place or change an order. Header "Markets" (page
+title), then four cards in a grid (two columns when the window is ≥ 1280 px wide, one
+below), in
+this order: Market hours, Index ETFs, Economic calendar, Top headlines. Each card has its
+own loading / empty / error state (§5); a failure in one never hides the others.
+
+1. **Market hours** — data: `get_market_status` (the top bar's `["market-status"]` query)
+   + the `market-status` event.
+   - Status line (15/600, `role="status"`): the same dot and text as the top bar (§4):
+     "Market open · closes 16:00 ET", "Pre-market", "After hours", "Overnight",
+     "Market closed · opens Mon 09:30 ET". Follows `market-status` events; when the
+     open/session state differs from the loaded schedule, the schedule is fetched again.
+   - Two blocks side by side: "Today · Thu, Dec 10" (+ a `neutral` badge "Early close" /
+     "Holiday" / "Weekend" when the day type says so) and "Next trading day · Fri, Dec 11"
+     (date of the next regular session, else its first session). Each lists the sessions
+     that exist, in order Overnight, Pre-market, Regular, After hours, as
+     "09:30–16:00 ET" (mono, 24 h, New York time; maintenance windows are not shown).
+     No sessions: "No trading today." / "Not announced yet."
+   - Loading: skeleton lines (`aria-label` "Loading market hours"). Error: ErrorState.
+2. **Index ETFs** — fixed tiles `SPY`, `QQQ`, `DIA`, `IWM` (list `aria-label` "Index ETF
+   quotes"). Each symbol is looked up once with `get_instrument` (shared
+   `["instrument", symbol]` cache) and its UUID subscribed with
+   `set_quote_subscriptions("markets", ids)`; leaving the page sends `[]` for `markets`.
+   - Tile (`--bg` on the card, `--r-md`, min 180 px): symbol (mono 13/600) and the
+     instrument name (`--muted`, truncated) on one line; last trade price (mono 22/600,
+     `fmtPrice`); session change and % as `Change` (price format, percent from the API,
+     sign + arrow, e.g. "▼ −3.10 (−0.52%)"). The whole tile is a link to
+     `/instrument/:id` named "{SYMBOL}: open the instrument page".
+   - Loading (lookup or first quote pending): skeleton value + change, `aria-busy` on the
+     tile. A failed lookup: that tile reads "Quote unavailable." and the card shows an
+     ErrorState above the tiles (Retry re-runs the failed lookups). No empty state (fixed
+     list).
+   - Card header: `LastUpdated` "Quotes · 2s ago" from the newest tile quote (amber when
+     stale, §4).
+3. **Economic calendar** — `get_economic_events()` (US, today and the next 7 days, New York
+   time; refreshed when older than 10 minutes). Table (caption, visually hidden: "US
+   economic events, New York time"; max 420 px tall, scrolls, sticky header) with one row
+   group per New York day, headed by the day ("Fri, Dec 11", `--s2` row). Columns: TIME
+   (ET) ("08:30", mono, `<time>`), EVENT (row header), IMPACT (badge "High" `info`,
+   "Medium" / "Low" `outline`; none / unknown → "—"), ACTUAL, ESTIMATE, PREVIOUS
+   (right-aligned mono). Figures are shown exactly as ClearStreet sends them with their
+   unit: "0.30%", "215K", "4.10M", "52.1 Points"; a leading minus is shown as "−"; no
+   value → "—" (an event before its print has no ACTUAL). Never parsed to a number.
+   - Loading: skeleton rows (`aria-label` "Loading economic calendar"). Empty: "No US
+     economic events in the next 7 days." Error: ErrorState.
+4. **Top headlines** — the News list of §5.6 (same component, same link rules: a headline
+   is a `<button>` and Rust opens it via `open_news_link`, http(s) links it returned only;
+   unsafe links show as plain text) with `get_news` **without** an instrument filter
+   (general market news, 20 per page, "Load more"). Empty: "No headlines right now."
 
 ---
 

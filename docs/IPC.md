@@ -187,8 +187,23 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `get_option_expiries` | `underlyingId: string` | `string[]` (dates) | `GET /v1/instruments/options/contracts` (distinct `expiry`) |
 | `get_option_chain` | `underlyingId: string, expiry: string` | `{ contracts: OptionsContract[]; snapshots: MarketDataSnapshot[] }` | contracts + snapshot with `underlying_instrument_id`+`expiry` |
 | `get_market_status` | — | `MarketHoursDetail` | `GET /v1/calendars/market-hours` |
+| `get_economic_events` | `params?: { days?: number }` | `EconomicEvent[]` | `GET /v1/calendars/economic-events` (read-only, P8-01; details below the table) |
 | `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}`. Returns a **percent** string: the spec gives `rate` as a fraction ("0.037012" = 3.7012 %), so Rust multiplies by 100 (Decimal, normalised → "3.7012"). `null` on 404 (no cached rate). |
 | `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. Owner `"alerts"` is reserved: the alerts engine sets it from Rust. While the main window is hidden in tray mode only `"alerts"` is polled (see `trayMode`). |
+
+`get_economic_events` (as built, P8-01; service `src-tauri/src/economic_calendar.rs`):
+- Sends `country=US`, `timestamp.gte` = 00:00 New York today and `timestamp.lt` = 00:00
+  New York on the day after today + `days` (RFC 3339 UTC; so today and the next `days`
+  calendar days), `page_size=500`. `days` defaults to 7; outside 1–30 → `validation` with
+  `details.days` ("Choose between 1 and 30 days."), nothing sent. One page only (≤ 500
+  events), sorted by `timestamp` (stable).
+- `EconomicEvent` = the API object unchanged (snake_case): `timestamp` (ISO UTC), `name`,
+  `country`, `currency | null`, `impact: 'NONE'|'LOW'|'MEDIUM'|'HIGH'|'OTHER' | null`
+  (unknown values → `"OTHER"`), `unit: string | null` (free text: `%`, `K`, `M`, `B`, `T`,
+  `Points`, …), and `actual`, `estimate`, `previous`, `change`, `change_percentage`:
+  `string | null`. Those figures are provider text kept exactly as sent (not `Decimal`:
+  they are display-only and never used in money logic; a non-numeric value must not fail
+  the whole list). The UI never parses them.
 
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
@@ -360,7 +375,8 @@ As built (P6-01, P6-02):
   errors propagate as usual.
 - **`get_news`:** `page_size=20` on the first page; `instrumentIds` (≤ 50, each a UUID)
   are sent comma-joined as `instrument_ids` on every page (the UI resends them with
-  `pageToken`). `NewsItem` = the API's `NewsItem` (snake_case: `instruments`,
+  `pageToken`). No `instrumentIds` (or `[]`) sends no filter: general market news (the
+  Markets screen's Top headlines, P8-01). `NewsItem` = the API's `NewsItem` (snake_case: `instruments`,
   `news_type` (`NEWS`|`PRESS_RELEASE`|`OTHER`), `published_at`, `publisher`, `site`,
   `text`, `title`) **minus `image_url`** (the CSP blocks remote images) and with
   **`url: string | null`**: Rust keeps it only when it is an `http`/`https` URL with a
