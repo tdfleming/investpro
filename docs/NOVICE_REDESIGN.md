@@ -200,7 +200,7 @@ ClearStreet Omni") for users who have it entitled.
   Settings with a monthly cap.
 - **Decided (D-N1, yes):** this sends portfolio data to a second external service. It
   has its own consent screen, its own key in the OS keychain (never leaves Rust) and an
-  entry in `PLAN.md` §3. Request details: `SAFETY.md` §9.3, `IPC.md` § `commands/coach.rs`.
+  entry in `PLAN.md` §3. Request details: `SAFETY.md` §9.4 (C-1, C-2), `IPC.md` § `commands/coach.rs`.
 
 ### 4.2 Shape: a tool-using agent with read-only tools
 ```
