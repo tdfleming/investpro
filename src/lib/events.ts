@@ -3,8 +3,11 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
+import { announce } from "./announce";
+import { fmtPrice, fmtQty } from "./format";
 import type { UpdateCheck } from "./ipc";
 import type {
+  PaperFill,
   AccountBalances,
   AlertFiredEvent,
   AppErrorKind,
@@ -177,19 +180,41 @@ export function useMarketDataUpdates(): void {
   });
 }
 
+/** How recent a fill in `paper-update` must be (vs the event's `at`) to be announced. */
+export const PAPER_FILL_ANNOUNCE_WINDOW_MS = 60_000;
+
+/** "Practice order filled: Bought 4 AAPL at 210.14." (live region, IPC.md `paper-update`). */
+export function paperFillAnnouncement(fill: PaperFill): string {
+  const verb = fill.side === "BUY" ? "Bought" : "Sold";
+  return `Practice order filled: ${verb} ${fmtQty(fill.quantity)} ${fill.symbol} at ${fmtPrice(fill.price)}.`;
+}
+
 /**
- * Mount once (N2-03 Shell): writes every `paper-update` into the practice account, positions
- * and open-orders caches (`paperKeys`) and marks the all-orders and fills lists stale, since
- * the event carries only open orders and the latest fills.
+ * Mount once (N2-03, in the Shell): writes every `paper-update` into the practice account,
+ * positions and open-orders caches (`paperKeys`); marks the all-orders and fills lists and
+ * plan health stale (the paper engine emits `plan-health` only when the status or reasons
+ * change, but the mix figures move with every fill); and announces each fill it hasn't seen
+ * that happened within a minute of the event (the payload carries the latest 20 fills).
  */
 export function usePaperUpdates(): void {
   const queryClient = useQueryClient();
+  const seen = useRef(new Set<string>());
   useTauriEvent("paper-update", (payload) => {
     queryClient.setQueryData(paperKeys.account, payload.account);
     queryClient.setQueryData(paperKeys.positions, payload.positions);
     queryClient.setQueryData(paperKeys.openOrders, payload.openOrders);
     void queryClient.invalidateQueries({ queryKey: paperKeys.allOrders });
     void queryClient.invalidateQueries({ queryKey: paperKeys.fills });
+    void queryClient.invalidateQueries({ queryKey: planHealthKey });
+    const at = new Date(payload.at).getTime();
+    // Oldest first, so several fills are read in the order they happened.
+    for (const fill of [...payload.recentFills].reverse()) {
+      if (seen.current.has(fill.id)) continue;
+      seen.current.add(fill.id);
+      const filledAt = new Date(fill.at).getTime();
+      if (Number.isNaN(at) || Number.isNaN(filledAt)) continue;
+      if (at - filledAt <= PAPER_FILL_ANNOUNCE_WINDOW_MS) announce(paperFillAnnouncement(fill));
+    }
   });
 }
 

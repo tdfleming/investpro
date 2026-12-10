@@ -1,12 +1,14 @@
 // Today (`/today`, the Guided default route; UI_SPEC §10.3, task N1-09). No AI: health,
 // reasons and the mix are Rust's rules-based `plan_health` (kept fresh by the Shell's
-// `plan-health` listener), holdings are the portfolio poller's positions. Every read here
-// is a GET; nothing on this screen can place, change or cancel an order.
+// `plan-health` listener), holdings are the portfolio poller's positions (real money) or
+// the paper account's (practice, N2-03). Every read here is a GET or a paper read; nothing
+// on this screen can place, change or cancel an order.
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { balancesKey, positionsKey } from "../../lib/events";
 import { getBalances, getPositions } from "../../lib/ipc";
 import { toAppError } from "../../lib/types";
+import { PAPER_REFRESH_MS, usePaperAccount, usePaperPositions } from "../practice/queries";
 import { useModeStore } from "../shell/modeStore";
 import { intervalFor } from "../shell/pollerStatus";
 import { useSessionStore } from "../shell/sessionStore";
@@ -18,6 +20,8 @@ import { CoachBriefCard, FinishPlanCard } from "./PlanCards";
 import {
   findBroadFund,
   holdingRows,
+  paperHoldingPositions,
+  paperNames,
   useBroadFunds,
   useInstrumentNames,
   usePlanCurrent,
@@ -33,7 +37,7 @@ export function TodayPage() {
   const session = useSessionStore((s) => s.session);
   const connected = session?.state === "connected";
   const accountId = connected ? session.selectedAccountId : undefined;
-  // Practice money has no paper engine until N2: never show the real account's holdings.
+  // Practice money reads the paper account (N2-03), never the real account's holdings.
   const practice = useModeStore((s) => s.state?.money === "practice");
   const enabled = connected && accountId !== undefined && !practice;
 
@@ -46,11 +50,23 @@ export function TodayPage() {
     queryFn: getPositions,
     enabled,
   });
+  const paperAccount = usePaperAccount(practice);
+  const paperPositions = usePaperPositions(practice);
 
-  const held = useMemo(
-    () => (practice ? EMPTY : positions.data ? holdingRows(positions.data) : undefined),
-    [practice, positions.data],
+  const held = useMemo(() => {
+    if (practice) {
+      // No practice account yet: nothing held.
+      if (paperAccount.data === null) return EMPTY;
+      return paperPositions.data ? paperHoldingPositions(paperPositions.data) : undefined;
+    }
+    return positions.data ? holdingRows(positions.data) : undefined;
+  }, [practice, paperAccount.data, paperPositions.data, positions.data]);
+  const equity = practice ? paperAccount.data?.equity : balances.data?.equity;
+  const knownNames = useMemo(
+    () => paperNames(practice ? (paperPositions.data ?? EMPTY) : EMPTY),
+    [practice, paperPositions.data],
   );
+  const holdingsQuery = practice ? paperPositions : positions;
   const reasons = health.data?.reasons ?? EMPTY;
 
   // Names for the table and for "{Name}" in the reasons (broad funds carry their own).
@@ -66,7 +82,12 @@ export function TodayPage() {
     }
     return [...ids].sort();
   }, [held, reasons, funds.data]);
-  const names = useInstrumentNames(nameIds);
+  const fetchedNames = useInstrumentNames(nameIds);
+  // Practice: the paper engine's names fill in until the instrument lookups answer.
+  const names = useMemo(
+    () => (knownNames.size === 0 ? fetchedNames : new Map([...knownNames, ...fetchedNames])),
+    [knownNames, fetchedNames],
+  );
 
   const sectorIds = useMemo(
     () =>
@@ -100,17 +121,18 @@ export function TodayPage() {
         ? undefined
         : buildHoldingRows({
             positions: held,
-            equity: balances.data?.equity,
+            equity,
             funds: funds.data,
             names,
             sectors,
             limitPct,
           }),
-    [held, balances.data?.equity, funds.data, names, sectors, limitPct],
+    [held, equity, funds.data, names, sectors, limitPct],
   );
 
   const healthError = health.isError ? toAppError(health.error) : null;
-  const holdingsError = positions.isError ? toAppError(positions.error) : null;
+  const holdingsFailure = practice && paperAccount.isError ? paperAccount : holdingsQuery;
+  const holdingsError = holdingsFailure.isError ? toAppError(holdingsFailure.error) : null;
 
   return (
     <section aria-labelledby="today-title" className="flex flex-col gap-6">
@@ -140,11 +162,16 @@ export function TodayPage() {
       <HoldingsCard
         enabled={enabled || practice}
         rows={rows}
-        isPending={positions.isPending}
+        isPending={
+          practice ? paperAccount.isPending || paperPositions.isPending : positions.isPending
+        }
         error={holdingsError}
-        onRetry={() => void positions.refetch()}
-        updatedAt={practice ? 0 : positions.dataUpdatedAt}
-        intervalMs={intervalFor("portfolio", null)}
+        onRetry={() => {
+          if (practice) void paperAccount.refetch();
+          void holdingsQuery.refetch();
+        }}
+        updatedAt={holdingsQuery.dataUpdatedAt}
+        intervalMs={practice ? PAPER_REFRESH_MS : intervalFor("portfolio", null)}
       />
 
       <FinishPlanCard

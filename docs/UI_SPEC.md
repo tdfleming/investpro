@@ -1291,7 +1291,8 @@ live trading or errors. Amber stays reserved (§1).
   and the live toggle is not rendered, while `mode == 'guided' && money == 'practice'`
   (`useGuidedPractice`); before `mode_get` answers the top bar is unchanged (live toggle
   shown). The practice frame is `ContentFrame` (`ModeChips.tsx`): the shell's `<main>` gets
-  `border-t-2 border-practice-line` (below the global banners). Not built yet: the badge in
+  `border-t-2 border-practice-line` (below the global banners). As built (N2-03, screens):
+  the badge is next to the `/practice` title (§10.7). Not built yet: the badge in the other
   Guided page headers, trade steps, paper results and practice notification titles (their
   screens come later).
 
@@ -1397,14 +1398,23 @@ on step 3 ended the flow on `/today`. Step 4 is now built (N2-03, below).
 saving it as a draft on step 3 opens step 4 ("Step 4 of 4", no "Skip for now"); the title
 gets focus. The two choice cards are radios in a `<fieldset>` named by the title (each
 radio's name is the card title, its description the card text); Practice is pre-selected.
-"Finish": Practice with practice money calls nothing and goes to `/today`; Practice while
-money is real calls `mode_set_money('practice')` (no dialog); Real calls
-`mode_set_money('real')` (Rust's "Use real money?" dialog) and applies the returned state,
-then `/today`. The dialog's safe button (`cancelled_by_user`) leaves the user on step 4
-with nothing shown; other errors show Rust's message under the cards. Finish is disabled
-while the call is pending. "Skip for now" on steps 2–3 skips step 4 too (money stays as
-Rust has it: practice on a new install). **Not built yet** (waits for the paper commands,
-N2-02): "Choose your practice amount" and `paper_create_account`.
+"Finish": Practice while money is real first calls `mode_set_money('practice')` (no
+dialog); Practice then calls `paper_get_account` and, when there is no practice account,
+`paper_create_account(amount)`, then goes to `/today`. Real calls `mode_set_money('real')`
+(Rust's "Use real money?" dialog) and applies the returned state, then `/today`. The
+dialog's safe button (`cancelled_by_user`) leaves the user on step 4 with nothing shown;
+other errors show Rust's message under the cards. Finish is disabled while a call is
+pending. "Skip for now" on steps 2–3 skips step 4 too (money stays as Rust has it:
+practice on a new install; no practice account is created, `/practice` then shows its
+create state).
+- **"Choose your practice amount"** (N2-03, `src/features/practice/AmountField.tsx`, shared
+  with `/practice`): shown under the cards while Practice is selected, unless
+  `paper_get_account` (read on open, only with practice money, since paper commands are
+  `blocked` with real money) found an account. Whole dollars in a `$`-prefixed input
+  (label read as "Choose your practice amount (dollars)"), default `10000`. Checked before
+  Rust: digits only, 1,000–1,000,000, else "Choose a whole-dollar amount from $1,000 to
+  $1,000,000." under the input; hint "Whole dollars, from $1,000 to $1,000,000." (both
+  invented). Rust's `validation` `details.startingCash` lands under the input too.
 
 ### 10.3 Navigation and Today (`/today`, Guided default route)
 
@@ -1497,9 +1507,14 @@ the list has "Review" (`aria-label` "Review: {sentence}") → `/instrument/:id`
 "Your plan" row (only with an accepted plan), each a labelled `role="img"` bar plus visible
 percent text. Holdings: CASH rows hidden; SHARE OF PORTFOLIO = `market_value / equity`
 (one decimal); "over limit" for a `COMMON_STOCK` that isn't a core fund above the plan's
-`positionLimitPct` (10 without a plan), the same rule as Rust. With practice money the
-holdings card shows the empty state and reads no real positions (no paper engine until
-N2). The brief card shows only the "Set up the coach" state and the disclaimer (neutral
+`positionLimitPct` (10 without a plan), the same rule as Rust. With practice money (as
+built N2-03) the holdings card reads the paper account instead and never the real
+positions or balances: rows from `paper_get_positions` (each a long `COMMON_STOCK`, as in
+Rust's practice plan health; a holding with no quote yet is valued at cost, like
+`PaperAccount.marketValue`; GAIN uses `unrealizedPnl` / `unrealizedPnlPct`), SHARE OF
+PORTFOLIO against `paper_get_account` `equity`, names from the paper engine until the
+instrument lookups answer, age "Holdings · …" against the paper refresh (30 s). No
+practice account yet → the empty state. The brief card shows only the "Set up the coach" state and the disclaimer (neutral
 colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" uses
 `plan_get` and links to `/plan`.
 
@@ -1617,6 +1632,43 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
   Button "Switch to real money…" (`mode_set_money('real')`).
 - "Reset practice account…" (secondary) → native confirm (§10.11), then amount input.
 - Note: "Practice cash settles right away. Real trades take a business day to settle."
+
+**As built (N2-03):** `src/features/practice/` (`PracticePage`, `AmountField`, `copy.ts`,
+`queries.ts`), replacing the `/practice` placeholder (still redirects to `/today` with real
+money). Only `paper_*` commands; nothing here can reach a ClearStreet order endpoint.
+- Header: h1 "Practice" + `PracticeBadge`, then the lead.
+- Data: `paper_get_account` / `paper_get_positions` re-read every 30 s (the engine values
+  holdings from its quote cache) plus every `paper-update` (Shell `usePaperUpdates`, which
+  also marks the order and fill lists and `plan_health` stale and announces new fills in
+  the live region: "Practice order filled: Bought 4 AAPL at 210.14."). States: skeletons
+  while the account loads; `ErrorState` + Retry; **no account** (`null`) → a card "You
+  don't have a practice account yet. Choose how much pretend money to start with." with
+  "Choose your practice amount" (§10.2, default $10,000) and "Start practising" (primary)
+  → `paper_create_account`; the tiles' age is `LastUpdated` "Practice · …" (stale after
+  3 × 30 s). Orders and fills cards each have their own skeleton / error / empty states.
+- Tiles (`Tile`): PRACTICE VALUE = `equity` (sub-line "Started with {startingCash}"); CASH;
+  GAIN SINCE START = `equity − startingCash` as `Change` with the percent of
+  `startingCash`; TRADES = filled orders in `paper_list_orders({status:'all'})` ("200+"
+  at Rust's 200 cap).
+- "Open practice orders" (`DataTable`): ORDER ("Sell 2 AAPL · Limit 215.00 · Until
+  cancelled"; "Today" for DAY, "Market" without a limit), PLACED, and a "Cancel" button
+  (`aria-label` "Cancel practice order: {summary}") → `paper_cancel_order`, no dialog;
+  Rust's error shows above the table. Empty: "No open practice orders."
+- "Recent practice fills": TIME ("Dec 10, 10:42:17"), TRADE ("Bought|Sold {SYMBOL}"),
+  SHARES, PRICE; the first page (50) only. Empty: "No practice trades yet."
+- Reset: `paper_reset_account` takes the new starting cash and raises the native confirm
+  itself, so the order is **amount first, then Rust's dialog** (the spec above says confirm
+  then amount): "Reset practice account…" (secondary) opens a card "Choose the cash your
+  practice account starts again with." + the amount input (prefilled with the current
+  `startingCash`) + "Reset" (secondary) / "Don't reset" (ghost). The dialog's safe button
+  (`cancelled_by_user`) leaves the form open with nothing shown; success closes it and
+  shows "Practice account reset." (`role="status"`).
+- Not built: the "Graduate to real money" card (`learn_graduation` is a later task). No
+  order ticket here: practice orders are placed from the Guided trade flow (§10.6, N3).
+- Invented copy (not above): the create-state sentence and "Start practising", the amount
+  hint and error, "Started with {x}", the two card titles and empty lines, the reset lead,
+  "Don't reset", "Practice account reset.", the order summary format, the Cancel label and
+  the fill announcement text after "Practice order filled:".
 
 ### 10.8 Journal (`/journal`)
 

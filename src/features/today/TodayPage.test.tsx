@@ -43,6 +43,8 @@ vi.mock("../../lib/ipc", () => ({
   getInstrument: vi.fn(),
   getResearch: vi.fn(),
   learnGlossary: vi.fn(() => Promise.resolve([])),
+  paperGetAccount: vi.fn(),
+  paperGetPositions: vi.fn(),
 }));
 
 const ACCOUNT = 19816;
@@ -484,15 +486,60 @@ describe("TodayPage", () => {
     expect(screen.getByTestId("health-title")).toHaveTextContent("Needs your attention");
   });
 
-  it("practice money: never reads or shows the real account's holdings", async () => {
+  it("practice money without a practice account: empty, never the real account", async () => {
     happyPath();
     useModeStore.getState().setState({ ...GUIDED_REAL, money: "practice" });
     vi.mocked(ipc.planHealth).mockResolvedValue(
       health({ status: "unknown", reasons: [], mix: null, money: "practice" }),
     );
+    vi.mocked(ipc.paperGetAccount).mockResolvedValue(null);
+    vi.mocked(ipc.paperGetPositions).mockResolvedValue([]);
     renderPage();
 
     expect(await screen.findByText(TODAY_COPY.holdings.empty)).toBeInTheDocument();
+    expect(ipc.getPositions).not.toHaveBeenCalled();
+    expect(ipc.getBalances).not.toHaveBeenCalled();
+  });
+
+  it("practice money: holdings come from the paper account (N2-03)", async () => {
+    happyPath();
+    useModeStore.getState().setState({ ...GUIDED_REAL, money: "practice" });
+    vi.mocked(ipc.planHealth).mockResolvedValue(
+      health({ status: "unknown", reasons: [], mix: null, money: "practice" }),
+    );
+    vi.mocked(ipc.paperGetAccount).mockResolvedValue({
+      id: "pa-1",
+      startingCash: "10000",
+      cash: "8000",
+      equity: "10000",
+      marketValue: "2000",
+      createdAt: "2026-12-10T15:00:00Z",
+      resetCount: 0,
+    });
+    vi.mocked(ipc.paperGetPositions).mockResolvedValue([
+      {
+        instrumentId: AAPL_ID,
+        symbol: "AAPL",
+        name: "Apple Inc.",
+        quantity: "10",
+        avgPrice: "190",
+        costBasis: "1900",
+        lastPrice: "200",
+        marketValue: "2000",
+        unrealizedPnl: "100",
+        unrealizedPnlPct: "5.26",
+      },
+    ]);
+    renderPage();
+
+    const holdings = card(TODAY_COPY.holdings.title);
+    const row = await within(holdings).findByRole("row", { name: /Apple Inc\./ });
+    expect(within(row).getByText("$2,000.00")).toBeInTheDocument();
+    expect(within(row).getByText("+$100.00")).toBeInTheDocument();
+    expect(within(row).getByText("(+5.26%)")).toBeInTheDocument();
+    // 2,000 of 10,000 equity; above the plan's limit for a single company.
+    expect(within(row).getByText("20.0%")).toBeInTheDocument();
+    expect(within(row).getByText(TODAY_COPY.holdings.overLimit)).toBeInTheDocument();
     expect(ipc.getPositions).not.toHaveBeenCalled();
     expect(ipc.getBalances).not.toHaveBeenCalled();
   });

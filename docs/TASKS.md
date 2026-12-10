@@ -778,7 +778,7 @@ rule 8; TESTING.md §7).
 - **Done when**: `/welcome` runs the 4 steps with exact copy; "Skip for now" leads to
   Today with the "Finish your plan" card; `/plan` edits, saves drafts, accepts and lists
   versions; field errors from Rust land on their fields. Step 4 (practice or real) landed
-  with N2-03 (`MoneyStep`); the practice amount input waits for the paper commands.
+  with N2-03 (`MoneyStep`), including the practice amount input (`paper_create_account`).
 
 #### N1-09 Today screen (no AI)
 - **Depends on**: N1-04, N1-05, N1-07
