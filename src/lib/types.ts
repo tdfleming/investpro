@@ -1238,3 +1238,159 @@ export type InstructionResult = {
   rejection?: { reason: string; description: string };
   requestId?: string;
 };
+
+// ---------------------------------------------------------------------------------------
+// Novice redesign, static content (N1-05): commands/learn.rs, commands/guided.rs
+// ---------------------------------------------------------------------------------------
+
+/** One glossary entry (IPC.md `learn_glossary`; Rust `learn::GlossaryTerm`). */
+export type GlossaryTerm = {
+  /** Stable kebab-case id, e.g. "pe-ratio". */
+  id: string;
+  /** Display name, e.g. "P/E ratio". */
+  term: string;
+  /** One or two sentences, shown in the `Term` tooltip. */
+  short: string;
+  long: string;
+  /** Linked lesson (N6), when there is one. */
+  lessonId?: string;
+};
+
+/** One row of the shipped broad-fund list (IPC.md `guided_broad_funds`). */
+export type BroadFund = {
+  symbol: string;
+  /** null when ClearStreet didn't resolve the symbol (Rust logs it). */
+  instrumentId: string | null;
+  name: string;
+  /** Shown after "Broad fund: " / "What it is: " (UI_SPEC §10.3, §10.5). */
+  whatItIs: string;
+};
+
+// --- Novice redesign: mode (IPC.md § Novice redesign, commands/mode.rs; N1-03) ---
+
+export type Mode = "guided" | "pro";
+export type Money = "practice" | "real";
+
+/** IPC.md `ModeState`; also the `mode-changed` payload. */
+export type ModeState = {
+  mode: Mode;
+  /** Always "real" when `mode` is "pro". */
+  money: Money;
+  /** RFC 3339, last successful `mode_set_pro`. */
+  proUnlockedAt?: string;
+  /** Plan accepted && Pro check passed. */
+  canTurnOnPro: boolean;
+  proBlockers: ("plan_not_accepted" | "check_not_passed")[];
+  /** Bumped by every committed change in this app run; the store ignores older replies. */
+  epoch: number;
+};
+
+export type ProCheckQuestion = {
+  id: string;
+  text: string;
+  options: { id: string; text: string }[];
+};
+
+export type ProCheckQuestions = { questions: ProCheckQuestion[] };
+
+export type ProCheckResult = {
+  passed: boolean;
+  /** Ids of the questions that need another look. */
+  wrong: string[];
+};
+
+// ---------------------------------------------------------------------------------------
+// Novice redesign, profile and plan (N1-04): commands/profile.rs, commands/plan.rs
+// ---------------------------------------------------------------------------------------
+
+export type InvestorGoal = "retirement" | "house" | "growth" | "learning" | "other";
+
+export type InvestorProfile = {
+  goals: InvestorGoal[];
+  /** 1–50; the About you screen maps its three choices to 2 / 7 / 15. */
+  horizonYears: number;
+  experience: "none" | "some" | "experienced";
+  /** "If your investments fell 20% in a month, what would you do?" */
+  drop20Reaction: "sell_all" | "sell_some" | "hold" | "buy_more";
+  /**
+   * Question id → answer id, from `src-tauri/resources/risk_questions.json`. As built:
+   * one question, `priority` → `avoid_losses` | `balance` | `growth`.
+   */
+  riskAnswers: Record<string, string>;
+  /** 0–100, computed in Rust from the answers (never sent by the UI). */
+  riskScore: number;
+  hasEmergencyFund: boolean;
+  hasHighInterestDebt: boolean;
+  updatedAt: string;
+};
+export type InvestorProfileInput = Omit<InvestorProfile, "riskScore" | "updatedAt">;
+
+/** Percent decimal strings; the three add up to "100". */
+export type TargetMix = { corePct: string; companiesPct: string; cashPct: string };
+export type GuidedLimits = {
+  /** Default "10", bounds 2–20. */
+  positionLimitPct: string;
+  /** Default "35", bounds positionLimitPct–35. */
+  hardCeilingPct: string;
+  /** Default "20", bounds 5–20. */
+  coolOffOverPct: string;
+  /** Default "5", bounds 2–15. */
+  driftBandPct: string;
+};
+export type PlanWontDo = "margin" | "shorts" | "options" | "day_trading" | "otc";
+export type PlanInput = {
+  /** 1–80 characters. */
+  title: string;
+  /** Plain-English policy, ≤ 4,000 characters (restricted markdown, UI_SPEC §10.12). */
+  summary: string;
+  targetMix: TargetMix;
+  limits: GuidedLimits;
+  reviewEvery: "month" | "quarter";
+  wontDo: PlanWontDo[];
+  source: "template" | "coach" | "user";
+};
+export type PlanVersion = PlanInput & {
+  version: number;
+  status: "draft" | "accepted" | "superseded";
+  createdAt: string;
+  acceptedAt?: string;
+};
+export type PlanVersionSummary = Pick<
+  PlanVersion,
+  "version" | "status" | "title" | "createdAt" | "acceptedAt"
+>;
+/** `plan_get` result. */
+export type CurrentPlans = { accepted: PlanVersion | null; draft: PlanVersion | null };
+
+export type PlanHealthReasonKind =
+  | "drift"
+  | "position_over_limit"
+  | "cash_low"
+  | "cash_high"
+  | "big_move"
+  | "earnings_soon"
+  | "unknown_order"
+  | "key_expiring"
+  | "history_short";
+export type PlanHealthReason = {
+  kind: PlanHealthReasonKind;
+  severity: "info" | "warn";
+  instrumentId?: string;
+  symbol?: string;
+  /**
+   * Phrased by UI_SPEC §10.3. As built: drift `{ bucket: 'core'|'companies', nowPct,
+   * targetPct, bandPct }`; cash_low / cash_high `{ nowPct, targetPct, bandPct }`;
+   * position_over_limit `{ weightPct, limitPct, ceilingPct }`; big_move `{ changePct }`;
+   * unknown_order `{ count }`; key_expiring `{ days }`; history_short `{ days }`.
+   */
+  figures: Record<string, string>;
+};
+export type PlanHealth = {
+  at: string;
+  status: "on_track" | "slightly_off" | "needs_attention" | "no_plan" | "unknown";
+  /** Most important first. */
+  reasons: PlanHealthReason[];
+  /** Current mix, from positions; null when the holdings couldn't be read. */
+  mix: { corePct: string; companiesPct: string; cashPct: string } | null;
+  money: Money;
+};

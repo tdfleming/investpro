@@ -716,6 +716,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn n9_practice_blocks_real_submit() {
+        use crate::mode::Money;
+        use crate::safety::money::PRACTICE_MONEY_MESSAGE;
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        // Either half of the gate refuses: the live switch...
+        h.live.money_gate().set(Money::Practice);
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("practice");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        // ...and the token store.
+        h.live.money_gate().set(Money::Real);
+        h.previews.money_gate().set(Money::Practice);
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("practice");
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.submits().is_empty(), "nothing sent");
+
+        // Practice switched on while the submit dialog is open: nothing is sent.
+        h.previews.money_gate().set(Money::Real);
+        struct PracticeThenConfirm(Arc<LiveTrading>, Arc<PreviewStore>);
+        impl ConfirmDialog for PracticeThenConfirm {
+            fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+                self.0.money_gate().set(Money::Practice);
+                self.1.money_gate().set(Money::Practice);
+                true
+            }
+        }
+        let err = h
+            .submit(
+                Arc::new(PracticeThenConfirm(h.live.clone(), h.previews.clone())),
+                &res.token,
+            )
+            .await
+            .expect_err("practice meanwhile");
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(h.api.submits().is_empty(), "nothing sent");
+    }
+
+    #[tokio::test]
     async fn s2_submit_blocked_when_live_is_on_for_another_account() {
         let h = Harness::new(FakeApi::new(), true).await;
         let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;

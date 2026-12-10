@@ -474,6 +474,15 @@ impl Session {
         }
     }
 
+    /// The key's JWT `exp` while connected (plan health's `key_expiring`, N1-04).
+    pub fn key_expires_at(&self) -> Option<DateTime<Utc>> {
+        let inner = self.inner.read().ok()?;
+        match inner.state {
+            SessionState::Connected { .. } => inner.key_expires_at,
+            _ => None,
+        }
+    }
+
     /// The HTTP client's 401 hook: a connected session becomes `Expired`.
     pub fn on_unauthorized(&self) {
         let was_connected = matches!(

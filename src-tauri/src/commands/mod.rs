@@ -4,11 +4,17 @@
 pub mod accounts;
 pub mod alerts;
 pub mod app;
+pub mod guided;
+pub mod history;
 pub mod instructions;
+pub mod learn;
 pub mod live;
 pub mod market;
+pub mod mode;
 pub mod omni;
 pub mod orders;
+pub mod plan;
+pub mod profile;
 pub mod research;
 pub mod screeners;
 pub mod session;

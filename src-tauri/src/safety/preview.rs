@@ -10,7 +10,8 @@
 //! Tokens are single-use and expire 60 s after the preview (a timer emits
 //! `preview-invalidated {reason:'expired'}`), when a newer preview replaces them
 //! (`reason:'edited'`), and on any session change away from the account (account switch,
-//! 401, key removed or replaced; `reason:'expired'`). Expiry uses `tokio::time`, so tests
+//! 401, key removed or replaced; `reason:'expired'`), and on every Guided/Pro or
+//! Practice/Real change (`reason:'mode_changed'`, `mode.rs`, SAFETY.md §9.1). Expiry uses `tokio::time`, so tests
 //! drive it with a paused clock. A preview still in flight when the tokens are dropped is
 //! not stored ("Session changed. Preview again.", via the store's generation counter), and
 //! no preview starts while a pasted key is being validated.
@@ -46,6 +47,7 @@ use crate::pollers::orders::fetch_open_orders;
 use crate::pollers::quotes::fetch_snapshots;
 use crate::safety::audit;
 use crate::safety::live::KEY_CHECK_MESSAGE;
+use crate::safety::money::MoneyGate;
 use crate::session::SessionState;
 
 /// S-6: a preview token lives this long.
@@ -162,6 +164,8 @@ pub struct PreviewResult {
 pub enum InvalidationReason {
     Expired,
     Edited,
+    /// A Guided/Pro or Practice/Real change (SAFETY.md §9.1, `mode.rs`).
+    ModeChanged,
 }
 
 /// Payload of `preview-invalidated` (IPC.md § Events).
@@ -266,6 +270,9 @@ pub struct PreviewStore {
     inner: Arc<Mutex<StoreInner>>,
     emit: InvalidatedEmitter,
     ttl: Duration,
+    /// Practice money (N-9): no preview starts or is stored and no token is used while
+    /// closed. Shared with [`LiveTrading`](super::live::LiveTrading).
+    money: Arc<MoneyGate>,
 }
 
 fn lock(inner: &Mutex<StoreInner>) -> MutexGuard<'_, StoreInner> {
@@ -279,12 +286,18 @@ fn expired() -> AppError {
 }
 
 impl PreviewStore {
-    pub fn new(emit: InvalidatedEmitter) -> Self {
+    pub fn new(emit: InvalidatedEmitter, money: Arc<MoneyGate>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(StoreInner::default())),
             emit,
             ttl: PREVIEW_TTL,
+            money,
         }
+    }
+
+    /// The practice-money gate this store checks (set by the mode service).
+    pub fn money_gate(&self) -> &Arc<MoneyGate> {
+        &self.money
     }
 
     fn emit_all(&self, events: Vec<PreviewInvalidated>) {
@@ -308,6 +321,7 @@ impl PreviewStore {
     /// Called when a preview starts: `blocked` while a pasted key is being validated,
     /// else the current generation, to pass to [`Self::insert_if_current`].
     pub fn begin_preview(&self) -> Result<u64, AppError> {
+        self.money.require_real()?;
         let inner = lock(&self.inner);
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
@@ -326,6 +340,7 @@ impl PreviewStore {
     ) -> Result<Arc<StoredBatch>, AppError> {
         let batch = self.new_batch(account_id, orders);
         let replaced = {
+            self.money.require_real()?;
             let mut inner = lock(&self.inner);
             if inner.key_check {
                 return Err(AppError::blocked(KEY_CHECK_MESSAGE));
@@ -413,6 +428,7 @@ impl PreviewStore {
     /// dialog for it. Every failure is `blocked` "Preview expired. Preview again." (or
     /// "already waiting" for a concurrent submit).
     pub fn begin_submit(&self, token: &str, account_id: i64) -> Result<Arc<StoredBatch>, AppError> {
+        self.money.require_real()?;
         let mut inner = lock(&self.inner);
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
@@ -443,6 +459,7 @@ impl PreviewStore {
     /// After the confirm button: removes the token (single use, S-6) and returns its
     /// batch. Fails if it expired, was replaced or invalidated while the dialog was open.
     pub fn consume(&self, token: &str, account_id: i64) -> Result<Arc<StoredBatch>, AppError> {
+        self.money.require_real()?;
         let mut inner = lock(&self.inner);
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
@@ -468,6 +485,7 @@ impl PreviewStore {
     /// "Session changed. Preview again." if a session change dropped the tokens since
     /// `generation` ([`Self::begin_preview`]) was taken.
     pub fn require_current(&self, generation: u64) -> Result<(), AppError> {
+        self.money.require_real()?;
         let inner = lock(&self.inner);
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
@@ -1138,9 +1156,11 @@ pub(crate) mod test_support {
     pub fn store() -> (Arc<PreviewStore>, Arc<Mutex<Vec<PreviewInvalidated>>>) {
         let seen = Arc::new(Mutex::new(vec![]));
         let s = seen.clone();
-        let store = Arc::new(PreviewStore::new(Arc::new(move |e| {
-            s.lock().expect("lock").push(e.clone())
-        })));
+        let store = Arc::new(PreviewStore::new(
+            Arc::new(move |e| s.lock().expect("lock").push(e.clone())),
+            // Real money: the S-tests exercise the gate as Pro / Guided Real.
+            Arc::new(MoneyGate::open()),
+        ));
         (store, seen)
     }
 }
@@ -1190,6 +1210,35 @@ mod tests {
             PreviewEntry::Ready(r) => r,
             PreviewEntry::Rejected(r) => panic!("rejected: {r:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn n9_practice_blocks_real_preview() {
+        use crate::mode::Money;
+        use crate::safety::money::PRACTICE_MONEY_MESSAGE;
+        let api = FakeApi::new();
+        let (store, _) = store();
+        store.money_gate().set(Money::Practice);
+        let err = preview(&api, &store, &[draft("d1", "AAPL", Side::Buy, "1")])
+            .await
+            .expect_err("practice");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(api.calls().is_empty(), "nothing asked of ClearStreet");
+        assert!(store.is_empty());
+
+        // Switched to Practice while the preview was in flight: nothing is stored.
+        store.money_gate().set(Money::Real);
+        let generation = store.begin_preview().expect("real");
+        store.money_gate().set(Money::Practice);
+        assert_eq!(
+            store
+                .insert_if_current(generation, ACCOUNT, vec![])
+                .expect_err("practice")
+                .message,
+            PRACTICE_MONEY_MESSAGE
+        );
+        assert!(store.is_empty());
     }
 
     #[tokio::test]

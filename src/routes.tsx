@@ -6,14 +6,20 @@ import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
 import { MarketsPage } from "./features/markets/MarketsPage";
+import { GuidedPlaceholder } from "./features/shell/GuidedPlaceholder";
+import { useGuidedPractice, useMode } from "./features/shell/modeStore";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
 import { OptionsPage } from "./features/options/OptionsPage";
 import { OrdersPage } from "./features/orders/OrdersPage";
+import { PlanPage } from "./features/plan/PlanPage";
 import { ResearchPage } from "./features/research/ResearchPage";
 import { ScreenerPage } from "./features/screener/ScreenerPage";
+import { ProCheck } from "./features/settings/ProCheck";
 import { SettingsPage } from "./features/settings/SettingsPage";
+import { TodayPage } from "./features/today/TodayPage";
 import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
+import { WelcomePage } from "./features/welcome/WelcomePage";
 
 // Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
 // production builds, so this lazy import (and the gallery code) is dropped from the bundle.
@@ -21,7 +27,64 @@ const ComponentGallery = import.meta.env.DEV
   ? lazy(() => import("./features/dev/ComponentGallery"))
   : null;
 
+/**
+ * Guided routes (UI_SPEC §10.3). Pro-only paths are not declared, so they fall through to
+ * `/today`. Placeholders stand in for the screens later N-tasks build.
+ */
+function guidedShellRoutes(practice: boolean) {
+  return (
+    <>
+      <Route path="/" element={<Navigate to="/today" replace />} />
+      <Route path="/today" element={<TodayPage />} />
+      <Route path="/discover" element={<GuidedPlaceholder title="Discover" />} />
+      <Route path="/holdings" element={<GuidedPlaceholder title="Holdings" />} />
+      <Route path="/trade" element={<GuidedPlaceholder title="Trade" />} />
+      <Route path="/trade/:instrumentId" element={<GuidedPlaceholder title="Trade" />} />
+      <Route path="/journal" element={<GuidedPlaceholder title="Journal" />} />
+      <Route path="/learn" element={<GuidedPlaceholder title="Learn" />} />
+      <Route path="/learn/:lessonId" element={<GuidedPlaceholder title="Learn" />} />
+      <Route
+        path="/practice"
+        element={
+          practice ? <GuidedPlaceholder title="Practice" /> : <Navigate to="/today" replace />
+        }
+      />
+      <Route path="/plan" element={<PlanPage />} />
+      <Route path="/welcome" element={<WelcomePage />} />
+      <Route path="/coach/consent" element={<GuidedPlaceholder title="Coach" />} />
+      <Route path="/settings/pro-check" element={<ProCheck />} />
+      <Route path="/instrument/:id" element={<InstrumentPage />} />
+      <Route path="/settings" element={<SettingsPage />} />
+    </>
+  );
+}
+
+/** Pro routes (UI_SPEC §4): the 0.1.2 app. Guided-only paths fall through to `/portfolio`. */
+function proShellRoutes() {
+  return (
+    <>
+      <Route path="/" element={<Navigate to="/portfolio" replace />} />
+      <Route path="/portfolio" element={<PortfolioPage />} />
+      <Route path="/orders" element={<OrdersPage />} />
+      <Route path="/markets" element={<MarketsPage />} />
+      <Route path="/instrument/:id" element={<InstrumentPage />} />
+      <Route path="/watchlists" element={<WatchlistsPage />} />
+      <Route path="/watchlists/:id" element={<WatchlistsPage />} />
+      <Route path="/screeners" element={<ScreenerPage />} />
+      <Route path="/screeners/:id" element={<ScreenerPage />} />
+      <Route path="/options" element={<OptionsPage />} />
+      <Route path="/options/:underlyingId" element={<ChainPage />} />
+      <Route path="/research" element={<ResearchPage />} />
+      <Route path="/research/:id" element={<ResearchPage />} />
+      <Route path="/alerts" element={<AlertsPage />} />
+      <Route path="/settings" element={<SettingsPage />} />
+    </>
+  );
+}
+
 export function AppRoutes() {
+  const guided = useMode() === "guided";
+  const practice = useGuidedPractice();
   return (
     <Routes>
       <Route path="/connect" element={<ConnectPage />} />
@@ -38,25 +101,9 @@ export function AppRoutes() {
         />
       )}
 
-      <Route element={<Shell />}>
-        <Route path="/" element={<Navigate to="/portfolio" replace />} />
-        <Route path="/portfolio" element={<PortfolioPage />} />
-        <Route path="/orders" element={<OrdersPage />} />
-        <Route path="/markets" element={<MarketsPage />} />
-        <Route path="/instrument/:id" element={<InstrumentPage />} />
-        <Route path="/watchlists" element={<WatchlistsPage />} />
-        <Route path="/watchlists/:id" element={<WatchlistsPage />} />
-        <Route path="/screeners" element={<ScreenerPage />} />
-        <Route path="/screeners/:id" element={<ScreenerPage />} />
-        <Route path="/options" element={<OptionsPage />} />
-        <Route path="/options/:underlyingId" element={<ChainPage />} />
-        <Route path="/research" element={<ResearchPage />} />
-        <Route path="/research/:id" element={<ResearchPage />} />
-        <Route path="/alerts" element={<AlertsPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-      </Route>
+      <Route element={<Shell />}>{guided ? guidedShellRoutes(practice) : proShellRoutes()}</Route>
 
-      <Route path="*" element={<Navigate to="/portfolio" replace />} />
+      <Route path="*" element={<Navigate to={guided ? "/today" : "/portfolio"} replace />} />
     </Routes>
   );
 }

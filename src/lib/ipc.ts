@@ -58,6 +58,18 @@ import type {
   Research,
   ResearchKind,
   ResearchPage,
+  BroadFund,
+  GlossaryTerm,
+} from "./types";
+import type { ModeState, Money, ProCheckQuestions, ProCheckResult } from "./types";
+import type {
+  CurrentPlans,
+  InvestorProfile,
+  InvestorProfileInput,
+  PlanHealth,
+  PlanInput,
+  PlanVersion,
+  PlanVersionSummary,
 } from "./types";
 
 /**
@@ -308,6 +320,18 @@ export const getOptionPositions = () => invoke<OptionPositions>("get_option_posi
 export const submitOptionInstruction = (req: InstructionRequest) =>
   invoke<InstructionResult>("submit_option_instruction", { req });
 
+// commands/history.rs (N1-06; local daily closes, no API call)
+export type DailyCloseRow = {
+  /** New York trading date, YYYY-MM-DD. */
+  date: string;
+  /** Decimal string; never parse to a number. */
+  close: string;
+  source: "last_trade" | "previous_close";
+};
+/** Recorded closes for the last `days` New York calendar days (1–400, default 30), oldest first. */
+export const getDailyCloses = (instrumentId: string, days?: number) =>
+  invoke<DailyCloseRow[]>("get_daily_closes", { instrumentId, days });
+
 // commands/updates.rs (P7-01; prod build only, mock/dev builds reject with `blocked`)
 export type UpdateCheck = {
   available: boolean;
@@ -332,3 +356,56 @@ export const installUpdate = (version: string) => invoke<void>("install_update",
  * offered, or null. No network call; always null in mock builds.
  */
 export const getAvailableUpdate = () => invoke<UpdateCheck | null>("get_available_update");
+
+// commands/learn.rs (N1: glossary; static, shipped with the app, no API call)
+export const learnGlossary = () => invoke<GlossaryTerm[]>("learn_glossary");
+
+// commands/guided.rs (N1-05: broad funds only). Read-only.
+/** The shipped broad-fund list; Rust resolves instrument ids once per run (null = unknown). */
+export const guidedBroadFunds = () => invoke<BroadFund[]>("guided_broad_funds");
+// commands/mode.rs (N1-03; SAFETY.md §9.1, N-8)
+/** Current Guided/Pro mode and Practice/Real money. */
+export const modeGet = () => invoke<ModeState>("mode_get");
+/**
+ * Rust checks the plan is accepted and the Pro check passed (else `blocked` with the N-8
+ * message), then raises the native "Turn on Pro mode?" dialog (safe → `cancelled_by_user`).
+ * Every change turns live trading off and drops preview tokens; `mode-changed` follows.
+ */
+export const modeSetPro = () => invoke<ModeState>("mode_set_pro");
+/** Back to Guided mode: no dialog; money returns to the last Guided money. */
+export const modeSetGuided = () => invoke<ModeState>("mode_set_guided");
+/**
+ * Guided only (Pro → `blocked`). "real" raises the native "Use real money?" dialog
+ * (safe → `cancelled_by_user`); "practice" needs none.
+ */
+export const modeSetMoney = (money: Money) => invoke<ModeState>("mode_set_money", { money });
+/** The static Pro mode check questions (no answers). */
+export const modeProCheckQuestions = () => invoke<ProCheckQuestions>("mode_pro_check_questions");
+/** Grades the answers (question id → option id); a pass is stored in Rust. */
+export const modeProCheckSubmit = (answers: Record<string, string>) =>
+  invoke<ProCheckResult>("mode_pro_check_submit", { answers });
+
+// commands/profile.rs (N1-04). Local only; never touches an order.
+/** The saved "About you" profile, or null. */
+export const profileGet = () => invoke<InvestorProfile | null>("profile_get");
+/** Validates in Rust (`validation`, `details` keyed by field) and computes `riskScore`. */
+export const profileSave = (profile: InvestorProfileInput) =>
+  invoke<InvestorProfile>("profile_save", { profile });
+
+// commands/plan.rs (N1-04). Plans never move money (no dialog).
+export const planGet = () => invoke<CurrentPlans>("plan_get");
+/** Newest first. */
+export const planListVersions = () => invoke<PlanVersionSummary[]>("plan_list_versions");
+/** Rules-based starter plan; `blocked` "Answer the About you questions first." without a profile. */
+export const planTemplate = () => invoke<PlanInput>("plan_template");
+/** Replaces the current draft. Bounds checked in Rust (`details` keys like `limits.hardCeilingPct`). */
+export const planSaveDraft = (plan: PlanInput) => invoke<PlanVersion>("plan_save_draft", { plan });
+/**
+ * Draft → accepted; the previous accepted → superseded. Rust emits `plan-health` after.
+ * `createdAt` is the draft's `createdAt` as shown: a draft saved again since is `blocked`
+ * "Your draft changed. Review it and accept again."
+ */
+export const planAccept = (version: number, createdAt: string) =>
+  invoke<PlanVersion>("plan_accept", { version, createdAt });
+/** Rules-based plan health (no AI) for the current money. */
+export const planHealth = () => invoke<PlanHealth>("plan_health");

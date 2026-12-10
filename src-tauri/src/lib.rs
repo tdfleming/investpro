@@ -8,8 +8,12 @@ pub mod economic_calendar;
 pub mod error;
 pub mod expiry;
 pub mod exposure;
+pub mod guided;
+pub mod history;
 pub mod keystore;
+pub mod learn;
 pub mod logging;
+pub mod mode;
 pub mod omni;
 pub mod option_chain;
 pub mod orders;
@@ -91,6 +95,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    // Practice-money gate (SAFETY.md N-9): shared by the live switch and the preview store,
+    // closed (practice) until the mode service below loads the persisted money.
+    let money_gate = Arc::new(safety::money::MoneyGate::closed());
+
     // Live trading: off at every start, memory only (SAFETY.md S-3, §7).
     let live_handle = handle.clone();
     let audit_db = db.clone();
@@ -111,18 +119,37 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
         }),
+        money_gate.clone(),
     ));
 
     // Preview tokens (SAFETY.md S-6): expire after 60 s, on a newer preview, and on any
     // session change away from the account.
     let preview_handle = handle.clone();
-    let previews = Arc::new(PreviewStore::new(Arc::new(move |event| {
-        if let Err(e) = preview_handle.emit("preview-invalidated", event) {
-            tracing::warn!(error = %e, "couldn't emit preview-invalidated");
-        }
-    })));
+    let previews = Arc::new(PreviewStore::new(
+        Arc::new(move |event| {
+            if let Err(e) = preview_handle.emit("preview-invalidated", event) {
+                tracing::warn!(error = %e, "couldn't emit preview-invalidated");
+            }
+        }),
+        money_gate,
+    ));
 
     let replaces = Arc::new(ReplaceStore::new());
+
+    // Guided/Pro and Practice/Real (SAFETY.md §9.1, N-8): persisted in `kv`; first run is
+    // Guided + Practice. Every change forces live trading off and drops every token.
+    let mode_handle = handle.clone();
+    let mode = Arc::new(mode::ModeService::load(
+        db.clone(),
+        live.clone(),
+        previews.clone(),
+        replaces.clone(),
+        Arc::new(move |state| {
+            if let Err(e) = mode_handle.emit_to("main", "mode-changed", state) {
+                tracing::warn!(error = %e, "couldn't emit mode-changed");
+            }
+        }),
+    )?);
 
     // Omni response poller (P4-02): polls responses started by `omni_send`. Its events go
     // to the main window only (the chart window has no use for them). It is scoped to the
@@ -333,9 +360,58 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     ));
 
+    // Broad-fund list with ids resolved once per run (plan health, `guided_broad_funds`).
+    let broad_funds = Arc::new(learn::BroadFunds::new());
+    // Daily closes recorder (N1-06): once per trading day after 16:15 New York time (or
+    // at the next start), one chunked snapshot read into `daily_closes`. Fed by the
+    // portfolio poller (only while connected). Read-only. Extra ids: the broad-fund ids
+    // that resolved, from the cache only (no lookups of its own); practice holdings join
+    // in N2.
+    let closes = Arc::new(history::DailyCloseRecorder::new(
+        api.clone(),
+        db.clone(),
+        history::broad_fund_extra_ids(broad_funds.clone()),
+        Arc::new(chrono::Utc::now),
+    ));
+    // Plan health (N1-04): rules-based, read-only; `plan-health` only when it changes,
+    // after `plan_accept` and after every mode change. The current money comes from the
+    // mode service (single source of truth). Weak: the mode service holds this service
+    // through its after-change hook; if it is gone, practice (the restrictive default).
+    let (expiry_session, selected_session) = (session.clone(), session.clone());
+    let money_mode = Arc::downgrade(&mode);
+    let plan_health = Arc::new(guided::health::HealthService::new(
+        db.clone(),
+        api.clone(),
+        broad_funds.clone(),
+        Arc::new(move || {
+            money_mode
+                .upgrade()
+                .map_or(mode::Money::Practice, |m| m.current().1)
+        }),
+        Arc::new(move || expiry_session.key_expires_at()),
+        Arc::new(move || selected_session.selected_account_id()),
+    ));
+    let health_handle = handle.clone();
+    let health_emit: pollers::portfolio::PlanHealthEmitter = Arc::new(move |health| {
+        if let Err(e) = health_handle.emit("plan-health", health) {
+            tracing::warn!(error = %e, "couldn't emit plan-health");
+        }
+    });
+    // Mode change → plan health for the new money, emitted after `mode-changed`.
+    let (mode_health, mode_health_emit) = (plan_health.clone(), health_emit.clone());
+    mode.set_after_change(Arc::new(move |_state| {
+        let (health, emit) = (mode_health.clone(), mode_health_emit.clone());
+        Box::pin(async move {
+            if let Some(h) = health.after_mode_change(chrono::Utc::now()).await {
+                emit(&h);
+            }
+        })
+    }));
+
     let portfolio_session = session.clone();
     let portfolio_alerts = alerts.clone();
     let portfolio_pause = alert_pause.clone();
+    let portfolio_health = plan_health.clone();
     pollers::portfolio::register_portfolio_poller(
         &pollers,
         api.clone(),
@@ -344,9 +420,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             portfolio_pause.poll_succeeded(std::time::Instant::now());
             portfolio_alerts.on_positions(update.account_id, &update.positions);
             expiry.on_positions(update.account_id, &update.positions);
+            closes.on_positions(&update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }
+            let (health, emit, update) = (
+                portfolio_health.clone(),
+                health_emit.clone(),
+                update.clone(),
+            );
+            tauri::async_runtime::spawn(async move {
+                pollers::portfolio::plan_health_after_poll(&health, &update, &emit).await;
+            });
         }),
     );
 
@@ -411,6 +496,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         alerts,
         alert_pause,
         news_links: Arc::new(research::NewsLinks::new()),
+        broad_funds,
+        mode,
+        plan_health,
         uses_key_file,
     });
     Ok(())
@@ -559,9 +647,26 @@ pub fn run() {
             commands::instructions::list_option_instructions,
             commands::instructions::get_option_positions,
             commands::instructions::submit_option_instruction,
+            commands::history::get_daily_closes,
             commands::updates::check_for_update,
             commands::updates::install_update,
             commands::updates::get_available_update,
+            commands::learn::learn_glossary,
+            commands::guided::guided_broad_funds,
+            commands::mode::mode_get,
+            commands::mode::mode_set_pro,
+            commands::mode::mode_set_guided,
+            commands::mode::mode_set_money,
+            commands::mode::mode_pro_check_questions,
+            commands::mode::mode_pro_check_submit,
+            commands::profile::profile_get,
+            commands::profile::profile_save,
+            commands::plan::plan_get,
+            commands::plan::plan_list_versions,
+            commands::plan::plan_template,
+            commands::plan::plan_save_draft,
+            commands::plan::plan_accept,
+            commands::plan::plan_health,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

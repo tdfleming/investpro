@@ -302,6 +302,13 @@ impl ReplaceStore {
         }
     }
 
+    /// Drops the token, if any (a Guided/Pro or Practice/Real change, SAFETY.md §9.1).
+    /// The token is also tied to the [`PreviewStore`] generation, which the same change
+    /// bumps, so this is belt and braces.
+    pub fn clear(&self) {
+        self.lock().slot = None;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lock().slot.is_none()
     }
@@ -879,6 +886,28 @@ mod tests {
 
     fn yes() -> Arc<FakeDialog> {
         Arc::new(FakeDialog::answers([true]))
+    }
+
+    #[tokio::test]
+    async fn n9_practice_blocks_real_replace() {
+        use crate::mode::Money;
+        use crate::safety::money::PRACTICE_MONEY_MESSAGE;
+        let h = H::new(
+            FakeApi::new().with_open_orders(vec![limit_order("NEW")]),
+            true,
+        )
+        .await;
+        // A token from before the switch to Practice can't be used either.
+        let p = h.preview(change_price("49")).await.expect("preview");
+        h.previews.money_gate().set(Money::Practice);
+        let err = h.preview(change_price("50")).await.expect_err("practice");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        let d = yes();
+        let err = h.submit(d.clone(), &p.token).await.expect_err("practice");
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(d.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.mutations().is_empty(), "nothing sent");
     }
 
     #[tokio::test]

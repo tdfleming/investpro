@@ -4,6 +4,9 @@
 //! open and every 5 min while it is closed (the hub's `set_market_open` switches pace),
 //! and emits `position-update`. Switching accounts calls `PollerHub::trigger_all()` so the
 //! next poll runs at once for the new account.
+//!
+//! N1-04: after each poll, [`plan_health_after_poll`] recomputes plan health (real money
+//! only) and emits `plan-health` only when it changed (IPC.md § Events).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +18,7 @@ use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{AccountBalances, Position};
 use crate::commands::accounts::{fetch_balances, fetch_positions};
 use crate::error::AppError;
+use crate::guided::health::{HealthService, PlanHealth};
 use crate::pollers::{Intervals, PollFn, PollerHub, PollerKind};
 
 /// 10 s open / 5 min closed (PLAN.md §11 allows 5–10 s; the user chose 10 s to halve
@@ -66,6 +70,34 @@ pub async fn poll_once(
         positions,
     });
     Ok(())
+}
+
+pub type PlanHealthEmitter = Arc<dyn Fn(&PlanHealth) + Send + Sync>;
+
+/// Run after each `position-update`: recomputes plan health from the poll's balances and
+/// positions and emits `plan-health` only when it changed (and only for real money; the
+/// paper engine emits for practice, N2). Errors are logged, never surfaced: the
+/// `plan_health` command still answers on demand.
+pub async fn plan_health_after_poll(
+    service: &HealthService,
+    update: &PositionUpdateEvent,
+    emit: &PlanHealthEmitter,
+) {
+    match service
+        .after_poll(
+            update.account_id,
+            update.balances.clone(),
+            update.positions.clone(),
+            Utc::now(),
+        )
+        .await
+    {
+        Ok(Some(health)) => emit(&health),
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!(kind = ?e.kind, error = %e.message, "plan health after a portfolio poll failed")
+        }
+    }
 }
 
 /// Registers the portfolio poller on `hub`.
@@ -341,6 +373,112 @@ mod tests {
         });
         poll_once(&api, &switching, &emit).await.expect("ok");
         assert_eq!(emitted.load(Ordering::SeqCst), 0, "stale result dropped");
+    }
+
+    mod plan_health {
+        use super::*;
+        use crate::db::Db;
+        use crate::guided::health::{HealthStatus, Money};
+        use crate::guided::plan::{
+            self, GuidedLimits, PlanInput, PlanInputSource, ReviewEvery, TargetMix,
+        };
+        use crate::learn::BroadFunds;
+        use crate::testing::fake_api::FakeApi;
+
+        /// `money` stands in for the mode service (`ModeService::current`).
+        fn service(store: Arc<Db>, selected: i64, money: Arc<Mutex<Money>>) -> HealthService {
+            HealthService::new(
+                store,
+                Arc::new(FakeApi::new()),
+                Arc::new(BroadFunds::new()),
+                Arc::new(move || *money.lock().expect("lock")),
+                Arc::new(|| None),
+                Arc::new(move || Some(selected)),
+            )
+        }
+
+        fn accept_all_cash_plan(store: &Db) {
+            let p = PlanInput {
+                title: "My plan".into(),
+                summary: String::new(),
+                target_mix: TargetMix {
+                    core_pct: "0".into(),
+                    companies_pct: "0".into(),
+                    cash_pct: "100".into(),
+                },
+                limits: GuidedLimits::default(),
+                review_every: ReviewEvery::Quarter,
+                wont_do: vec![],
+                source: PlanInputSource::User,
+            };
+            let v = plan::save_draft(store, &p, Utc::now()).expect("draft");
+            plan::accept(store, v.version, &v.created_at, Utc::now()).expect("accept");
+        }
+
+        fn update(account_id: i64) -> PositionUpdateEvent {
+            PositionUpdateEvent {
+                account_id,
+                at: Utc::now().to_rfc3339(),
+                balances: serde_json::from_value(fixture("balances", "CashAccountBalances"))
+                    .expect("b"),
+                positions: vec![],
+            }
+        }
+
+        type Seen = Arc<Mutex<Vec<PlanHealth>>>;
+
+        fn recorder() -> (PlanHealthEmitter, Seen) {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let s = seen.clone();
+            (
+                Arc::new(move |h: &PlanHealth| s.lock().expect("lock").push(h.clone())),
+                seen,
+            )
+        }
+
+        #[tokio::test]
+        async fn emits_plan_health_only_when_it_changes() {
+            let store = Arc::new(Db::open_in_memory().expect("db"));
+            let svc = service(store.clone(), 19816, Arc::new(Mutex::new(Money::Real)));
+            let (emit, seen) = recorder();
+
+            plan_health_after_poll(&svc, &update(19816), &emit).await;
+            plan_health_after_poll(&svc, &update(19816), &emit).await;
+            {
+                let seen = seen.lock().expect("lock");
+                assert_eq!(seen.len(), 1, "same value twice emits once");
+                assert_eq!(seen[0].status, HealthStatus::NoPlan);
+                assert_eq!(seen[0].money, Money::Real);
+            }
+
+            accept_all_cash_plan(&store);
+            plan_health_after_poll(&svc, &update(19816), &emit).await;
+            let seen = seen.lock().expect("lock");
+            assert_eq!(seen.len(), 2, "status changed");
+            assert_eq!(
+                seen[1].status,
+                HealthStatus::OnTrack,
+                "all cash, plan says 100 % cash"
+            );
+        }
+
+        #[tokio::test]
+        async fn no_emit_for_practice_money_or_a_stale_account() {
+            let store = Arc::new(Db::open_in_memory().expect("db"));
+            let money = Arc::new(Mutex::new(Money::Practice));
+            let svc = service(store.clone(), 19816, money.clone());
+            let (emit, seen) = recorder();
+            // Practice (the first-run default): the paper engine emits, not the poller.
+            plan_health_after_poll(&svc, &update(19816), &emit).await;
+            assert!(seen.lock().expect("lock").is_empty());
+
+            *money.lock().expect("lock") = Money::Real;
+            plan_health_after_poll(&svc, &update(22070), &emit).await;
+            assert!(
+                seen.lock().expect("lock").is_empty(),
+                "poll for another account"
+            );
+        }
     }
 
     #[test]

@@ -9,8 +9,11 @@ import type {
   AlertFiredEvent,
   AppErrorKind,
   MarketDataSnapshot,
+  ModeState,
+  Money,
   OmniResponseEvent,
   OrderUpdate,
+  PlanHealth,
   Position,
   SessionState,
 } from "./types";
@@ -42,7 +45,11 @@ export type PositionUpdateEvent = {
 export type MarketDataEvent = { at: string; snapshots: MarketDataSnapshot[] };
 
 /** IPC.md `preview-invalidated`: disable Submit, show "Preview expired. Preview again." */
-export type PreviewInvalidatedEvent = { token: string; reason: "expired" | "edited" };
+export type PreviewInvalidatedEvent = {
+  token: string;
+  /** "mode_changed": a Guided/Pro or Practice/Real change (N1-03). */
+  reason: "expired" | "edited" | "mode_changed";
+};
 
 /** Query key for one instrument's latest snapshot (IPC.md `market-data`). */
 export const snapshotKey = (instrumentId: string) => ["snapshot", instrumentId] as const;
@@ -61,6 +68,9 @@ export const unknownOrdersKey = (accountId: number | undefined) =>
 export const fillsTodayKey = (accountId: number | undefined) =>
   ["executions", "today", accountId] as const;
 
+/** Query key for the rules-based plan health (IPC.md `plan_health`, `plan-health`). */
+export const planHealthKey = ["plan", "health"] as const;
+
 export type TauriEventMap = {
   "session-changed": SessionState;
   "live-trading-changed": { on: boolean };
@@ -78,6 +88,13 @@ export type TauriEventMap = {
   "omni-response": OmniResponseEvent;
   /** P8-04: the quiet launch check found a newer version (prod build only). */
   "update-available": UpdateCheck;
+  /** N1-03: any Guided/Pro or Practice/Real change (main window only). */
+  "mode-changed": ModeState;
+  /**
+   * N1-04: plan health, only when `status` or `reasons` changed (portfolio poller, real
+   * money) and after `plan_accept`. Refetch `plan_health` for fresher figures.
+   */
+  "plan-health": PlanHealth;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(
@@ -141,5 +158,23 @@ export function useMarketDataUpdates(): void {
     for (const snapshot of payload.snapshots) {
       queryClient.setQueryData(snapshotKey(snapshot.instrument_id), snapshot, options);
     }
+  });
+}
+
+/**
+ * Mount once (in the Shell): writes every `plan-health` into the `['plan', 'health']` query
+ * cache (IPC.md). A `mode-changed` (Practice/Real or Guided/Pro) changes which money the
+ * health is for, so it marks the cached value stale and refetches it. A payload for another
+ * money than `currentMoney()` (computed before a switch, delivered after it) is dropped.
+ * `currentMoney` reads the mode store (passed in, so this module doesn't import it).
+ */
+export function usePlanHealthUpdates(currentMoney: () => Money | undefined): void {
+  const queryClient = useQueryClient();
+  useTauriEvent("plan-health", (payload) => {
+    if (payload.money !== currentMoney()) return;
+    queryClient.setQueryData(planHealthKey, payload);
+  });
+  useTauriEvent("mode-changed", () => {
+    void queryClient.invalidateQueries({ queryKey: planHealthKey });
   });
 }

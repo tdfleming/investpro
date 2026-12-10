@@ -51,6 +51,66 @@ describe("research wrappers", () => {
   });
 });
 
+describe("static content wrappers (N1-05)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names with no arguments", async () => {
+    invoke.mockResolvedValue([]);
+    await ipc.learnGlossary();
+    await ipc.guidedBroadFunds();
+    expect(invoke.mock.calls).toEqual([["learn_glossary"], ["guided_broad_funds"]]);
+  });
+});
+
+describe("profile and plan wrappers (N1-04)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue(null);
+    const profile = {
+      goals: ["retirement" as const],
+      horizonYears: 15,
+      experience: "some" as const,
+      drop20Reaction: "hold" as const,
+      riskAnswers: { priority: "balance" },
+      hasEmergencyFund: true,
+      hasHighInterestDebt: false,
+    };
+    const plan = {
+      title: "My plan",
+      summary: "",
+      targetMix: { corePct: "70", companiesPct: "20", cashPct: "10" },
+      limits: {
+        positionLimitPct: "10",
+        hardCeilingPct: "35",
+        coolOffOverPct: "20",
+        driftBandPct: "5",
+      },
+      reviewEvery: "quarter" as const,
+      wontDo: [],
+      source: "user" as const,
+    };
+    await ipc.profileGet();
+    await ipc.profileSave(profile);
+    await ipc.planGet();
+    await ipc.planListVersions();
+    await ipc.planTemplate();
+    await ipc.planSaveDraft(plan);
+    await ipc.planAccept(3, "2026-12-10T15:00:00.123+00:00");
+    await ipc.planHealth();
+    expect(invoke.mock.calls).toEqual([
+      ["profile_get"],
+      ["profile_save", { profile }],
+      ["plan_get"],
+      ["plan_list_versions"],
+      ["plan_template"],
+      ["plan_save_draft", { plan }],
+      ["plan_accept", { version: 3, createdAt: "2026-12-10T15:00:00.123+00:00" }],
+      ["plan_health"],
+    ]);
+  });
+});
+
 describe("markets wrappers", () => {
   beforeEach(() => invoke.mockReset());
 
@@ -365,6 +425,18 @@ describe("option instruction wrappers (P6-04)", () => {
     expect(invoke).toHaveBeenNthCalledWith(2, "submit_option_instruction", { req });
   });
 
+  it("getDailyCloses uses the IPC.md name and camelCase arguments (N1-06)", async () => {
+    const rows = [{ date: "2026-12-09", close: "210.12", source: "last_trade" }];
+    invoke.mockResolvedValue(rows);
+    const id = "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b";
+    await expect(ipc.getDailyCloses(id)).resolves.toEqual(rows);
+    await ipc.getDailyCloses(id, 90);
+    expect(invoke.mock.calls).toEqual([
+      ["get_daily_closes", { instrumentId: id, days: undefined }],
+      ["get_daily_closes", { instrumentId: id, days: 90 }],
+    ]);
+  });
+
   it("getOptionPositions calls the read-only get_option_positions (P8-02)", async () => {
     invoke.mockResolvedValue({ today: "2026-12-09", positions: [], pricesUnavailable: false });
     await ipc.getOptionPositions();
@@ -387,5 +459,35 @@ describe("option instruction wrappers (P6-04)", () => {
       kind: "network",
       message: "Couldn't reach ClearStreet. Check your connection and try again.",
     });
+  });
+});
+
+describe("mode wrappers (N1-03)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue({});
+    await ipc.modeGet();
+    await ipc.modeSetPro();
+    await ipc.modeSetGuided();
+    await ipc.modeSetMoney("real");
+    await ipc.modeProCheckQuestions();
+    await ipc.modeProCheckSubmit({ limit_order: "b" });
+    expect(invoke.mock.calls).toEqual([
+      ["mode_get"],
+      ["mode_set_pro"],
+      ["mode_set_guided"],
+      ["mode_set_money", { money: "real" }],
+      ["mode_pro_check_questions"],
+      ["mode_pro_check_submit", { answers: { limit_order: "b" } }],
+    ]);
+  });
+
+  it("passes the dialog's cancelled_by_user through as an AppError", async () => {
+    invoke.mockRejectedValueOnce({
+      kind: "cancelled_by_user",
+      message: "Cancelled. Nothing was sent.",
+    });
+    await expect(ipc.modeSetPro()).rejects.toMatchObject({ kind: "cancelled_by_user" });
   });
 });

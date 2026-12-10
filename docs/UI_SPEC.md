@@ -502,17 +502,16 @@ Not drawn on the canvas; build them from the same components:
   columns BID, ASK, LAST, IV, DELTA, OI. ITM cells get `--s2` bg. Click a price → ticket.
   Held contracts show an "Instruction…" button (§5.7).
 
-  **Expiry picker: fix target (task N1-01).** As built, the expiries are a `Segmented`
-  at `size="sm"` (24 px buttons in a 28 px group, 12 px text) inside an `overflow-x-auto`
-  wrapper in `ChainPage.tsx`. With many expiries the horizontal scrollbar is drawn inside
-  that 28 px box (classic scrollbars on Windows/Linux, and macOS with a mouse attached),
-  so the row is too short and the date text is clipped. Target: the control row is a
-  **40 px form control** (§3 "Inputs 40 px"; `Segmented size="md"`: 36 px buttons, 14 px
-  text, in a 40 px group), the full label ("Jan 15, 2027") is never clipped or wrapped
-  (`white-space: nowrap`), the scroll wrapper doesn't shrink (`flex: none`) and keeps
-  room for its scrollbar below the buttons (`padding-bottom: 8px` plus `scrollbar-gutter:
-  stable`), so nothing overlaps the text at any window size from 1280 × 800 with 20+
-  expiries. Keyboard and `aria-pressed` behaviour unchanged.
+  **Expiry picker: as built (N1-01).** The expiries are a `Segmented` at `size="md"`
+  (36 px buttons, 14 px text, in a 40 px group: §3 "Inputs 40 px") inside a scroll wrapper
+  in `ChainPage.tsx` with `flex-none overflow-x-auto pb-2 [scrollbar-gutter:stable]`
+  (`flex: none`, `padding-bottom: 8px`, `scrollbar-gutter: stable`), so the row never
+  shrinks and a classic scrollbar (Windows/Linux, macOS with a mouse or "Show scroll bars:
+  Always") sits below the buttons instead of over them. Each label ("Jan 15, 2027") is a
+  `white-space: nowrap` span, so it is never clipped or wrapped; with many expiries the row
+  scrolls sideways. `Segmented` itself is unchanged; keyboard and `aria-pressed` behaviour
+  unchanged. (Before N1-01 it was `size="sm"`, 28 px, in a bare `overflow-x-auto` box whose
+  scrollbar covered the dates.)
 - **Research**: tabs Fundamentals, Income statement, Balance sheet, Cash flow, Analysts,
   Transcripts, Events, News. Statements as right-aligned mono tables by period.
 
@@ -1215,9 +1214,9 @@ There is **no** shortcut that submits an order, turns on live trading, or cancel
 
 ---
 
-## 10. Novice redesign: Guided mode (planned, N-phases)
+## 10. Novice redesign: Guided mode (in progress, N-phases)
 
-**Status: planned.** Nothing here is built yet. Rationale: `NOVICE_REDESIGN.md`. Rules:
+**Status: in progress.** Only the parts marked "As built" exist. Rationale: `NOVICE_REDESIGN.md`. Rules:
 `SAFETY.md` §9. Commands/events: `IPC.md` § Novice redesign. Everything in §1–§9 still
 applies (tokens, components, four data states, focus, no emoji). **Pro mode is today's
 app, unchanged** (§4–§8 describe it). Strings in quotes are exact; `{x}` is filled in.
@@ -1275,6 +1274,12 @@ live trading or errors. Amber stays reserved (§1).
   11/700 `--text-2`. The live toggle (§6.1) shows next to it, unchanged.
 - **Mode chip** (top bar, both modes): ghost button "Guided" / "Pro" 12/600 → opens
   Settings → Mode (§10.11). `aria-label` "Mode: Guided. Change mode".
+- **As built (N1-07)**: `src/features/shell/ModeChips.tsx` (`ModeChip`, `RealMoneyChip`),
+  in the top bar right of the market status, mode chip first, then the REAL MONEY chip
+  (left of the live toggle). The mode chip opens `/settings#mode` (the Mode card gets
+  focus). Both render nothing until `mode_get` has answered, so the Pro top bar is 0.1.2
+  plus the "Pro" chip. The PRACTICE badge, practice frame and hiding the live toggle in
+  practice are N2-03.
 
 ### 10.2 First run: welcome, About you, My plan, mode
 
@@ -1321,6 +1326,15 @@ plan is accepted (that is the "nag").
    draft". Template mix (Rust `plan_template`, by `riskScore` and horizon): horizon < 3
    years → core 30 / companies 0 / cash 70; score < 35 → 60/10/30; 35–65 → 70/20/10;
    > 65 → 80/15/5.
+   As built (N1-04, Rust only; no screen yet): `plan_template` follows this table
+   (`guided::plan::template_mix`, 35 and 65 inclusive in the middle band; "< 3 years" =
+   `horizonYears < 3`, so the "Less than 3 years" choice (2) gets 30/0/70). The About you
+   "Which matters more to you?" answer is sent as `riskAnswers.priority` =
+   `avoid_losses` | `balance` | `growth` (IPC.md `profile_save` as-built note). Rust's
+   field errors use these `details` keys, for showing next to each input: `goals`,
+   `horizonYears`, `riskAnswers.priority`; `title`, `summary`, `targetMix` (the "These
+   must add up to 100%." message), `targetMix.corePct` / `.companiesPct` / `.cashPct`,
+   `limits.positionLimitPct` / `.hardCeilingPct` / `.coolOffOverPct` / `.driftBandPct`.
 4. **Practice or real?** — title "Start with practice money?". Two choice cards:
    "Practice (recommended)" — "Trade with pretend money and live prices. Nothing is sent to
    ClearStreet. Switch to real money any time." and "Real money" — "Trades use your
@@ -1328,6 +1342,42 @@ plan is accepted (that is the "nag").
    pre-selected (D-N6). Practice → "Choose your practice amount" input (default
    "$10,000", 1,000–1,000,000) → `paper_create_account`. Real → `mode_set_money('real')`
    (native dialog, §10.11). Button "Finish" → `/today`.
+
+**As built (N1-08), steps 1–3 and `/plan`:** `src/features/welcome/*` (`WelcomePage`,
+`AboutYouStep`, `aboutSchema.ts`, `welcomeCopy.ts`, `firstRun.ts`) and `src/features/plan/*`
+(`PlanPage`, `PlanEditor`, `PlanVersions`, `planSchema.ts`, `planCopy.ts`, `queries.ts`,
+`usePlanStart.ts`). Step 4 is N2-03: until then accepting the plan (or saving it as a draft)
+on step 3 ends the flow on `/today`; "Step {n} of 4" is shown as written.
+- **When it opens**: `useFirstRunRedirect` (mounted in `Shell`) runs once per app run, in
+  Guided mode with a `connected` session: `profile_get` → `null` sends the user to
+  `/welcome` (a failed read doesn't). The safety tour waits while that check is pending or
+  `/welcome` is on screen (`useFirstRunHoldsTour`), then opens as before. Pro is unchanged.
+- **Skip for now** saves nothing (no profile, no draft) and goes to `/today`. The skip state
+  is "no accepted plan" (`plan_get().accepted === null`, helper `needsPlan` in
+  `features/plan/queries.ts`), which is what Today's "Finish your plan" card reads. Because
+  nothing is saved, a user who skipped step 2 is sent to `/welcome` again at the next launch.
+- **About you**: one `<fieldset>` card per question; the "Which matters more to you?" options
+  are mirrored in the UI from `risk_questions.json` (no command sends the question set). The
+  saved profile prefills the form when the user comes back. Unanswered → "Choose an answer." /
+  goals "Choose at least one." (Rust's messages). Hint under goals: "Choose all that apply."
+- **My plan / `/plan`**: the form starts from the current draft, else the accepted plan, else
+  `plan_template` (badge "Starter plan"; `blocked` without a profile shows Rust's message
+  and a link "Answer the questions" → `/welcome`). The percent inputs have a "%" suffix
+  (screen readers hear "(percent)"). `driftBandPct` isn't on screen (kept from the
+  template; a Rust error on it is shown under Limits). An extra "Plan name" field carries
+  `title`. "I won't" items are disabled, checked checkboxes; Margin, Short selling, Options
+  and Day trading carry glossary chips, as does "Broad funds" in the mix hint. Any edit
+  sends `source: 'user'`; an untouched template keeps `'template'`. The summary is edited
+  as plain text (the §10.12 renderer is not built yet), with "{n} of 4,000 characters".
+  Rust `details` keys land on their inputs; `targetMix` shows under the mix bar; anything
+  else is the form message. Accept = `plan_save_draft` then `plan_accept` on the returned
+  version, then plan health and `mode_get` are refreshed (`canTurnOnPro` may change).
+- **Copy written for N1-08** (not in this spec before): "Plan name"; "Plan accepted. Guided
+  mode now checks your trades against it."; "Draft saved. It isn't used until you accept
+  it."; "You're editing a saved draft. It isn't used until you accept it."; "Some fields
+  need attention."; "Answer the questions"; plan history card "Plan history" with columns
+  VERSION ("Version {n}") / TITLE / STATUS (DRAFT, IN USE, REPLACED) / SAVED / ACCEPTED and
+  the empty line "No saved plans yet.".
 
 ### 10.3 Navigation and Today (`/today`, Guided default route)
 
@@ -1339,6 +1389,23 @@ paths redirect here), `/discover`, `/holdings`, `/trade`, `/trade/:instrumentId`
 `/coach/consent`, `/settings/pro-check`, plus the shared `/instrument/:id` (with the Guided cards, §10.5),
 `/settings`, `/connect`, `/unlock`. Pro routes (§4) are not reachable in Guided mode
 (they redirect to `/today`); Guided routes redirect to `/portfolio` in Pro.
+
+As built (N1-07): mode state lives in `src/features/shell/modeStore.ts` (Zustand,
+`useModeSync()` in `SessionBootstrap` reads `mode_get` on launch and applies every
+`mode-changed`: swap nav, `navigate('/today' | '/portfolio', {replace})`). The app shows
+"Starting InvestPro…" until `mode_get` answers. If it fails the UI fails closed (review fix
+M1): never the Pro shell, but an alert "Couldn't read your mode (Guided or Pro). Try again."
+with a "Retry" button (`retryMode()`). Replies carry `epoch`; the store ignores any reply
+older than the state it holds, and a `mode-changed` clears order-ticket drafts. Routes are in `src/routes.tsx`: in Guided the Pro paths
+are simply not declared (catch-all → `/today`); in Pro the Guided paths fall to the
+existing catch-all (`/portfolio`). `/practice` redirects to `/today` with real money.
+`/today` (N1-09), `/plan` and `/welcome` (N1-08) are built. Screens later tasks build
+(`/discover`, `/holdings`, `/trade`, `/trade/:instrumentId`, `/journal`, `/learn`,
+`/learn/:lessonId`, `/practice`, `/coach/consent`) are a heading-only `GuidedPlaceholder`
+inside the shell until their task replaces it; `/instrument/:id` and `/settings` are the existing pages.
+Keyboard: ⌘1…⌘7 take the first seven items of the whole Guided nav in order, divider
+ignored: with practice money ⌘7 = Practice (Settings has no shortcut); with real money
+⌘7 = Settings. Pro keeps ⌘1…⌘8 (§8). `navShortcutIndex` in `src/lib/keyboard.ts`.
 
 Today, top to bottom (each card has its own four states, §5):
 1. **Health card** — data `plan_health` + `plan-health`. Title by status: "You're on
@@ -1354,6 +1421,16 @@ Today, top to bottom (each card has its own four states, §5):
    - key_expiring: "Your ClearStreet key expires in {n} days."
    - history_short: "InvestPro has only {n} days of prices for {Name}, so some numbers
      aren't shown yet."
+   As built (N1-04, Rust; the card is built in N1-09, below): the figures behind each `{x}`
+   are drift `{now}` = `nowPct`, `{target}` = `targetPct`, plus `bucket` (`core` |
+   `companies`; the drift string above only names single companies; N1-09 added the
+   core sentence, see "As built (N1-09)" below); position_over_limit `{w}` =
+   `weightPct`, `{limit}` = `limitPct`; cash_low / cash_high `nowPct` / `targetPct`;
+   big_move `{pct}` = `changePct` (signed percent, e.g. "-6"); unknown_order `count`;
+   key_expiring `{n}` = `days`; history_short `{n}` = `days`. `{Name}` isn't in the
+   reason: look it up from `instrumentId` / `symbol`. earnings_soon isn't produced yet
+   (IPC.md `plan_health` as-built note). history_short can appear once per holding while
+   the closes recorder is new; it is `info` and sorts last.
    A mix bar shows current vs target (three segments, labelled; never colour alone).
 2. **Today's brief** (coach) — when enabled: "Get today's brief" (secondary) →
    `coach_daily_brief`; cached answer shown with "Prepared {time} · from your holdings,
@@ -1369,6 +1446,35 @@ Today, top to bottom (each card has its own four states, §5):
    Empty: "You don't own anything yet. Find ideas in Discover." + "Open Discover".
 5. **Finish your plan** card (only when no plan is accepted): "Finish your plan so Guided
    mode can check your trades." + "Finish my plan".
+
+**As built (N1-09)**: `src/features/today/` (`TodayPage`, `HealthCard` + `MixBar`,
+`AttentionCard`, `HoldingsCard`, `PlanCards`, phrasing in `copy.ts`), replacing the `/today`
+placeholder. Health and the attention list read `plan_health` (query key
+`['plan','health']`, refetched once a minute while Today is open because `plan-health` only
+fires on a status/reason change; the Shell's `usePlanHealthUpdates` writes every
+`plan-health` into the cache and refetches on `mode-changed`). Core drift (no sentence
+above) reads "Broad funds are {now}% of your portfolio. Your plan says {target}%."
+`key_expiring` / `history_short` say "1 day" for one. Percent figures are shown as Rust
+sends them ("14.2"), with U+2212 for negatives; big_move is signed ("+7%", "−6.1%").
+earnings_soon expects `figures.date` (YYYY-MM-DD → "Jan 5, 2027") once Rust produces it.
+`{Name}` = "Name (TICKER)": the broad-fund list name, else `get_instrument` `name`, else the
+ticker. Card states: loading skeletons; error = `ErrorState` (a failed refetch keeps the last
+check visible above it); stale = `LastUpdated` "Checked · …" on the health and attention
+cards (stale after 3 minutes) and "Holdings · …" (portfolio poller interval) on the
+holdings card; empty = "No plan yet" (health), "Nothing needs your attention right now."
+(attention, invented: no sentence above), the holdings empty state above. Each reason in
+the list has "Review" (`aria-label` "Review: {sentence}") → `/instrument/:id`
+(position_over_limit, big_move, earnings_soon, history_short), `/holdings` (drift, cash),
+`/settings` (key_expiring); `unknown_order` has none (Orders is a Pro screen).
+"Rebalance…" (N5) and "Open lesson" (N6) aren't built. The mix bar has a "Now" row and a
+"Your plan" row (only with an accepted plan), each a labelled `role="img"` bar plus visible
+percent text. Holdings: CASH rows hidden; SHARE OF PORTFOLIO = `market_value / equity`
+(one decimal); "over limit" for a `COMMON_STOCK` that isn't a core fund above the plan's
+`positionLimitPct` (10 without a plan), the same rule as Rust. With practice money the
+holdings card shows the empty state and reads no real positions (no paper engine until
+N2). The brief card shows only the "Set up the coach" state and the disclaimer (neutral
+colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" uses
+`plan_get` and links to `/plan`.
 
 ### 10.4 Discover (`/discover`)
 
@@ -1395,7 +1501,9 @@ Today, top to bottom (each card has its own four states, §5):
 
 - `/holdings`: the Today holdings table (§10.3) full height, plus a "Mix" card (current vs
   target bars) and "Rebalance…" (coach, §10.9 proposals).
-- `/instrument/:id` in Guided mode keeps the quote block and chart button (§5.5) and adds,
+- `/instrument/:id` in Guided mode keeps the quote block and chart button (§5.5) but hides
+  Buy / Sell, and the B / S shortcuts do nothing (no order-ticket draft is created; the
+  Guided trade flow is §10.6, N3). Every `mode-changed` clears the order-ticket drafts. It adds,
   above them:
   - **"In plain English"** card (coach `coach_company_summary`): sections "What it does",
     "How it makes money", "Biggest risks" (3), "Recent results", "Price compared with
@@ -1577,8 +1685,10 @@ Your Anthropic bill is the final word."
 **Settings → card "Mode"** (first card in Guided mode, before Safety): "You're in Guided
 mode with {practice|real} money." Buttons: "Use real money…" / "Use practice money",
 "Turn on Pro mode…" (disabled with the blocker text "Accept your plan first." / "Pass the
-Pro mode check first." + "Take the check"). In Pro mode the card reads "You're in Pro
-mode." + "Back to Guided mode" (no dialog).
+Pro mode check first." + "Take the check"). Once Pro was unlocked (`proUnlockedAt` set; free
+switching, user decision 2026-12-10) the blockers and the check are gone and the card
+shows a plain "Switch to Pro mode" button (still the native dialog). In Pro mode the card
+reads "You're in Pro mode." + "Back to Guided mode" (no dialog).
 
 **Pro mode check** (`/settings/pro-check`, in-window): title "Pro mode check". Lead:
 "Pro mode has every order type and no Guided limits. Answer these to turn it on." Five
@@ -1587,11 +1697,29 @@ at $50 or less), "Selling short means…", "Buying on margin means…", "A stop 
 "An option can expire…". Result: "All correct. You can turn on Pro mode." / "{n} answers
 need another look." (wrong ones marked, retry anytime).
 
+As built (N1-07): `src/features/settings/ModeCard.tsx` and `ProCheck.tsx`, through
+`ipc.ts` (`modeSetMoney`, `modeSetPro`, `modeSetGuided`, `modeProCheckQuestions`,
+`modeProCheckSubmit`). The card is the first card in Guided mode and the last card in Pro
+mode (after About), `id="mode"`, hidden until `mode_get` answers. The disabled "Turn on
+Pro mode…" is described by the first blocker line; "Take the check" (ghost, →
+`/settings/pro-check`) shows whenever `check_not_passed` is a blocker. The safe dialog
+button (`cancelled_by_user`) shows nothing; other errors show under the card. Copy not
+fixed above, chosen in N1-07: the submit button "Check my answers", the per-question
+marker "Needs another look." (the group gets `aria-invalid`), the link "Back to Settings"
+(→ `/settings#mode`), and the singular "1 answer needs another look.". A pass re-reads
+`mode_get` (Rust emits no event for it) so the card's blockers update.
+
 **Native dialogs** (Rust, `tauri-plugin-dialog`; safe button first per S-4):
+As built (N1-03, `mode.rs`): "Turn on Pro mode" and "Use real money" exactly as below
+(the account reads `Margin ••••9816` / `Cash ••••2070`, or just `••••9816` when the
+subtype is unknown, as in §6.3). The Pro check's five questions are in
+`src-tauri/resources/pro_check.json`. The Settings card and the check screen are N1-07.
 - **Turn on Pro mode** — Title `Turn on Pro mode?`, message `Pro mode shows every order
   type and turns off Guided limits: no checks against your plan, short selling and
-  options allowed where your account permits. Live trading will be turned off. You can go
-  back to Guided mode with one click.`, buttons `Stay in Guided` / `Turn on Pro mode`.
+  options allowed where your account permits. Pro mode uses real money in account
+  {Margin|Cash} ••••{last4}. Live trading will be turned off. You can go back to Guided
+  mode with one click.` (just `••••{last4}` when the subtype is unknown; no selected
+  account → `not_connected`, no dialog; user decision 2026-12-10), buttons `Stay in Guided` / `Turn on Pro mode`.
 - **Use real money** — Title `Use real money?`, message `Trades will go to ClearStreet
   and use real money from account {Margin|Cash} ••••{last4}. Guided limits still apply and
   every order needs its own confirmation.`, buttons `Keep practising` / `Use real money`.
@@ -1704,3 +1832,19 @@ enabled only). Esc closes. Static glossary first set (N1): stock, fund, index fu
 diversification, portfolio, limit order, market order, bid, ask, spread, dividend,
 earnings, P/E ratio, market value, gain/loss, unrealized, settled cash, margin, short
 selling, option, day trade, wash sale, volatility, rebalancing.
+
+As built (N1-05): `src/components/Term.tsx`, `<Term termId="pe-ratio">P/E</Term>` (text
+defaults to the glossary `term`). The glossary comes from `useGlossary()` (TanStack Query
+`['learn','glossary']`, fetched once, never stale). The term is a `tabIndex=0` span with no
+role, `underline decoration-dotted decoration-1 decoration-muted`; the popup is
+`bg-s3 border-line rounded-md p-3`, 13 px, `max-w-[320px]`, below the term. It opens on
+hover and on focus (focus moving into its buttons keeps it open) and closes on pointer
+leave, blur, or Esc (a document listener, so Esc also closes a hover popup; focus stays on
+the term). The `short` text sits in a `role="tooltip"` element that the term references
+with `aria-describedby` at all times, so screen readers read the definition as the term's
+description even while it is hidden. "Read more" shows only when the entry has a
+`lessonId` and the caller passes `onReadMore`; "Ask the coach about this" only when the
+caller passes `onAskCoach` (pass it only while the coach is enabled). An id that isn't in
+the glossary, or a glossary that hasn't loaded, renders the text plainly (no tab stop).
+The 25 terms are in `src-tauri/resources/glossary.json` (draft, awaiting the user's
+review like lessons, D-N7).

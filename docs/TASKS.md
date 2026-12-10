@@ -709,7 +709,7 @@ rule 8; TESTING.md §7).
   `audit_log` rebuilt with the new actions and every old row/id kept (test with rows
   inserted under version 2); `db.rs` functions for profile get/save, plan versions
   (save draft, accept = one transaction that supersedes the old one, list), daily closes
-  (upsert without overwriting `last_trade`, range read, prune 400 days), each with an
+  (upsert where `previous_close` replaces `last_trade`, never the reverse — changed in the N1 integration, user default 2026-12-10; range read, prune 400 days), each with an
   in-memory test; `user_version` = 3.
 
 #### N1-03 Mode state and N-8

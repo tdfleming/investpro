@@ -535,12 +535,21 @@ export function ChainPage() {
     }
     body = (
       <>
-        <div className="overflow-x-auto">
+        {/* UI_SPEC §5.6 (N1-01): a 40 px form control that never clips its dates; the
+            wrapper keeps its height and leaves room for a classic scrollbar below. */}
+        <div
+          data-testid="expiry-picker"
+          className="flex-none overflow-x-auto pb-2 [scrollbar-gutter:stable]"
+        >
           <Segmented
             ariaLabel="Expiry"
+            size="md"
             value={expiry}
             onChange={setPicked}
-            options={expiries.map((d) => ({ value: d, label: fmtExpiry(d) }))}
+            options={expiries.map((d) => ({
+              value: d,
+              label: <span className="whitespace-nowrap">{fmtExpiry(d)}</span>,
+            }))}
           />
         </div>
         {table}

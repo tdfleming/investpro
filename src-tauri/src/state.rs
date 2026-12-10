@@ -46,6 +46,12 @@ pub struct AppState {
     pub alert_pause: Arc<AlertsPauseNotifier>,
     /// News links `get_news` returned recently; `open_news_link` opens only these (P6-02).
     pub news_links: Arc<crate::research::NewsLinks>,
+    /// Shipped broad-fund list, instrument ids resolved once per run (N1-05).
+    pub broad_funds: Arc<crate::learn::BroadFunds>,
+    /// Guided/Pro and Practice/Real (SAFETY.md §9.1, N-8).
+    pub mode: Arc<crate::mode::ModeService>,
+    /// Rules-based plan health (N1-04): `plan_health`, `plan_accept`, portfolio poller.
+    pub plan_health: Arc<crate::guided::health::HealthService>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

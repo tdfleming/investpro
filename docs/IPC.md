@@ -750,7 +750,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string; errorKind?: AppError['kind'] }` | every poller | Status bar. `errorKind` (P8-07) is the failed run's `AppError.kind` (only on a failure); `forbidden` / `network` drive the 403 / offline banners (UI_SPEC §6.2). |
 | `rate-limited` | `{ until: string }` | client | Banner. |
 | `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine (main window only; after `last_fired_at` is written) | Highlight row, live region, refetch `["alerts"]`. (OS notification is sent from Rust.) |
-| `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` (planned N1: also `'mode_changed'`, § Novice redesign) | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+| `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited'\|'mode_changed' }` (`'mode_changed'` as built N1-03, § Novice redesign) | safety/ timer; `mode.rs` on a mode/money change | Disable Submit, show "Preview expired. Preview again." |
 | `update-available` | `UpdateCheck` (`available: true`) | launch update check (P8-04; prod build only; main window) | Set `['update','available']`; the status bar shows "Update available" (UI_SPEC §4). Never installs. |
 
 `omni-response` details (as built, Phase 4): emitted to the `main` window only.
@@ -774,7 +774,8 @@ hook in `src/lib/events.ts`).
 
 ## Novice redesign: planned (N-phases)
 
-**Status: planned (N-phases). None of these commands or events exists yet.** Names,
+**Status: planned (N-phases). None of these commands or events exists yet, except those
+marked "As built" below.** Names,
 arguments and types below are the contract for the N-tasks (`TASKS.md` § Novice
 redesign); build them exactly as written, and update this section (drop "planned", add
 "As built" notes) in the same change. Rules: `SAFETY.md` §9 (N-rules, C-rules). Screens:
@@ -784,7 +785,7 @@ conventions as above: camelCase args from TS, `#[serde(rename_all = "camelCase")
 results, money/quantity/percent as decimal **strings**, `AppError` on failure.
 
 **Changes to existing contracts (planned, with the phase that makes them):**
-- `preview-invalidated.reason` gains `'mode_changed'` (N1).
+- `preview-invalidated.reason` gains `'mode_changed'` (N1; as built N1-03).
 - `PreviewResult` gains `guided?: GuidedPreviewInfo` (N3), present only in Guided mode.
 - `preview_batch` gains an optional second argument `guidedPlanId?: string` (N3) that
   links the stored batch to a `GuidedOrderPlan` so Rust can write the journal entry at
@@ -794,7 +795,7 @@ results, money/quantity/percent as decimal **strings**, `AppError` on failure.
   `guided.acknowledge` is set, and refuses before `coolOffUntil` (N-6).
 - `preview_replace` → `blocked` (`guided_replace`) in Guided mode; `submit_option_instruction`
   → `blocked` in Guided mode (N3).
-- Every `mode`/`money` change forces live trading off (`live-trading-changed`) (N1).
+- Every `mode`/`money` change forces live trading off (`live-trading-changed`) (N1; as built N1-03).
 - `omni_*` commands are unchanged; in Guided mode Omni is reached from the coach dock's
   "Ask ClearStreet Omni" tab when entitled (UI_SPEC §10.9).
 
@@ -807,8 +808,9 @@ type ModeState = {
   mode: Mode;
   money: Money;               // always 'real' when mode is 'pro'
   proUnlockedAt?: string;     // RFC 3339, last successful mode_set_pro
-  canTurnOnPro: boolean;      // plan accepted && knowledge check passed
-  proBlockers: ('plan_not_accepted' | 'check_not_passed')[];
+  canTurnOnPro: boolean;      // already unlocked, or plan accepted && knowledge check passed
+  proBlockers: ('plan_not_accepted' | 'check_not_passed')[]; // empty once unlocked
+  epoch: number;              // rises with every committed change; ignore older replies
 };
 
 type InvestorProfile = {
@@ -907,37 +909,139 @@ type GuidedPreviewInfo = {
 };
 ```
 
-### `commands/mode.rs` (N1)
+### `commands/mode.rs` (N1; as built N1-03)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `mode_get` | — | `ModeState` | |
-| `mode_set_pro` | — | `ModeState` | N-8: needs accepted plan + knowledge check (else `blocked` with the N-8 message), then the native "Turn on Pro mode?" dialog (safe → `cancelled_by_user`). Forces live trading off, drops tokens, audits `mode_change`, emits `mode-changed`. |
+| `mode_set_pro` | — | `ModeState` | N-8: needs a selected account (else `not_connected`); on the first unlock only, an accepted plan + knowledge check (else `blocked` with the N-8 message); then the native "Turn on Pro mode?" dialog naming the real-money account (safe → `cancelled_by_user`). Forces live trading off, drops tokens, audits `mode_change`, emits `mode-changed`. |
 | `mode_set_guided` | — | `ModeState` | No dialog. Same side effects. Money returns to the last Guided money (default `practice`). |
 | `mode_set_money` | `money: Money` | `ModeState` | Guided only (Pro → `blocked` "Practice is only available in Guided mode."). `real` raises the native "Use real money?" dialog; `practice` needs none. Same side effects. |
 | `mode_pro_check_questions` | — | `{ questions: { id: string; text: string; options: { id: string; text: string }[] }[] }` | Static set (UI_SPEC §10.11), shipped with the app. |
 | `mode_pro_check_submit` | `answers: Record<string, string>` | `{ passed: boolean; wrong: string[] }` | Passing = all correct. Stores `kv` `pro_check_passed_at`. Unlimited tries; `wrong` lists question ids. |
 
-### `commands/profile.rs` (N1)
+As built (N1-03): `src-tauri/src/mode.rs` (`ModeService` in `AppState.mode`) and
+`commands/mode.rs`. `ModeState` (and the `mode-changed` payload) omits `proUnlockedAt`
+until Pro was first unlocked; `proBlockers` is ordered plan, then check, and `mode_set_pro`
+reports the first. Asking for the state already in effect (`mode_set_pro` in Pro,
+`mode_set_guided` in Guided, `mode_set_money` with the current money) changes nothing:
+no dialog, no side effects, returns the state. `mode_set_money` in Pro is `blocked` for
+both values. `mode_set_money('real')` needs a selected account (`not_connected` otherwise)
+because the dialog names it. After either dialog Rust re-checks the selected account; a different one (or a key being validated) → `blocked` "The account changed while you were confirming. Your mode didn't change. Try again." Free switching (user decision 2026-12-10): once `proUnlockedAt` is set, `canTurnOnPro` is true, `proBlockers` is empty and `mode_set_pro` needs only the dialog. First run: a new install is Guided + Practice; an existing install (any `audit_log` row) is Pro + Real with `proUnlockedAt` = now (SAFETY §9.1). Every committed change bumps `epoch`. A failed blockers read after a saved change is logged and the change is still returned and emitted. Practice money closes the Rust practice gate (SAFETY §9.1, N-9): real previews, submits, replace, option instructions and `set_live_trading(true)` are `blocked` "You're using practice money. Switch to real money in Settings → Mode to trade for real."; cancels stay allowed. Only one mode dialog at a time (a second → `blocked` "The
+mode confirmation is already open."); a dialog whose flow sees another change commit
+meanwhile → `blocked` "Your mode changed while the confirmation was open. Try again." A
+safe button writes `audit_log` `dialog_declined`. Side-effect order on a change: live
+trading forced off (`live-trading-changed {on:false}` + `live_off` only if it was on),
+preview tokens dropped (`preview-invalidated {reason:'mode_changed'}`) and the replace
+token dropped, `kv` `mode_state` saved, `audit_log` `mode_change` (`summary`
+"guided/practice → guided/real"), then `mode-changed` (main window only), then (as built
+in the N1 integration) plan health is recomputed for the new money and `plan-health` is
+emitted, every committed change (not on a no-op request); a failed recompute is only
+logged. That step runs under a 3 s timeout, so it can't hold the mode commands. The Pro check
+questions are embedded from `src-tauri/resources/pro_check.json` (with answers, which
+are never sent to the UI); `mode_pro_check_submit` lists unanswered questions in `wrong`
+too.
+
+### `commands/profile.rs` (N1; as built in N1-04)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `profile_get` | — | `InvestorProfile \| null` | |
 | `profile_save` | `profile: InvestorProfileInput` | `InvestorProfile` | Validates against the static question set (`validation`, `details` keyed by field). Rust computes `riskScore`. |
 
-### `commands/plan.rs` (N1)
+**As built (N1-04):** TS `profileGet()`, `profileSave(profile)`. Types and validation live in
+`src-tauri/src/guided/plan.rs`. The static question set is
+`src-tauri/resources/risk_questions.json` (embedded; `status: "draft"`, awaiting the user's
+review like the broad-fund list). It has one question in `riskAnswers`: `priority`
+("Which matters more to you?") → `avoid_losses` | `balance` | `growth`. The other About you
+answers have their own fields. `riskScore` is the rounded mean (halves up) of four
+0–100 values: the `priority` option (0/50/100), `drop20Reaction` (sell_all 0, sell_some 30,
+hold 70, buy_more 100), `experience` (none 20, some 50, experienced 80) and the horizon band
+(≤ 2 years 0, ≤ 10 years 50, ≤ 50 years 100). Field errors (`details` keys): `goals`
+(empty or repeated), `horizonYears` (1–50), `riskAnswers.<questionId>` (missing, unknown
+answer or unknown question). Unknown enum values or extra fields (e.g. a `riskScore` from
+the UI) are refused when Tauri reads the argument, so they never reach validation. `goals`
+are stored sorted.
+
+### `commands/plan.rs` (N1; as built in N1-04)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `plan_get` | — | `{ accepted: PlanVersion \| null; draft: PlanVersion \| null }` | |
 | `plan_list_versions` | — | `PlanVersionSummary[]` | Newest first. |
 | `plan_template` | — | `PlanInput` | Rules-based plan from the saved profile (no AI): mix by `riskScore` and horizon (UI_SPEC §10.2 table), default limits. `blocked` "Answer the About you questions first." without a profile. |
 | `plan_save_draft` | `plan: PlanInput` | `PlanVersion` | Replaces the current draft (one draft at a time). Bounds per SAFETY.md §9.1 → `validation` with `details` keyed `targetMix.corePct`, `limits.hardCeilingPct`, …. |
-| `plan_accept` | `version: number` | `PlanVersion` | Draft → `accepted`; the previous accepted version → `superseded`. No dialog (no money moves). Recomputes and emits `plan-health`. |
+| `plan_accept` | `version: number, createdAt: string` | `PlanVersion` | Draft → `accepted` (only if the draft still has that `createdAt`; else `blocked` "Your draft changed. Review it and accept again."); the previous accepted version → `superseded`. No dialog (no money moves). Recomputes and emits `plan-health`. |
 | `plan_health` | — | `PlanHealth` | Rules-based (Rust, no AI) for the current money (`real`: positions/balances; `practice`: paper). |
 
-### `commands/guided.rs` (N3)
+**As built (N1-04):** TS `planGet()`, `planListVersions()`, `planTemplate()`,
+`planSaveDraft(plan)`, `planAccept(version)`, `planHealth()`. Code: `guided/plan.rs`
+(types, bounds, template), `guided/health.rs` (plan health), thin commands in
+`commands/plan.rs`.
+- `plan_save_draft` `details` keys: `title` (1–80 characters after trimming), `summary`
+  (≤ 4,000), `targetMix.corePct` / `.companiesPct` / `.cashPct` (decimal 0–100; no
+  exponent), `targetMix` ("These must add up to 100%."), `limits.positionLimitPct`,
+  `limits.hardCeilingPct`, `limits.coolOffOverPct`, `limits.driftBandPct` ("Use a number
+  from {lo} to {hi}."), `wontDo` (repeated item). Stored normalised: trimmed title,
+  percents without trailing zeros ("10.0" → "10"), `wontDo` in a fixed order. `source`
+  `'coach'` is accepted (coach drafts arrive in N5). The draft is replaced **in place**
+  (it keeps its version number; `createdAt` = the save time); without a draft the next
+  version number is used. `PlanVersion.source` comes from the `plan_versions.source`
+  column.
+- `plan_accept` on anything but the current draft → `blocked` "Only the current draft plan
+  can be accepted. Reload the plan and try again." A draft saved again since the UI read it (each save gets a strictly later `createdAt`) → `blocked` "Your draft changed. Review it and accept again." A `createdAt` that isn't RFC 3339 → `validation` "The draft's date isn't valid. Reload the plan and try again." It then recomputes plan health and
+  always emits `plan-health`; a failed recompute is only logged (the plan stays accepted).
+- `plan_template`: title "My plan", the UI_SPEC §10.2 mix, D-N5 default limits,
+  `reviewEvery: 'quarter'`, all five `wontDo` items, `source: 'template'`, and a short
+  first-person summary (restricted markdown) built from the goals, horizon and mix; it adds
+  a "Before I add more" note when there are no emergency savings or there is
+  high-interest debt.
+- `plan_health`: the current money comes from the mode service (`ModeService::current`
+  in `mode.rs`, the single source of truth, which persists `kv` `mode_state`; first run =
+  practice for a new install, D-N6; real for an existing one). As changed in the N1 integration: `guided/health.rs` no longer reads
+  `kv` `mode_state` itself and uses the shared `mode::Money` type.
+  **Practice has no paper engine until N2**, so practice holdings are unknown
+  (`mix: null`, status `unknown`, or `no_plan` without an accepted plan). Real money reads
+  balances and positions for the selected account (read-only GETs); a failed read gives
+  `unknown` (logged), not an error.
+- Portfolio value = `equity`; ≤ 0 → `unknown`. Mix: core = Σ `market_value` of positions on
+  the broad-fund list (exact symbol **and** resolved instrument id, `learn::BroadFunds`);
+  companies = Σ of every other non-`CASH` position (options included, shorts negative);
+  cash = `equity − core − companies`. Percent figures have one decimal ("14.2", "10").
+- Reasons (`figures` keys): `drift` `{bucket: 'core'|'companies', nowPct, targetPct,
+  bandPct}` and `cash_low` / `cash_high` `{nowPct, targetPct, bandPct}` when more than
+  `driftBandPct` from the target (`info`), more than twice the band (`warn`); needs an
+  accepted plan. `position_over_limit` `{weightPct, limitPct, ceilingPct}` (`warn`) for a
+  `COMMON_STOCK` that isn't a core fund above `positionLimitPct` (default 10 without a
+  plan), biggest first. `big_move` `{changePct}` (`info`) when `instrument_price` vs
+  `closing_price` (the last trading day's close) moved ≥ 5 % either way. `history_short`
+  `{days}` (`info`) for each held `COMMON_STOCK` with fewer than 20 local `daily_closes`.
+  `unknown_order` `{count}` (`warn`): `checking` / `not_found` unknown orders of the
+  selected account. `key_expiring` `{days}` (`warn`): within the session's 7-day warning.
+  **`earnings_soon` is not produced yet**: it needs each holding's instrument events, and
+  no poller caches them (one extra GET per holding per poll); it stays in the type.
+- Status: no accepted plan → `no_plan`; holdings unknown → `unknown`; any `warn` →
+  `needs_attention`; an `info` `drift` / `cash_*` → `slightly_off`; else `on_track`
+  (`big_move` and `history_short` alone don't change it). Order: `warn` first, then
+  unknown_order, position_over_limit, drift, cash, key_expiring, earnings_soon, big_move,
+  history_short.
+
+### `commands/guided.rs` (N3; `guided_broad_funds` as built in N1-05)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `guided_plan_order` | `req: GuidedOrderRequest` | `GuidedOrderPlan` | Guided mode only (else `blocked`). Fresh snapshot + instrument + positions + balances (paper in practice). Converts dollars → quantity and the protected limit (SAFETY.md §9.2), runs `guided::rules::check` and `guided::facts`. Sends nothing; previews nothing. |
 | `guided_broad_funds` | — | `{ symbol: string; instrumentId: string \| null; name: string; whatItIs: string }[]` | The shipped broad-fund list (static), ids resolved once per session. |
+
+**As built (N1-05):** `guided_broad_funds` (TS `guidedBroadFunds()`, type `BroadFund`) works
+in both modes. The list is `src-tauri/resources/broad_funds.json`, embedded at build time
+(`include_str!`) and parsed by `learn.rs` (`learn::broad_funds()`, `learn::BroadFunds`; meant
+to be reused by `plan_health` and the N-5 core exemption rather than parsed again). Each symbol is resolved with a
+read-only `GET /v1/instruments/{symbol}`, kept only when the returned `symbol` matches
+exactly. "Once per session" = once per app run: the first complete resolution is cached in
+memory (`AppState.broad_funds`). A symbol ClearStreet doesn't know (4xx) or that resolves to
+another symbol is logged (`warn`, with the symbol list) and gets `instrumentId: null`; that
+is never an error. A transport/session failure (not connected, network, 401/403, 429, 5xx)
+stops the lookups (no hammering), returns the whole list with `null` ids, and isn't cached,
+so the next call tries again. As changed by review fix M2: a run that leaves any id unresolved is marked incomplete; the ids that did resolve are kept, and the next call retries no sooner than 5 minutes after the failure. Resolution is single-flight (a call during a run returns the current list without a second run). `plan_health` uses only a complete list: while it is incomplete, a held symbol on the broad-fund list is unclassified, so the mix is `null` and the status `unknown` (never counted as a company). The UI (`useBroadFunds`) refetches every 5 minutes while any id is `null`. The command itself only fails with `internal` if the shipped
+file can't be parsed (unit tests parse it). The file also carries `status`/`reviewedOn` and a
+per-fund `reviewNote` for the reviewer; neither is sent to the UI.
 
 The flow after `guided_plan_order`: real money → `preview_batch([plan.draft])` →
 `submit_batch(token)`; practice → `paper_preview([plan.draft])` → `paper_submit(token)`.
@@ -1116,23 +1220,41 @@ In practice mode, `get_holdings`/`get_balances_summary` read the paper account.
 ### `commands/learn.rs` (N1 glossary, N6 lessons)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
-| `learn_glossary` | — | `{ id: string; term: string; short: string; long: string; lessonId?: string }[]` | Static, shipped (N1). |
+| `learn_glossary` | — | `{ id: string; term: string; short: string; long: string; lessonId?: string }[]` | Static, shipped (N1). As built (N1-05): see below. |
 | `learn_lessons` | — | `{ id: string; title: string; minutes: number; topic: string; done: boolean }[]` | Static content + `lesson_progress` (N6). |
 | `learn_lesson` | `id: string` | `{ id: string; title: string; body: string; quiz: { id: string; text: string; options: { id: string; text: string }[] }[] }` | `body` is restricted markdown (UI_SPEC §10.12). |
 | `learn_mark_done` | `id: string, quizAnswers?: Record<string, string>` | `{ done: boolean; wrong: string[] }` | |
 | `learn_graduation` | — | `{ items: { id: 'plan_accepted' \| 'practice_trades' \| 'rebalance_done' \| 'basics_done'; done: boolean; detail: string }[] }` | The "graduate to real money" checklist (a suggestion, never a gate). |
 
-### `commands/history.rs` (N1)
+**As built (N1-05):** `learn_glossary` (TS `learnGlossary()`, type `GlossaryTerm`) is a sync
+command with no API call. Content: `src-tauri/resources/glossary.json` (the 25 first-set
+terms of UI_SPEC §10.16), embedded at build time and parsed once by `learn::glossary()`.
+`id` is kebab-case (`"pe-ratio"`, `"gain-loss"`); file order is kept; `lessonId` is omitted
+while no lessons exist (N6 adds links). Unit tests check the 25 terms, unique ids, and the
+§10.13 banned phrases. The other `learn_*` commands are still planned (N6).
+
+### `commands/history.rs` (N1): as built (N1-06)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_daily_closes` | `instrumentId: string, days?: number` | `{ date: string; close: string; source: 'last_trade' \| 'previous_close' }[]` | From the local `daily_closes` recorder (NOVICE_REDESIGN §8); oldest first; `days` 1–400, default 30. |
+
+`get_daily_closes` (as built, N1-06; service `src-tauri/src/history.rs`): local only, no
+API call. Returns the rows dated from today − (`days` − 1) through today (New York
+calendar days, today included), oldest first; `close` is the stored decimal string (scale
+kept). `instrumentId` must be a UUID; a bad `instrumentId` or `days` outside 1–400 is
+`validation` with `details` keyed `instrumentId` / `days`. TS wrapper `getDailyCloses`
+(type `DailyCloseRow`). No event: the recorder runs in the background (DB_SCHEMA.md
+§ 0003 recorder notes). A day's `source` can change from `last_trade` to
+`previous_close` once the next trading day's run records the official close, which
+replaces the last trade (previous_close replaces last_trade (user default 2026-12-10));
+never the reverse.
 
 ### Events (planned)
 
 | Event | Payload | Emitted by | UI reaction |
 |---|---|---|---|
-| `mode-changed` | `ModeState` | `mode.rs` after any change | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). |
-| `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept` | `setQueryData(['plan','health'])`. |
+| `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
+| `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept`, and after every committed mode change (after `mode-changed`; payload `money` is the new money; as built N1 integration) | `setQueryData(['plan','health'])`. As built N1-09: `usePlanHealthUpdates` in `src/lib/events.ts` (mounted in the Shell; key `planHealthKey`), which drops a payload whose `money` isn't the mode store's current money (review fix L2; the poll path also re-checks money and account in Rust before it emits, and runs one at a time), which also invalidates `['plan','health']` on `mode-changed`; Today refetches `plan_health` once a minute for fresh figures. |
 | `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). |
 | `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 
