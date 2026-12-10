@@ -546,6 +546,7 @@ pub fn run() {
             commands::research::get_news,
             commands::research::open_news_link,
             commands::instructions::list_option_instructions,
+            commands::instructions::get_option_positions,
             commands::instructions::submit_option_instruction,
             commands::updates::check_for_update,
             commands::updates::install_update,

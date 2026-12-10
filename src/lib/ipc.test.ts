@@ -333,6 +333,12 @@ describe("option instruction wrappers (P6-04)", () => {
     expect(invoke).toHaveBeenNthCalledWith(2, "submit_option_instruction", { req });
   });
 
+  it("getOptionPositions calls the read-only get_option_positions (P8-02)", async () => {
+    invoke.mockResolvedValue({ today: "2026-12-09", positions: [], pricesUnavailable: false });
+    await ipc.getOptionPositions();
+    expect(invoke).toHaveBeenCalledWith("get_option_positions");
+  });
+
   it("rejects with a displayable AppError (src/lib/errors.ts)", async () => {
     const err = { kind: "blocked", message: "Turn on live trading to submit.", requestId: "r1" };
     invoke.mockRejectedValueOnce(err);

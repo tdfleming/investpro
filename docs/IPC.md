@@ -215,6 +215,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `list_option_instructions` | — | `{ remote: PositionInstruction[]; localRejected: LocalInstruction[] }` | Merge of `GET …/positions/instructions` and SQLite rejections. |
+| `get_option_positions` | — | `OptionPositions` | Read-only (task P8-02, Options screen). `GET …/positions` (all pages) for the selected account; if a held contract expires within 7 days, one `GET /v1/market-data/snapshot` for those underlyings. See below. |
 | `submit_option_instruction` | `req: { instrumentId: string; osiSymbol: string; instructionType: 'EXERCISE'\|'DO_NOT_EXERCISE'\|'CONTRARY_EXERCISE'; quantity: string }` | `{ status: 'accepted'\|'rejected'\|'unknown'; clientInstructionId: string; instruction?: PositionInstruction; rejection?: { reason: string; description: string }; requestId?: string }` | Gate: live on → native dialog → `POST …/positions/instructions` with `client_instruction_id = "ipi-<uuidv7>"`. Records every result in SQLite. |
 
 **As built (P6-04).** `clientInstructionId` and `requestId` are additions to the result
@@ -263,6 +264,34 @@ returns ClearStreet's list unchanged in `remote` (`PositionInstruction`, snake_c
 fields) and, in `localRejected`, the selected account's local `REJECTED` / `UNKNOWN`
 rows that ClearStreet's list does not show; an `UNKNOWN` row that does appear remotely is
 settled to the remote status and dropped from `localRejected`.
+
+**`get_option_positions` (P8-02).** Service `expiry::option_positions`; uses the same OSI
+parser and moneyness rule as the expiry reminders (P6-05), so the UI never re-implements
+them. Never touches an order or an instruction. `not_connected` without a selected account.
+
+```ts
+type OptionPositions = {
+  today: string;               // New York date (YYYY-MM-DD) the rows were computed for
+  positions: OptionPositionRow[]; // soonest expiry first, then symbol; non-OSI symbols last
+  pricesUnavailable: boolean;  // the snapshot request failed: no row is flagged
+};
+type OptionPositionRow = {
+  position: Position;          // API object unchanged (snake_case); OSI symbol exact
+  expiry: string | null;       // from the OSI symbol; null if the symbol isn't OSI
+  optionType: 'CALL' | 'PUT' | null;
+  strike: string | null;       // Decimal string, e.g. "245.000"
+  daysToExpiry: number | null; // New York calendar days; negative once expired
+  upcoming: boolean;           // 0 ≤ daysToExpiry ≤ 7
+  underlyingPrice: string | null; // upcoming rows only: last trade, else quote midpoint
+  moneyness: 'ITM' | 'NEAR' | null; // upcoming rows only: call u > k / put u < k → ITM;
+                                    // else |u − k| ≤ 2 % × k → NEAR; else / no price → null
+};
+```
+
+Rows are OPTION positions with a non-zero quantity, long **and** short (shorts are
+flagged too; only long rows can be instructed). A failed snapshot doesn't fail the
+command: `pricesUnavailable: true` and every `moneyness` is `null`. An underlying without
+a last trade or midpoint leaves just its rows unflagged.
 
 ### `commands/watchlists.rs`
 `list_watchlists() → WatchlistEntry[]`, `get_watchlist(id) → WatchlistDetail`,

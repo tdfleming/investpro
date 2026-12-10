@@ -7,6 +7,7 @@ import { PortfolioPage } from "./features/dashboard/PortfolioPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
+import { OptionsPage } from "./features/options/OptionsPage";
 import { OrdersPage } from "./features/orders/OrdersPage";
 import { ResearchPage } from "./features/research/ResearchPage";
 import { ScreenerPage } from "./features/screener/ScreenerPage";
@@ -55,7 +56,7 @@ export function AppRoutes() {
         <Route path="/watchlists/:id" element={<WatchlistsPage />} />
         <Route path="/screeners" element={<ScreenerPage />} />
         <Route path="/screeners/:id" element={<ScreenerPage />} />
-        <Route path="/options" element={<PlaceholderPage title="Options" />} />
+        <Route path="/options" element={<OptionsPage />} />
         <Route path="/options/:underlyingId" element={<ChainPage />} />
         <Route path="/research" element={<ResearchPage />} />
         <Route path="/research/:id" element={<ResearchPage />} />

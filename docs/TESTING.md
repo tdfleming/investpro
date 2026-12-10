@@ -232,6 +232,14 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    delete the kv rows `last_expiry_reminder_date:{account_id}` and
    `expiry_reminded:{account_id}` from the app DB, or wait a day. Switching to another
    account that holds an expiring contract the same day reminds for it too.
+12. (Phase 8, Options screen P8-02) Side nav → Options: "Option positions" lists the seeded
+   `TSLA  270115C00250000` (two spaces kept) with an "Instruction…" button; "Expiring in
+   the next 7 days" says none expire. `curl -X POST localhost:4011/__mock/expiring-option
+   -d '{"strike":"245.00","type":"CALL","quantity":"1"}'` (and `"250.00"`, `"300.00"`;
+   add `"expiry":"YYYY-MM-DD"` up to 7 days ahead to test later days), press Refresh →
+   245 flagged "ITM", 250 "Near the money", 300 "—". Searching "TSLA" in "Find an
+   underlying" opens `/options/<TSLA id>`. Nothing on the screen sends anything except
+   through the instruction dialog's native confirm.
 
 **Prod catalog check (user, once, before relying on screeners)**: check the real prod
 screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the

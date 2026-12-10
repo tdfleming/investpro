@@ -25,6 +25,7 @@ import type {
   OmniThread,
   ShownAgreement,
   OptionChain,
+  OptionPositions,
   Order,
   OrderDraft,
   OrderListFilter,
@@ -275,6 +276,8 @@ export const openNewsLink = (url: string) => invoke<void>("open_news_link", { ur
 // commands/instructions.rs (option exercise instructions; SAFETY.md §5)
 /** ClearStreet's instructions plus local REJECTED / UNKNOWN rows. Read-only. */
 export const listOptionInstructions = () => invoke<InstructionList>("list_option_instructions");
+/** Held option positions + ITM / near flags for expiries within 7 days. Read-only (P8-02). */
+export const getOptionPositions = () => invoke<OptionPositions>("get_option_positions");
 /**
  * Rust checks live trading and the held position, raises the native confirm and sends one
  * instruction (never retried). The safe button rejects with `cancelled_by_user`.

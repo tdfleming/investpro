@@ -69,6 +69,7 @@ const COMMANDS: &[&str] = &[
     "get_news",
     "open_news_link",
     "list_option_instructions",
+    "get_option_positions",
     "submit_option_instruction",
     "check_for_update",
     "install_update",

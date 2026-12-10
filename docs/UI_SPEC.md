@@ -188,7 +188,7 @@ string-based formatter, or ask before adding a library).
   · 41s".
 
 Routes: `/portfolio` (default), `/orders`, `/markets`, `/instrument/:id`, `/watchlists`,
-`/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options/:underlyingId`, `/research/:id`,
+`/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options` (§5.12), `/options/:underlyingId`, `/research/:id`,
 `/alerts`, `/settings`, `/connect`, `/connect/passphrase`, `/unlock`.
 
 ---
@@ -715,6 +715,42 @@ snapshot; at most once per contract, account and New York day (kv
 `expiry_reminded:{account_id}` / `last_expiry_reminder_date:{account_id}`; an underlying
 without a price leaves the day open, so the next poll retries without repeating the
 contracts already notified).
+
+### 5.12 Options (`/options`, task P8-02)
+Side nav "Options". Read-only landing for options; `src/features/options/OptionsPage.tsx`.
+Data: `get_option_positions` (re-read every 60 s while open, and on "Refresh") and
+`list_option_instructions`. Expiry, call/put, strike and the moneyness flags all come from
+Rust (the expiry-reminder rule, §5.10 / P6-05); the UI never parses the OSI symbol for them.
+Page title "Options", then, top to bottom:
+
+1. **Card "Find an underlying"**: "Search for a stock or ETF to open its option chain." +
+   the symbol search (label "Search underlyings for options", no ⌘K). Choosing a result
+   opens `/options/:underlyingId` (the chain, §5.6).
+2. **Card "Expiring in the next 7 days"** (header action "Refresh"): held contracts (long
+   or short) expiring today through 7 New York calendar days ahead. Muted note: "ITM: the
+   underlying is past the strike. Near the money: within 2% of the strike. The same rule as
+   the expiry-day reminders." Table (comfortable rows): CONTRACT (exact OSI, `font-num`,
+   `white-space: pre`, + "Instruction…" for long contracts, §5.7), EXPIRES ("Dec 11, 2026"
+   with "Today" / "Tomorrow" / "In n days" under it), TYPE (Call / Put), STRIKE, QTY (short
+   in `--live`), UNDERLYING (the price used), MONEYNESS (badge "ITM" `info`, "Near the
+   money" `outline`, else "—"). Short contracts are flagged too (assignment risk) but get
+   no instruction button. Empty: "None of your option contracts expire in the next 7
+   days." If the underlyings couldn't be priced: loss callout "Couldn't get underlying
+   prices." / "ITM and near-the-money flags aren't shown, so check these contracts
+   yourself. Refresh to try again." (rows still shown, flags "—").
+3. **Card "Option positions"**: every held option contract, soonest expiry first. Columns
+   CONTRACT (as above), TYPE, EXPIRY (date + "Expired" once past), STRIKE, QTY, AVG COST,
+   LAST, MKT VALUE, DAY P&L, UNREALISED (signed, arrow, as §5.3). Row click (Enter/Space)
+   → the underlying's chain `/options/:underlyingId` (row label "{OSI}, open option
+   chain"); without an underlying id → `/instrument/:id`. Empty ("no option positions"):
+   "No option positions. Search for an underlying above to see its option chain." (the
+   search card is the action).
+4. **"Option instructions"** list, the same card as on the Orders page (§5.7).
+
+Loading: skeleton rows in both position cards. Error: ErrorState (message, request ID,
+Retry) in both. Nothing on this screen sends an order or an instruction: "Instruction…"
+opens the existing dialog, and only `submit_option_instruction` (Rust gate + native
+confirm) can send.
 
 ---
 
