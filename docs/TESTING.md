@@ -301,6 +301,13 @@ pub trait ReadOnlyApi: Send + Sync {
 // impl ReadOnlyApi for any ClearStreetApi; there is no way to reach send_json through it.
 ```
 
+As built (N2-01): `ReadOnlyApi` is exactly the trait above. Instead of a blanket impl it is
+implemented by the wrapper `ReadOnlyClient::new(Arc<dyn ClearStreetApi>)`, which keeps the
+full client private (no accessor back to it) and avoids `get_json` name clashes in modules
+that import both traits. `screener_search` sends unguarded `POST /v1/screener` with a 15 s
+timeout (`SCREENER_SEARCH_PATH`, `SCREENER_SEARCH_TIMEOUT`); the path is fixed. Test:
+`read_only_forwards_gets_and_the_screener_search_only`.
+
 - **FakeAnthropic** (`src-tauri/src/testing/fake_anthropic.rs`, `#[cfg(test)]`):
   `FakeAnthropic::new().script([Reply::text("…"), Reply::tool_use("get_quote", json!({…})),
   Reply::json(json!({…})), Reply::refusal("cyber"), Reply::max_tokens("partial…"),
@@ -311,7 +318,10 @@ pub trait ReadOnlyApi: Send + Sync {
   absent or `auto`, `fallbacks: "default"` on Opus routes only (absent on Haiku routes), `cache_control` on the stable prefix only.
   Streaming replies are split into deltas.
 - **FakeReadOnly**: wraps `FakeApi` (§2); `send_json` on the inner fake panics in coach
-  and paper tests, so any write path fails the test loudly.
+  and paper tests, so any write path fails the test loudly. As built (N2-01): the paper
+  tests use `ReadOnlyClient::new(Arc<FakeApi>)` and assert on the shared `FakeApi`'s
+  recorded calls (`calls()`, `submits()`, `mutations()`), which catches any non-GET even
+  where `FakeApi` would answer it.
 - Prompt-prefix test helper: `assert_prefix_stable(req_a, req_b)` compares the serialised
   `tools` + `system` bytes (C-7 `c7_system_prompt_prefix_is_byte_stable`).
 - `cache_read_input_tokens` check: a FakeAnthropic test sends two requests with the same
@@ -352,6 +362,19 @@ dependencies). The **mock build's coach base URL is `http://localhost:4011/coach
   no snapshot → rejected, reset in one transaction, cash never negative, N-rules applied
   through the shared `guided::rules::check`.
 - The N-9 tests in SAFETY.md §9.3.
+- As built (N2-01, ledger and fill prices; the engine items above — resting fills, DAY
+  expiry, `is_fractionable`, N-rules — come with N2-02/N3-02): `paper/fills.rs`
+  `market_buy_at_ask_sell_at_bid`, `limit_fills_only_when_marketable_at_the_quote`,
+  `no_price_on_the_side_means_no_fill`,
+  `fetch_quote_reads_the_snapshot_and_drops_non_positive_prices`; `paper/ledger.rs`
+  `buy_debits_cash_and_sell_credits_it`, `average_cost_is_weighted_by_quantity`,
+  `fractional_amounts_round_against_the_account`,
+  `buy_beyond_cash_is_rejected_and_cash_never_goes_negative`,
+  `oversell_rejected_at_placement_and_at_fill`, `only_open_orders_fill_or_close`,
+  `place_order_validates_quantity_and_limit_price`, `reset_clears_everything_in_one_go`,
+  `a_failed_reset_changes_nothing`, `create_account_once`, `orders_need_an_account`,
+  `list_orders_newest_first_with_filter`; `db.rs`
+  `migration_4_keeps_v3_rows_and_adds_the_paper_tables`.
 - Manual (mock smoke, N2): Practice → buy $1,000 of AAPL → "Practice order filled at
   {ask}"; the mock log shows **no** `POST …/orders` or `/orders/preview`; `{"prices":
   "ramp_down"}` → a resting practice limit sell fills when the bid crosses.

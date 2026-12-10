@@ -146,7 +146,7 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
 
 ## Novice redesign migrations (N-phases)
 
-**Status: `0003` as built (N1-02, `user_version` = 3); `0004`–`0007` planned.** Each file
+**Status: `0003` as built (N1-02); `0004` as built (N2-01, `user_version` = 4); `0005`–`0007` planned.** Each file
 lands with the phase in brackets (`TASKS.md` § Novice redesign). Numbering continues from
 `0002`; `PRAGMA user_version` follows the file number as today. Same rules: TEXT
 timestamps (RFC 3339 UTC), TEXT decimal strings for money/quantity/percent, INTEGER 0/1
@@ -259,7 +259,7 @@ As built (N1-06, `src-tauri/src/history.rs`, `DailyCloseRecorder`):
 - Any failure (calendar, watchlists, snapshot, database) marks nothing done; the next
   poll retries, at most every 5 minutes. Read-only: only `get_json`.
 
-### `0004_paper.sql` (N2)
+### `0004_paper.sql` (N2): as built (N2-01)
 
 ```sql
 CREATE TABLE paper_accounts (
@@ -317,6 +317,23 @@ CREATE TABLE paper_positions (
 
 Fills, cash and positions change in **one transaction**. Reset deletes the account's
 orders, fills and positions and sets `cash = starting_cash` in one transaction.
+
+As built (N2-01, `src-tauri/src/paper/ledger.rs`; SQL owned by the ledger through
+`Db::with_transaction`):
+- `fill_order` fills an `open` order in full at the given price and, in one transaction,
+  writes the fill, sets the order `filled`, changes the cash and upserts the position
+  (deleted when a sell takes it to zero). A buy costing more than the cash, or a sell of
+  more than the position holds, sets the order `rejected` with a `reject_reason` instead
+  and changes nothing else, so cash never goes below zero and practice never goes short.
+- Buy cost is rounded **up** to the cent and sell proceeds **down** to the cent; no fees.
+  `avg_price` is the quantity-weighted average cost, rounded to 8 places; a sell leaves it
+  unchanged.
+- `place_order` writes an `open` order (id `pp-<uuidv7>`) after the ledger's own checks:
+  quantity > 0, limit price > 0 for LIMIT and none for MARKET, and a SELL no larger than
+  the position minus other open SELLs.
+- `reset_account(starting_cash)` also sets `starting_cash` (IPC `paper_reset_account`
+  takes one) and adds 1 to `reset_count`. The `paper_reset` audit row is the command's job
+  (N2-02).
 
 ### `0005_journal.sql` (N3)
 
