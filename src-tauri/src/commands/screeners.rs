@@ -693,7 +693,7 @@ pub async fn delete_saved_screener_service(
     let confirmed =
         tokio::task::spawn_blocking(move || dialog.confirm(&title, &message, &safe, &confirm))
             .await
-            .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?;
+            .map_err(AppError::from)?;
     if !confirmed {
         return Err(AppError::cancelled_by_user());
     }

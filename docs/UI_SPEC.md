@@ -84,6 +84,12 @@ default palette anywhere (`bg-blue-500` etc. is a review failure).
   tables and tiles, an arrow (▲/▼ or the triangle icons).
 - Text contrast is at least 4.5:1 against its background. Use `--muted` (not darker) for
   small grey text.
+- `src/styles/contrast.test.ts` checks every text/background pairing the components use
+  (WCAG AA: 4.5:1 text, 3:1 focus ring, status dots and icons) straight from `tokens.css`.
+  Add a row there when you introduce a new pairing. All pass with the values above (lowest:
+  white on `--accent` 4.76:1, `--muted` on `--s3` 5.67:1). Known exception, not fixed (it
+  would change the look): input borders (`--line` on `--bg`/`--s1`, ~1.5:1) are below the
+  3:1 non-text minimum; inputs are also set apart by fill and always have a visible label.
 
 ---
 
@@ -665,6 +671,22 @@ read-only in v1), Notifications (alerts on/off, expiry-day reminders on/off, tra
 on/off), Omni (access status, opt-out), About (version, build profile, "Open logs
 folder").
 
+**As built (P7-03)**: a "Safety" card first, with a "Show safety tour" button that
+re-opens the safety tour (§6.4).
+
+**As built (P7-01)**: an "Updates" card after Omni (part of "About"; logs folder still to
+come). Text `InvestPro {version} ({build} build)` (from `get_build_info`). Mock build: the
+muted line "Updates are only available in release builds." and no button. Prod build: a
+`Check for updates` button (label `Checking…` while it runs; nothing is checked
+automatically). Results in a `role="status"` area: "You're on the latest version.", or
+"InvestPro {version} is available." with the date (`YYYY-MM-DD`, muted) and the release
+notes as plain pre-wrapped text, then an `Install and restart…` button described by the
+hint "Installing turns live trading off and restarts InvestPro. It waits until no order
+change is being sent." While installing: "Downloading and installing. Confirm in the
+dialog." (both buttons disabled). The safe button in the native dialog shows the muted
+line "Cancelled. Nothing was installed."; any other error shows its message
+(`role="alert"`, loss colour).
+
 **As built (P5-03, P5-04)**: Notifications card with two checkboxes: "Show a desktop
 notification when an alert fires" (`notificationsAlerts`) and "Keep running in the tray
 when the window is closed" (`trayMode`) with the hint "Prices for your alerts and your
@@ -714,6 +736,14 @@ contracts already notified).
 | Offline / network errors | live | "Can't reach ClearStreet. Retrying…" | — |
 | Mock build | accent-soft, not dismissible | "Mock build: no real orders, sample data." | — |
 
+As built (P7-04 review): the 401, key-expiry, rate-limit (from the `rate-limited` event,
+`role="status"`, dismissible) and mock banners exist (`features/shell/Banners.tsx`). The
+**403 and offline banners are not built**: a 403 shows as the `forbidden` error where the
+action was started (text in §6.5; the brackets are left out when ClearStreet gave no
+reason), and network trouble shows as the `network` error there plus the amber connection
+dot in the status bar (`poller-health`). Whether to add those two global banners is an
+open question.
+
 ### 6.3 Native dialog copy (Rust, `tauri-plugin-dialog`)
 Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
 
@@ -759,6 +789,13 @@ preview / replace card callout, row action error, cancel-all callout), never as
 - `Turn on live trading to submit.` — live trading went off before a submit/replace was
   sent (cancels never need it).
 
+**Install update** (`install_update`, task P7-01) — shown after the package is downloaded
+and verified. Title `Install InvestPro {version} and restart?`, message `Live trading will
+be turned off. InvestPro will close and open again on the new version. Orders already at
+ClearStreet are not changed.`, buttons `Not now` / `Install and restart`. Refusal
+(`blocked`, before the download and again after the dialog): `An order change or option
+instruction is still being sent. Wait for it to finish, then install the update.`
+
 **Delete watchlist** (`delete_watchlist`, task P2-04) — Title `Delete watchlist
 “{name}”?`, message `It has {n} symbol(s). Deleting it can't be undone.`, buttons
 `Keep watchlist` / `Delete watchlist`.
@@ -779,6 +816,123 @@ blocks. In the main-window dialog (§5.7) "Review and send…" starts at most on
 time (a synchronous guard, so a double click can't start two); Rust also refuses a
 second concurrent instruction for the account with `blocked` "An instruction is already
 being sent."
+
+### 6.4 Safety tour (first run, task P7-03)
+
+An in-window modal (not a native dialog) that explains the safety model in four steps.
+It is informational only: it calls no trading command, changes no trading state and
+enables nothing. Code: `src/features/onboarding/` (copy in `safetyTourCopy.ts`, which must
+match this section word for word; a test checks it).
+
+**When it opens.** By itself, once, the first time the session is `connected` (after the
+first successful connect or unlock) while `safetyTourSeen` is `false` (IPC.md
+`Settings`). It never opens before settings have loaded, or when they can't be read.
+Finishing (Done) or skipping (Skip tour, Esc) closes it and saves `safetyTourSeen: true`;
+if that save fails it stays closed for the rest of the run and opens again at the next
+launch. Settings → Safety → "Show safety tour" opens it again at step 1 at any time, with
+no write. Existing installs see it once after updating (the setting defaults to `false`).
+
+**Layout.** Backdrop `--bg` at 80%, panel `--s1`, `--line` border, `--r-lg`, 520 px max
+width, 24 px padding. Top line (12/600 `--muted`): `Safety tour · Step {n} of 4`. Step
+title (17/600 `--text`, the dialog's accessible name), then for steps 1 and 4 a static,
+non-interactive picture of the control (`aria-hidden`, labelled "Top bar:"): the
+LIVE TRADING OFF chip (§6.1 off style) and the `Cancel all (n)` button (`--danger`, the
+one place besides the real button where it appears). Body paragraphs 14/400 `--text-2`
+(the dialog's description). Four progress dots (decorative; current `--accent-text`,
+others `--s3`). Footer: `Skip tour` (ghost, left), `Back` (secondary, hidden on step 1),
+`Next` / `Done` on the last step (primary, 44 px).
+
+**Keyboard and a11y.** `role="dialog"`, `aria-modal="true"`. Focus starts on Next and is
+trapped (Tab / Shift+Tab wrap); Esc = Skip tour, from any step, and doesn't reach
+anything behind the dialog; ⌘/Ctrl+K, J and 1–8 are swallowed while it is open. Focus
+returns to the opener (the Settings button) on close. The step text sits in a polite
+live region so a step change is read out. No animation (nothing to disable for
+`prefers-reduced-motion`). Standard focus ring (§3).
+
+**Copy (exact).**
+
+Step 1, `Live trading starts off` (picture: LIVE TRADING OFF):
+- While the top-bar switch reads LIVE TRADING OFF, nothing can be submitted: no new
+  orders, no replaces and no option instructions. You can still look around and preview
+  orders.
+- It is off every time InvestPro starts. To turn it on, click the switch and press Turn
+  on in the system dialog. Click it again to turn it off; that needs no confirmation.
+- It also turns itself off when your key expires, is removed or is locked, when you
+  switch accounts or paste a new key, and when you close the window to the tray.
+
+Step 2, `Every order is previewed first`:
+- Add orders to the ticket and press Preview batch. ClearStreet checks them and
+  InvestPro shows the estimated cost or proceeds and your buying power after. Preview
+  never sends anything.
+- Only the orders in the preview can be submitted, and a preview lasts 60 seconds. If
+  you change the batch, or the account or connection changes, preview again.
+- Short sales are checked before the preview: selling short is allowed only in a margin
+  account, for easy-to-borrow stocks that aren't restricted from shorting, and writing
+  options is blocked.
+
+Step 3, `You confirm every action in a system dialog`:
+- Submit, replace, cancel, cancel all and option instructions each open a system dialog
+  that lists exactly what will be sent. Nothing goes to ClearStreet until you press the
+  confirm button, for example “Send 2 orders” or “Cancel order”. Any other choice
+  sends nothing.
+- No keyboard shortcut submits an order, turns on live trading or cancels all. Omni
+  suggestions only fill in the ticket or open a screen; they go through the same preview
+  and confirmation.
+- Order changes are never retried automatically. If ClearStreet's answer doesn't arrive,
+  InvestPro says so and checks the order's status with ClearStreet (unconfirmed new
+  orders show as UNKNOWN); you decide what to do next.
+
+Step 4, `Cancel all is your kill switch` (picture: Cancel all (n)):
+- Cancel all (n) in the top bar cancels every open order in the selected account; n is
+  how many are open. It is greyed out when nothing is open.
+- It works even when live trading is off. You still confirm in a system dialog first.
+  Filled shares are not reversed.
+- To cancel one order, use Cancel on its row on the Orders page. To stop new orders from
+  being sent, switch live trading off.
+- (last step only, 13 px `--muted`) You can open this tour again from Settings.
+
+Buttons: `Skip tour`, `Back`, `Next`, `Done`.
+
+Settings → card `Safety` (first card): text "A short tour of live trading, previews,
+confirmations and Cancel all." and a secondary button `Show safety tour`.
+
+Sources for each claim: S-2/S-3 and §7 (step 1), §4 and S-6/S-7 (step 2), S-4, S-12,
+S-13 and §8 here (step 3), §4 here and S-2 (step 4). If any of those rules change,
+update this copy in the same change.
+
+### 6.5 Error messages (`AppError.kind`, task P7-04)
+Rust writes the user-facing `message` (`src-tauri/src/error.rs`); the UI shows it as is.
+`src/lib/errors.ts` is the only place the UI turns a rejection into text: every `invoke`
+rejection goes through `toAppError` (in `lib/ipc.ts`). It keeps a well-formed error
+unchanged; a known kind with an empty message (or one that looks like it carries a JWT /
+bearer token) gets the default below; an unknown kind or anything else becomes `internal`
+with the generic text, keeping `requestId`. Components never map kinds to text themselves.
+
+Rules for every message: one or two plain sentences ending in a full stop; say what
+happened and what to do; no Rust, serde, HTTP or OS detail (that goes to the log via
+`tracing`); never the API key. Nothing about an order change (`outcome_unknown`, an
+accepted-but-unreadable replace, `internal` from a bug) suggests trying again; they point
+to the order list. Where it's shown: data views use `ErrorState` (message + "Request ID:
+{id}" in mono + "Retry"); actions show a callout or line where the action was started,
+with the request ID when there is one. Tone: amber (`live`) only for `outcome_unknown`,
+loss colours for everything else (`errorTone`). `cancelled_by_user` is normally not shown
+(the safe button means nothing happened); where an action reports it, it's the muted line
+"Cancelled. Nothing was sent.".
+
+| kind | When | Message (Rust default; the UI fallback is the same unless noted) |
+|---|---|---|
+| `unauthorized` | 401 from any call (also `session-changed` → `expired` banner, §6.2) | "Key expired or revoked. Paste a new key to reconnect." On Connect: "That key was rejected. Check it hasn't expired or been revoked." (§5.1) |
+| `forbidden` | 403 | "ClearStreet says this key isn't allowed to do that. ({ClearStreet's message})"; without a message, no brackets. Submit: "This key isn't allowed to place orders." |
+| `validation` | our own checks failed; `details` holds field errors shown on their fields | "Some fields need attention." or a specific sentence (e.g. "Change at least one field.") |
+| `api` | ClearStreet 4xx with an envelope error | ClearStreet's own message (e.g. "Buying Power: required > available"); fallback "ClearStreet refused the request." |
+| `rate_limited` | 429 on a read or a non-order write | "ClearStreet is rate limiting requests. Wait a moment, then try again." (the banner keeps its own §6.2 text; order changes during a pause are `blocked`, §6.3) |
+| `network` | timeout, DNS, TLS, connection (reads and non-order writes; order changes become `outcome_unknown`) | "Couldn't reach ClearStreet. Check your connection and try again." / timeout: "ClearStreet didn't respond in time. Check your connection and try again." |
+| `server` | ClearStreet 5xx after retries (GET only) | "ClearStreet had a problem. Try again in a moment." |
+| `blocked` | a safety gate refused; nothing sent | the gate's sentence (§6.3 refusals, SAFETY.md); UI fallback "That isn't allowed right now. Nothing was sent." |
+| `cancelled_by_user` | safe button in a native dialog | "Cancelled. Nothing was sent." |
+| `outcome_unknown` | a cancel / replace / cancel-all timed out or failed after leaving the app | with the read-back: "ClearStreet didn't confirm the {cancel\|replace}. The order now shows as {STATUS}. Nothing was retried. Check the order list for the final status." Cancel all: "… {n} order(s) still show as open. …". Read-back failed: "ClearStreet didn't confirm the {what}, and the order couldn't be read back. Nothing was retried. Check the order list for the final status before you act on it again." Default: "ClearStreet didn't confirm in time, so it may or may not have gone through. Nothing was retried. Check the order list before you act on it again." (Batch submits report unknown orders in the result, §5.4; instructions use the §5.7 UNKNOWN text.) |
+| `not_connected` | no key loaded | "Connect your ClearStreet account first." |
+| `internal` | a bug or local failure | a specific sentence when the user can act ("Couldn't use the system keychain. Check it's unlocked and try again.", "The key file is damaged. Forget the key and paste it again.", "Local database error. Restart the app; if it persists, report it."); a replace ClearStreet accepted but whose answer and read-back both failed: "ClearStreet accepted the replace, but the order couldn't be read back. Check the order list for its status. Don't replace it again until it shows there."; otherwise "Something went wrong inside InvestPro. This is a bug; please report it." (also the UI fallback for unknown kinds) |
 
 ---
 
@@ -824,6 +978,11 @@ decorative. No emoji anywhere. No icon font.
 | ⌘Enter / Ctrl+Enter (in ticket) | Preview batch |
 | Esc | Close popover / dock |
 
+Modifier shortcuts work from inside text fields; B / S never do (text fields, selects,
+comboboxes, contenteditable), and none of B / S or ⌘1…⌘8 fire while an in-window modal
+dialog is open (`src/lib/keyboard.ts`). Esc also cancels in-place forms (screener name,
+Send to watchlist, alert form) unless a popover inside them uses it first.
+
 There is **no** shortcut that submits an order, turns on live trading, or cancels all.
 
 ---
@@ -833,7 +992,11 @@ There is **no** shortcut that submits an order, turns on live trading, or cancel
   change may flash its cell background (`--gain-soft`/`--loss-soft`, 600 ms) unless
   `prefers-reduced-motion`.
 - All interactive elements reachable by Tab in visual order; dialogs and popovers trap
-  focus and restore it on close.
+  focus and restore it on close (`trapTab` in `src/lib/keyboard.ts`; a radio group is one
+  Tab stop). Panels that open in place (Replace order mode, alert form, screener name form,
+  Send to watchlist) give focus back to the button that opened them (`useReturnFocus`).
+- `prefers-reduced-motion: reduce` turns all transitions and animations off globally
+  (`global.css`); skeleton pulses are static.
 - Tables use `<table>` with `<th scope>`; the positions table caption is visually hidden
   ("Positions").
 - Live regions: order status changes and alert fires are announced via one polite

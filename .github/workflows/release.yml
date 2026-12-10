@@ -1,0 +1,129 @@
+name: Release
+
+# Builds the prod profile for macOS (Apple Silicon) and Windows (x64) and uploads the
+# installers, the signed updater packages and latest.json to a DRAFT GitHub release.
+# Nothing is published automatically: review the draft, then publish it by hand
+# (docs/RELEASING.md). The in-app updater only sees a release once it is published.
+#
+# Needs repo secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, and
+# the matching public key in src-tauri/tauri.conf.json (plugins.updater.pubkey).
+# The proprietary docs/clearstreet-openapi.yaml is not needed (gen-api skips without it,
+# as in ci.yml).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    name: Check versions
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Versions agree (and match the tag)
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg=$(node -p "require('./package.json').version")
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cargo=$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)
+          echo "package.json=$pkg tauri.conf.json=$conf Cargo.toml=$cargo"
+          if [ "$pkg" != "$conf" ] || [ "$pkg" != "$cargo" ]; then
+            echo "::error::package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml versions differ"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$pkg" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match version v$pkg"
+            exit 1
+          fi
+          echo "version=$pkg" >> "$GITHUB_OUTPUT"
+
+      - name: Updater public key is set
+        shell: bash
+        run: |
+          set -euo pipefail
+          key=$(node -p "require('./src-tauri/tauri.conf.json').plugins.updater.pubkey")
+          if [ -z "$key" ] || [ "$key" = "REPLACE_WITH_UPDATER_PUBKEY" ]; then
+            echo "::error::Put the updater public key in src-tauri/tauri.conf.json (plugins.updater.pubkey); see docs/RELEASING.md"
+            exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: check-version
+    permissions:
+      contents: write
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple Silicon)
+            platform: macos-latest
+            target: aarch64-apple-darwin
+          - name: Windows (x64)
+            platform: windows-latest
+            target: x86_64-pc-windows-msvc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: release-${{ matrix.target }}
+
+      - name: Install JS dependencies
+        # postinstall runs scripts/gen-api.mjs, which skips gracefully when the
+        # proprietary docs/clearstreet-openapi.yaml spec is absent.
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and upload to a draft release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: InvestPro v__VERSION__
+          releaseBody: See CHANGELOG.md. These builds are not code-signed yet; see docs/RELEASING.md for how to open them.
+          releaseDraft: true
+          prerelease: false
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          # prod feature = api.clearstreet.com + single-instance + updater. The release
+          # config adds createUpdaterArtifacts (signed with the secrets above).
+          args: --target ${{ matrix.target }} --features prod --config src-tauri/tauri.release.conf.json

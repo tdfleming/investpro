@@ -2,10 +2,12 @@ import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { LiveRegion } from "../../components";
 import { useMarketDataUpdates, usePositionUpdates } from "../../lib/events";
+import { modalOpen } from "../../lib/keyboard";
 import { useAlertFired } from "../alerts/queries";
 import { OmniDock } from "../omni/OmniDock";
 import { useOmniStore } from "../omni/omniStore";
 import { useOmniResponses } from "../omni/queries";
+import { SafetyTourHost } from "../onboarding/SafetyTour";
 import { useOrderUpdates } from "../orders/useOrderData";
 import { Banners } from "./Banners";
 import { SideNav } from "./SideNav";
@@ -18,6 +20,7 @@ function useOmniShortcut(): void {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j") {
+        if (modalOpen()) return; // P7-05: the open dialog keeps focus
         e.preventDefault();
         toggle();
       }
@@ -64,6 +67,9 @@ export function Shell() {
 
       {/* The one polite live region (UI_SPEC §9): order status changes, alert fires. */}
       <LiveRegion />
+
+      {/* First-run safety tour (UI_SPEC §6.4); also opened from Settings. */}
+      <SafetyTourHost />
     </div>
   );
 }

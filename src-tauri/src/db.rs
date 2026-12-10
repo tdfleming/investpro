@@ -65,7 +65,7 @@ pub fn ts(t: DateTime<Utc>) -> String {
 fn parse_ts(s: &str) -> Result<DateTime<Utc>, AppError> {
     DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&Utc))
-        .map_err(|e| AppError::internal(format!("Bad timestamp in local database: {s} ({e})")))
+        .map_err(|e| AppError::bug(format_args!("bad timestamp in local database: {s} ({e})")))
 }
 
 fn parse_ts_opt(s: Option<String>) -> Result<Option<DateTime<Utc>>, AppError> {
@@ -85,14 +85,14 @@ fn configure(conn: &Connection) -> Result<(), AppError> {
 pub fn open(path: &Path) -> Result<Db, AppError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
-            .map_err(|e| AppError::internal(format!("Couldn't create the data folder: {e}")))?;
+            .map_err(|e| AppError::internal_with_cause("Couldn't create the app's data folder. Check the disk isn't full or read-only, then restart the app.", e))?;
     }
     let mut conn = Connection::open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
-            AppError::internal(format!("Couldn't restrict database permissions: {e}"))
+            AppError::internal_with_cause("Couldn't secure the local database file. Restart the app; if it persists, report it.", e)
         })?;
     }
     configure(&conn)?;
@@ -131,8 +131,8 @@ macro_rules! text_enum {
             pub fn parse(s: &str) -> Result<Self, AppError> {
                 match s {
                     $($text => Ok(Self::$variant),)+
-                    other => Err(AppError::internal(format!(
-                        concat!("Unknown ", stringify!($name), " in local database: {}"), other
+                    other => Err(AppError::bug(format_args!(
+                        concat!("unknown ", stringify!($name), " in local database: {}"), other
                     ))),
                 }
             }
@@ -352,9 +352,10 @@ pub fn update_unknown_order_state(
         ],
     )?;
     if changed == 0 {
-        return Err(AppError::internal(format!(
-            "No unknown order {client_order_id}"
-        )));
+        tracing::warn!(client_order_id, "no such unknown order");
+        return Err(AppError::internal(
+            "That order is no longer in the unknown list. Check the order list.",
+        ));
     }
     Ok(())
 }
@@ -511,9 +512,10 @@ pub fn update_instruction(
         ],
     )?;
     if changed == 0 {
-        return Err(AppError::internal(format!(
-            "No instruction {client_instruction_id}"
-        )));
+        tracing::warn!(client_instruction_id, "no such instruction");
+        return Err(AppError::internal(
+            "That instruction is no longer stored. Check Option instructions on the Orders page.",
+        ));
     }
     Ok(())
 }
@@ -785,8 +787,8 @@ pub fn audit_outcome(
         params![id, outcome, request_id, detail_json],
     )?;
     if changed == 0 {
-        return Err(AppError::internal(format!(
-            "Audit row {id} doesn't exist or already has an outcome"
+        return Err(AppError::bug(format_args!(
+            "audit row {id} doesn't exist or already has an outcome"
         )));
     }
     Ok(())

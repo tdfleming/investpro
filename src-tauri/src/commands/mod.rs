@@ -12,4 +12,5 @@ pub mod orders;
 pub mod research;
 pub mod screeners;
 pub mod session;
+pub mod updates;
 pub mod watchlists;

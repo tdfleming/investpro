@@ -70,6 +70,8 @@ const COMMANDS: &[&str] = &[
     "open_news_link",
     "list_option_instructions",
     "submit_option_instruction",
+    "check_for_update",
+    "install_update",
 ];
 
 fn main() {

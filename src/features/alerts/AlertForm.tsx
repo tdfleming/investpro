@@ -3,11 +3,12 @@
 // on save and its field errors are shown on the same fields.
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { Button, Card, Field, NumberInput, Segmented, Select } from "../../components";
 import { positionsKey } from "../../lib/events";
 import { getPositions } from "../../lib/ipc";
+import { useReturnFocus } from "../../lib/useReturnFocus";
 import { toAppError, type AlertKind, type AlertRepeat, type AlertRule } from "../../lib/types";
 import { SearchBox } from "../market/SearchBox";
 import { useSessionStore } from "../shell/sessionStore";
@@ -115,6 +116,14 @@ export function AlertForm({ editing, onDone }: AlertFormProps) {
     }
   }
 
+  // P7-05 (UI_SPEC §9): focus moves into the form on open and back to the button that
+  // opened it (New alert / Edit) on close; Esc cancels like the Cancel button.
+  useReturnFocus();
+  const firstFieldId = `${ids}-kind`;
+  useEffect(() => {
+    document.getElementById(firstFieldId)?.focus();
+  }, [firstFieldId]);
+
   const title = editing ? "Edit alert" : "New alert";
   const symbolError = errors.instrumentId?.message;
 
@@ -124,6 +133,13 @@ export function AlertForm({ editing, onDone }: AlertFormProps) {
         aria-label={title}
         noValidate
         onSubmit={(e) => void form.handleSubmit(onSubmit)(e)}
+        onKeyDown={(e) => {
+          // The symbol search uses Esc to close its popover first (it prevents default).
+          if (e.key === "Escape" && !e.defaultPrevented && !isSubmitting) {
+            e.preventDefault();
+            onDone();
+          }
+        }}
         className="flex flex-col gap-4"
       >
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

@@ -124,7 +124,7 @@ pub(super) async fn ask(
     );
     tokio::task::spawn_blocking(move || dialog.confirm(&title, &message, &safe, &confirm))
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))
+        .map_err(AppError::from)
 }
 
 /// How one order-changing answer is classified.
@@ -177,11 +177,11 @@ pub(super) async fn unknown_outcome(
     tracing::warn!(kind = ?cause.kind, request_id = ?cause.request_id, what, "order change outcome unknown");
     let message = match fetch_order(api, account_id, order_id).await {
         Ok(order) => format!(
-            "ClearStreet didn't confirm the {what}. The order now shows as {}. Nothing was retried.",
+            "ClearStreet didn't confirm the {what}. The order now shows as {}. Nothing was retried. Check the order list for the final status.",
             status_text(order.status)
         ),
         Err(_) => format!(
-            "ClearStreet didn't confirm the {what}, and the order couldn't be read back. Check the order list before trying again. Nothing was retried."
+            "ClearStreet didn't confirm the {what}, and the order couldn't be read back. Nothing was retried. Check the order list for the final status before you act on it again."
         ),
     };
     let mut err = AppError::new(ErrorKind::OutcomeUnknown, message);
@@ -435,10 +435,10 @@ pub async fn cancel_all_orders(deps: &CancelDeps<'_>) -> Result<CancelAllResult,
             // Read back (GET only) how many are still open; never repeat the DELETE.
             let message = match fetch_open_orders(deps.api, account_id).await {
                 Ok(still) => format!(
-                    "ClearStreet didn't confirm the cancel. {} order(s) still show as open. Nothing was retried.",
+                    "ClearStreet didn't confirm the cancel. {} order(s) still show as open. Nothing was retried. Check the order list for the final status.",
                     still.len()
                 ),
-                Err(_) => "ClearStreet didn't confirm the cancel, and the open orders couldn't be read back. Check the order list before trying again. Nothing was retried.".to_string(),
+                Err(_) => "ClearStreet didn't confirm the cancel, and the open orders couldn't be read back. Nothing was retried. Check the order list for the final status before you act on it again.".to_string(),
             };
             let mut err = AppError::new(ErrorKind::OutcomeUnknown, message);
             err.request_id = cause.request_id;
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::OutcomeUnknown);
         assert_eq!(
             err.message,
-            "ClearStreet didn't confirm the cancel. The order now shows as CANCELED. Nothing was retried."
+            "ClearStreet didn't confirm the cancel. The order now shows as CANCELED. Nothing was retried. Check the order list for the final status."
         );
         assert_eq!(h.api.mutations().len(), 1, "exactly one DELETE");
         assert_eq!(
@@ -941,7 +941,7 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::OutcomeUnknown);
         assert_eq!(
             err.message,
-            "ClearStreet didn't confirm the cancel. 2 order(s) still show as open. Nothing was retried."
+            "ClearStreet didn't confirm the cancel. 2 order(s) still show as open. Nothing was retried. Check the order list for the final status."
         );
         assert_eq!(h.api.mutations().len(), 1, "exactly one DELETE");
         assert_eq!(

@@ -12,6 +12,8 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { Controller, useForm } from "react-hook-form";
 import { Button, Callout, Field, NumberInput } from "../../components";
 import { announce } from "../../lib/announce";
+import { errorTone } from "../../lib/errors";
+import { trapTab } from "../../lib/keyboard";
 import { submitOptionInstruction } from "../../lib/ipc";
 import { toAppError, type AppError, type InstructionResult, type Position } from "../../lib/types";
 import { useSelectedAccountId } from "../orders/useOrderData";
@@ -36,8 +38,6 @@ export const UNKNOWN_TITLE = "Outcome unknown.";
 export const UNKNOWN_TEXT =
   "ClearStreet didn't confirm this instruction and it isn't in ClearStreet's list. It may or may not have been received. It is listed as UNKNOWN on the Orders page. Check with ClearStreet before sending another. Nothing was retried.";
 export const CANCELLED_TEXT = "Cancelled. Nothing was sent.";
-
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export type InstructionDialogProps = {
   /** A held long option position (`isInstructable`). */
@@ -81,19 +81,8 @@ export function InstructionDialog({ position, onClose }: InstructionDialogProps)
       onClose();
       return;
     }
-    if (e.key !== "Tab" || !panel.current) return;
-    // Keep keyboard focus inside the dialog.
-    const items = Array.from(panel.current.querySelectorAll<HTMLElement>(FOCUSABLE));
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (!first || !last) return;
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
+    // Keep keyboard focus inside the dialog (a radio group is one Tab stop).
+    if (panel.current) trapTab(e, panel.current);
   }
 
   async function onSubmit(values: InstructionFormValues) {
@@ -235,8 +224,13 @@ export function InstructionDialog({ position, onClose }: InstructionDialogProps)
             </Callout>
           )}
           {error && (
-            <Callout tone="loss" role="alert">
+            <Callout tone={errorTone(error)} role="alert">
               <span>{error.message}</span>
+              {error.requestId && (
+                <span className="text-[12px]">
+                  Request ID: <span className="font-num select-all">{error.requestId}</span>
+                </span>
+              )}
             </Callout>
           )}
           {cancelled && (

@@ -24,6 +24,12 @@
       "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZGQzIzQTgwRTlGMDMzRkQKUldUOU0vRHBnRHJDYnliYjdLNW9veUZ6a3U3TzRETGxwR3hEbHVRdXAxdXpoNllCR2NxSE1jTTQK",
+      "endpoints": ["https://github.com/tdfleming/investpro/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

@@ -1,8 +1,10 @@
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorState, Skeleton } from "../../components";
 import { exchangeName } from "../../lib/exchanges";
 import { getBorrowRate, getInstrument } from "../../lib/ipc";
+import { hasModifier, isTypingTarget, modalOpen } from "../../lib/keyboard";
 import { toAppError, type Instrument, type Side } from "../../lib/types";
 import { useTicketStore } from "../orders/useTicketStore";
 import { InstrumentTabs } from "../research/InstrumentTabs";
@@ -139,10 +141,34 @@ function Actions({ inst }: { inst: Instrument }) {
     openTicket({ symbol: inst.symbol, instrumentId: inst.id, instrument: inst, side });
     navigate("/orders");
   };
+  // UI_SPEC §8: B / S open the ticket as Buy / Sell, only when focus is not in an input.
+  // Same as clicking the buttons: it only opens the ticket; nothing is sent.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.repeat || hasModifier(e)) return;
+      if (isTypingTarget(e.target) || modalOpen()) return;
+      const key = e.key.toLowerCase();
+      if (key !== "b" && key !== "s") return;
+      e.preventDefault();
+      openTicket({
+        symbol: inst.symbol,
+        instrumentId: inst.id,
+        instrument: inst,
+        side: key === "b" ? "BUY" : "SELL",
+      });
+      navigate("/orders");
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inst, openTicket, navigate]);
   return (
     <div className="flex flex-wrap gap-2">
-      <Button onClick={() => trade("BUY")}>Buy</Button>
-      <Button onClick={() => trade("SELL")}>Sell</Button>
+      <Button aria-keyshortcuts="B" onClick={() => trade("BUY")}>
+        Buy
+      </Button>
+      <Button aria-keyshortcuts="S" onClick={() => trade("SELL")}>
+        Sell
+      </Button>
       <AddToWatchlist instrumentId={inst.id} />
       <OpenChartButton inst={inst} />
       {!isOption && (

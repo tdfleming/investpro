@@ -19,6 +19,7 @@ import { EMPTY_POSITIONS_TEXT, positionKind } from "./PositionsTable";
 import { NO_WATCHLIST_TEXT } from "./RightRail";
 import { buyingPowerSub, dayPnlSub } from "./Tiles";
 import { DIALOG_TITLE } from "../options/InstructionDialog";
+import { unnamedControls } from "../../test/a11y";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -304,6 +305,8 @@ describe("PortfolioPage", () => {
     // Row click opens the instrument page
     await user.click(rows[1]);
     expect(screen.getByText("Instrument page")).toBeInTheDocument();
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("offers Instruction… on long option rows only; it opens the dialog, not the row", async () => {

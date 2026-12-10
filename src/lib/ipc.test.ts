@@ -332,4 +332,22 @@ describe("option instruction wrappers (P6-04)", () => {
     expect(invoke).toHaveBeenNthCalledWith(1, "list_option_instructions");
     expect(invoke).toHaveBeenNthCalledWith(2, "submit_option_instruction", { req });
   });
+
+  it("rejects with a displayable AppError (src/lib/errors.ts)", async () => {
+    const err = { kind: "blocked", message: "Turn on live trading to submit.", requestId: "r1" };
+    invoke.mockRejectedValueOnce(err);
+    await expect(ipc.submitBatch("t")).rejects.toBe(err);
+
+    invoke.mockRejectedValueOnce("panicked at src/lib.rs:1");
+    await expect(ipc.getSettings()).rejects.toEqual({
+      kind: "internal",
+      message: "Something went wrong inside InvestPro. This is a bug; please report it.",
+    });
+
+    invoke.mockRejectedValueOnce({ kind: "network", message: "" });
+    await expect(ipc.getSettings()).rejects.toEqual({
+      kind: "network",
+      message: "Couldn't reach ClearStreet. Check your connection and try again.",
+    });
+  });
 });

@@ -19,6 +19,7 @@ import {
   snap,
 } from "../watchlists/testData";
 import { NO_WATCHLIST_TEXT, RAIL_WATCHLIST_ROWS, RightRail, noSymbolsInText } from "./RightRail";
+import { unnamedControls } from "../../test/a11y";
 
 vi.mock("../../lib/ipc", () => ({
   getExecutions: vi.fn(() => Promise.resolve({ items: [] })),
@@ -37,6 +38,7 @@ const SETTINGS: Settings = {
   notificationsExpiry: true,
   trayMode: false,
   omniDockWidth: 460,
+  safetyTourSeen: true,
 };
 
 /** getWatchlist answering per id from ENTRIES. */
@@ -184,6 +186,8 @@ describe("RightRail watchlist", () => {
       "href",
       "/watchlists/w1",
     );
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it(`shows at most ${RAIL_WATCHLIST_ROWS} rows`, async () => {

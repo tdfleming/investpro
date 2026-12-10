@@ -386,7 +386,7 @@ pub async fn set_live_trading(
         )
     })
     .await
-    .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?;
+    .map_err(AppError::from)?;
     if !confirmed {
         (live.audit)(
             audit_entry(

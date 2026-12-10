@@ -18,6 +18,7 @@ import {
 import { ALREADY_IN_WATCHLIST, sendRowsToWatchlist, summaryText } from "./SendToWatchlist";
 import { resultRowKeys, toResultRow } from "./ResultsTable";
 import { AAPL_ID, CATALOG, GME_ID, PAGE, SAVED, SAVED_ID, row } from "./testData";
+import { unnamedControls } from "../../test/a11y";
 
 vi.mock("../../lib/ipc", () => ({
   getScreenerCatalog: vi.fn(),
@@ -127,6 +128,8 @@ describe("ScreenerPage", () => {
 
     await user.click(within(table).getByRole("row", { name: "Open AAPL" }));
     expect(location()).toBe(`/instrument/${AAPL_ID}`);
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("checks values before running and shows Rust's errors on the right row", async () => {
@@ -284,6 +287,20 @@ describe("ScreenerPage", () => {
       filters: [{ left: { name: "symbol" }, op: { name: "EQUAL" }, right: [{ value: "AAPL" }] }],
     });
     await waitFor(() => expect(location()).toBe("/screeners/11111111-2222-4333-8444-555555555555"));
+  });
+
+  it("Esc cancels the name form and focus returns to its button (P7-05)", async () => {
+    const user = userEvent.setup();
+    renderAt("/screeners");
+    await screen.findByLabelText("Field (filter 1)");
+    const open = screen.getByRole("button", { name: "Save screener" });
+    open.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByLabelText("Screener name")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Screener name")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save screener" })).toHaveFocus();
+    expect(m.save).not.toHaveBeenCalled();
   });
 
   it("renames and deletes a saved screener (Rust raises the confirm)", async () => {

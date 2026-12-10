@@ -46,7 +46,7 @@ pub async fn set_key_file_passphrase(
     // Argon2 with 64 MiB is CPU-heavy: keep it off the async runtime.
     tokio::task::spawn_blocking(move || session.set_key_file_passphrase(passphrase))
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
+        .map_err(AppError::from)?
 }
 
 #[tauri::command]
@@ -98,7 +98,7 @@ pub async fn forget_with_confirm(
     let confirmed =
         tokio::task::spawn_blocking(move || dialog.confirm(title, message, safe, confirm))
             .await
-            .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?;
+            .map_err(AppError::from)?;
     if !confirmed {
         return Err(AppError::cancelled_by_user());
     }

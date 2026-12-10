@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Button, Callout } from "../../components";
 import { announce } from "../../lib/announce";
 import { cancelAllOrders } from "../../lib/ipc";
+import { errorTone } from "../../lib/errors";
 import { toAppError, type AppError } from "../../lib/types";
 import { useOpenOrders, useSelectedAccountId } from "./useOrderData";
 
@@ -64,7 +65,7 @@ export function CancelAllButton() {
       </Button>
       {error && (
         <div className="absolute top-10 right-0 z-20 w-80">
-          <Callout tone="loss" role="alert">
+          <Callout tone={errorTone(error)} role="alert">
             <div className="flex flex-col gap-1.5">
               <span>{error.message}</span>
               {error.requestId && (

@@ -7,7 +7,9 @@
 
 import { useRef, useState } from "react";
 import { Button } from "../../components";
+import { cx } from "../../components/cx";
 import { announce } from "../../lib/announce";
+import { errorTone } from "../../lib/errors";
 import { fmtClientId } from "../../lib/format";
 import {
   cancelOrder,
@@ -29,7 +31,13 @@ export function replaceBlockedReason(order: Order): string | undefined {
 
 function ActionError({ error }: { error: AppError }) {
   return (
-    <span role="alert" className="max-w-[240px] text-[12px] whitespace-normal text-loss-text">
+    <span
+      role="alert"
+      className={cx(
+        "max-w-[240px] text-[12px] whitespace-normal",
+        errorTone(error) === "live" ? "text-live-text" : "text-loss-text",
+      )}
+    >
       {error.message}
       {error.requestId && (
         <>

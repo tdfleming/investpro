@@ -322,6 +322,17 @@ still needs `preview_replace` → `submit_replace` (native dialog), cancel still
   modal to the main window, so the window can be closed to the tray while it is open.
   Submit and replace re-check live trading after their dialogs, so a hide during those
   dialogs sends nothing.
+- **Installing an update** (`install_update`, P7-01; prod build only): after the user
+  confirms the native "Install update" dialog, set to `false` through the same force-off
+  path (reason "installing an update"), then refuse to install if any order submit,
+  replace, cancel, cancel-all or instruction request is being sent (`trading.rs` counts its
+  own sends; read-only, the gate is unchanged) or an instruction is in progress. The same
+  check also runs before the download. Because live trading is off before the second
+  check, a submit, replace or instruction that wasn't counted yet fails its precheck
+  ("Turn on live trading to submit.") and sends nothing. Known gap: a **cancel** (which
+  never needs live trading) started in the moment between that check and the restart is
+  cut off; its outcome then shows in the order list after the restart (nothing is
+  retried).
 - On any API key paste (`connect_account`), even of the same key for the same account:
   set to `false` (and drop preview tokens) before the pasted key is validated (user
   decision, Phase 3). Until the pasted key is accepted or rejected, turning live trading

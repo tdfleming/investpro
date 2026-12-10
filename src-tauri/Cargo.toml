@@ -12,8 +12,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 # Production build profile: points the client at api.clearstreet.com (task P0-03). It
-# also turns on the single-instance guard (mock/dev builds never block each other or prod).
-prod = ["dep:tauri-plugin-single-instance"]
+# also turns on the single-instance guard (mock/dev builds never block each other or prod)
+# and the updater (P7-01; mock/dev builds never check for or install updates).
+prod = ["dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -30,6 +31,10 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 # Opens news links in the system browser, from Rust only (`open_news_link`; no webview
 # permission). User-approved 2026-12-09.
 tauri-plugin-opener = "2"
+# In-app updates from GitHub Releases (P7-01), used from Rust only (`check_for_update` /
+# `install_update`; no updater permission for any webview). Prod builds only (see the
+# `prod` feature). Approved in PLAN.md §3.
+tauri-plugin-updater = { version = "2", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "http2", "charset"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

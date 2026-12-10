@@ -128,6 +128,36 @@ describe("InstrumentPage", () => {
     useTicketStore.getState().reset();
   });
 
+  it("B / S open the ticket as Buy / Sell when focus is not in an input (UI_SPEC §8)", async () => {
+    useTicketStore.getState().reset();
+    getInstrument.mockResolvedValue(instrument());
+    const user = userEvent.setup();
+    renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    await screen.findByRole("button", { name: "Buy" });
+    await user.keyboard("b");
+    expect(await screen.findByText("Orders page")).toBeInTheDocument();
+    expect(useTicketStore.getState().prefill).toMatchObject({ symbol: "AAPL", side: "BUY" });
+    useTicketStore.getState().reset();
+  });
+
+  it("B / S do nothing while typing in an input or with a modifier", async () => {
+    useTicketStore.getState().reset();
+    getInstrument.mockResolvedValue(instrument());
+    const user = userEvent.setup();
+    renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    await screen.findByRole("button", { name: "Buy" });
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    await user.keyboard("bs");
+    await user.keyboard("{Meta>}s{/Meta}{Control>}b{/Control}");
+    input.blur();
+    await user.keyboard("{Shift>}S{/Shift}");
+    expect(useTicketStore.getState().prefill).toBeNull();
+    expect(screen.queryByText("Orders page")).not.toBeInTheDocument();
+    input.remove();
+  });
+
   it("shows NYSE American as AMEX and an unknown MIC as given", async () => {
     getInstrument.mockResolvedValueOnce(instrument({ venue: "XASE" }));
     const { unmount } = renderAt("/instrument/AAPL");

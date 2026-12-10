@@ -14,6 +14,8 @@ export type DataTableColumn<T> = {
   width?: string;
   /** Visually hidden header text, for action columns. */
   headerHidden?: boolean;
+  /** Sortable column's current order, set as `aria-sort` on its header. */
+  sort?: "ascending" | "descending" | "none";
 };
 
 export type DataTableDensity = "compact" | "comfortable";
@@ -76,6 +78,7 @@ export function DataTable<T>({
               <th
                 key={c.key}
                 scope="col"
+                aria-sort={c.sort}
                 style={c.width ? { width: c.width } : undefined}
                 className={cx(
                   "sticky top-0 z-10 h-8 border-b border-line bg-s1 px-3 text-[11px] font-semibold tracking-[0.06em] whitespace-nowrap text-muted uppercase",

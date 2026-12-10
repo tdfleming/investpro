@@ -107,7 +107,7 @@ pub fn unknown_from_db(db: Arc<Db>) -> UnknownSource {
                 crate::orders::reconcile::unknown_statuses(&db, account_id)
             })
             .await
-            .map_err(|e| AppError::internal(format!("Unknown-order lookup failed: {e}")))?
+            .map_err(AppError::from)?
         })
     })
 }

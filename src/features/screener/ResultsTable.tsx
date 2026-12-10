@@ -68,6 +68,7 @@ export function ResultsTable({ rows, sorts, onSort, sortDisabled }: ResultsTable
     return {
       key,
       numeric: isNumericColumn(h),
+      sort: dir === "ASC" ? "ascending" : dir === "DESC" ? "descending" : "none",
       header: (
         <button
           type="button"
