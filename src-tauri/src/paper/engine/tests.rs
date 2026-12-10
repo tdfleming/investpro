@@ -57,6 +57,16 @@ fn snap(id: &str, symbol: &str, bid: &str, ask: &str) -> Value {
     })
 }
 
+/// A quote poll's snapshot whose bid and ask were quoted at `at` (L2: resting orders fill
+/// only from quotes at or after they were placed).
+fn polled(id: &str, symbol: &str, bid: &str, ask: &str, at: DateTime<Utc>) -> MarketDataSnapshot {
+    let mut s: MarketDataSnapshot = serde_json::from_value(snap(id, symbol, bid, ask)).expect("s");
+    let q = s.last_quote.as_mut().expect("quote");
+    q.bid_timestamp = Some(at);
+    q.ask_timestamp = Some(at);
+    s
+}
+
 fn draft(id: &str, symbol: &str, side: &str, qty: &str, limit: Option<&str>) -> OrderDraft {
     draft_with(id, symbol, side, qty, limit, "DAY")
 }
@@ -219,7 +229,7 @@ async fn resting_limit_fills_on_a_later_poll_that_crosses() {
 
     // A poll that doesn't cross: nothing happens.
     let still: Vec<MarketDataSnapshot> =
-        vec![serde_json::from_value(snap(AAPL_ID, "AAPL", "210.50", "210.20")).expect("s")];
+        vec![polled(AAPL_ID, "AAPL", "210.50", "210.20", morning())];
     let mut no_cross = still.clone();
     no_cross[0].last_quote.as_mut().expect("q").ask = Some(dec!(210.01));
     assert!(!h.engine.process_quotes(&no_cross).await.expect("poll"));
@@ -255,7 +265,7 @@ async fn resting_buys_recheck_cash_at_fill_and_cash_never_goes_negative() {
     h.send(&[draft("d2", "AAPL", "BUY", "40", Some("200"))])
         .await;
     let mut cross: Vec<MarketDataSnapshot> =
-        vec![serde_json::from_value(snap(AAPL_ID, "AAPL", "199", "199.50")).expect("s")];
+        vec![polled(AAPL_ID, "AAPL", "199", "199.50", morning())];
     cross[0].last_quote.as_mut().expect("q").ask = Some(dec!(199.50));
     assert!(h.engine.process_quotes(&cross).await.expect("poll"));
     let orders = ledger::list_orders(&h.db, false, 10).expect("read");
@@ -607,7 +617,7 @@ async fn preview_entries_are_local_estimates_and_the_dialog_copy_is_exact() {
         batch.orders[0].summary,
         "BUY 1 AAPL LMT 150.00 DAY \u{b7} OPEN"
     );
-    let copy = practice_dialog_copy(&batch.ready_orders());
+    let copy = practice_dialog_copy(&batch.ready_orders()).expect("copy");
     assert_eq!(copy.title, "Send 2 practice orders?");
     assert_eq!(
         copy.message,
@@ -620,7 +630,7 @@ async fn preview_entries_are_local_estimates_and_the_dialog_copy_is_exact() {
         (copy.safe_label.as_str(), copy.confirm_label.as_str()),
         ("Cancel", "Send practice orders")
     );
-    let one = practice_dialog_copy(&batch.ready_orders()[..1]);
+    let one = practice_dialog_copy(&batch.ready_orders()[..1]).expect("copy");
     assert_eq!(one.title, "Send 1 practice order?");
     assert_eq!(one.confirm_label, "Send practice order");
     h.assert_read_only();
@@ -729,4 +739,218 @@ async fn practice_portfolio_values_holdings_at_a_fresh_snapshot() {
     let ro = ReadOnlyClient::new(fake.clone());
     assert_eq!(practice_portfolio(&empty, &ro).await.expect("read"), None);
     assert!(fake.calls().is_empty());
+}
+
+// ---- safety-review fixes (M1, L1, L2, L4) ----------------------------------------------
+
+/// M1: a quantity above the practice cap is a field error, before any amount is computed.
+#[tokio::test]
+async fn m1_preview_caps_the_quantity() {
+    let h = Harness::new(aapl("214.90", "215.10"));
+    let err = h
+        .engine
+        .preview(&[draft("d1", "AAPL", "BUY", "1000000001", Some("1"))], None)
+        .await
+        .expect_err("too many");
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert_eq!(
+        err.details
+            .as_ref()
+            .and_then(|d| d.get("d1.quantity"))
+            .cloned(),
+        Some(ledger::MSG_QUANTITY_TOO_LARGE.to_string())
+    );
+    assert_eq!(h.engine.token_count(), 0);
+}
+
+/// M1: an estimate too large for a `Decimal` is `validation` "That amount is too large.",
+/// never a panic; the database stays usable afterwards.
+#[tokio::test]
+async fn m1_preview_amount_that_overflows_is_an_error_not_a_panic() {
+    let h = Harness::new(aapl("214.90", "215.10"));
+    let err = h
+        .engine
+        .preview(
+            &[draft(
+                "d1",
+                "AAPL",
+                "BUY",
+                "1000000000",
+                Some("100000000000000000000"),
+            )],
+            None,
+        )
+        .await
+        .expect_err("overflow");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Validation, checked::MSG_TOO_LARGE)
+    );
+    assert_eq!(h.engine.token_count(), 0);
+    assert!(h.engine.get_account().await.expect("db usable").is_some());
+}
+
+/// L1: the paper tokens are dropped (a reset, or a mode/money change) while a preview is
+/// reading: the preview refuses to store its batch.
+#[tokio::test]
+async fn l1_preview_refuses_to_store_after_tokens_were_dropped() {
+    let slot: Arc<OnceLock<std::sync::Weak<PaperEngine>>> = Arc::new(OnceLock::new());
+    let hook = slot.clone();
+    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>| {
+        // Runs after the preview's awaits, just before the store.
+        if let Some(engine) = hook.get().and_then(std::sync::Weak::upgrade) {
+            engine.invalidate_tokens();
+        }
+        Ok(GuidedGate::default())
+    });
+    let h = Harness::with_rules(aapl("214.90", "215.10"), rules);
+    slot.set(Arc::downgrade(&h.engine)).expect("set once");
+    let err = h
+        .engine
+        .preview(&[draft("d1", "AAPL", "BUY", "1", None)], None)
+        .await
+        .expect_err("changed");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Blocked, MSG_STATE_CHANGED)
+    );
+    assert_eq!(h.engine.token_count(), 0, "nothing stored");
+
+    // The caller's mode check also refuses.
+    let h = Harness::new(aapl("214.90", "215.10"));
+    let err = h
+        .engine
+        .preview_checked(&[draft("d1", "AAPL", "BUY", "1", None)], None, &|| false)
+        .await
+        .expect_err("mode changed");
+    assert_eq!(err.message, MSG_STATE_CHANGED);
+    assert_eq!(h.engine.token_count(), 0);
+}
+
+/// L2: a resting order fills only from a quote (on its side) at or after its creation;
+/// a snapshot without that timestamp is skipped.
+#[tokio::test]
+async fn l2_resting_orders_ignore_quotes_older_than_the_order_or_without_a_time() {
+    let h = Harness::new(aapl("214.90", "215.10"));
+    let out = h
+        .send(&[draft("d1", "AAPL", "BUY", "1", Some("210"))])
+        .await;
+    let id = out.open[0].id.clone();
+    let is_open = |h: &Harness| {
+        ledger::get_order(&h.db, &id)
+            .expect("read")
+            .expect("order")
+            .status
+            == PaperOrderStatus::Open
+    };
+
+    // Crosses, but quoted a minute before the order was placed.
+    let stale = vec![polled(
+        AAPL_ID,
+        "AAPL",
+        "208.90",
+        "209.00",
+        morning() - Duration::minutes(1),
+    )];
+    assert!(!h.engine.process_quotes(&stale).await.expect("poll"));
+    assert!(is_open(&h));
+
+    // Crosses, no quote time at all.
+    let untimed: Vec<MarketDataSnapshot> =
+        vec![serde_json::from_value(snap(AAPL_ID, "AAPL", "208.90", "209.00")).expect("s")];
+    assert!(!h.engine.process_quotes(&untimed).await.expect("poll"));
+    assert!(is_open(&h));
+
+    // A fresh bid doesn't make a stale ask usable for a buy.
+    let mut wrong_side = polled(AAPL_ID, "AAPL", "208.90", "209.00", morning());
+    wrong_side.last_quote.as_mut().expect("q").ask_timestamp =
+        Some(morning() - Duration::seconds(1));
+    assert!(!h.engine.process_quotes(&[wrong_side]).await.expect("poll"));
+    assert!(is_open(&h));
+
+    // Quoted at the order's creation time: fills.
+    let fresh = vec![polled(AAPL_ID, "AAPL", "208.90", "209.00", morning())];
+    assert!(h.engine.process_quotes(&fresh).await.expect("poll"));
+    assert!(!is_open(&h));
+}
+
+/// Makes every practice fill of `symbol` fail inside the ledger transaction (a database
+/// error part-way through a batch).
+fn fail_fills_of(db: &Db, symbol: &str) {
+    db.execute_batch_for_test(&format!(
+        "CREATE TRIGGER fail_fill BEFORE INSERT ON paper_fills WHEN NEW.symbol = '{symbol}'
+         BEGIN SELECT RAISE(ABORT, 'nope'); END;"
+    ))
+    .expect("trigger");
+}
+
+fn two_symbols() -> FakeApi {
+    FakeApi::new().with_snapshots(vec![
+        snap(AAPL_ID, "AAPL", "214.90", "215.10"),
+        snap(XLE_ID, "XLE", "89.30", "89.40"),
+    ])
+}
+
+/// L4: a submit that fails part-way still watches, emits `paper-update` and tells plan
+/// health about what already filled, then returns the error.
+#[tokio::test]
+async fn l4_execute_error_mid_batch_still_reports_what_happened() {
+    let h = Harness::new(two_symbols());
+    fail_fills_of(&h.db, "XLE");
+    let batch = h
+        .engine
+        .preview(
+            &[
+                draft("d1", "AAPL", "BUY", "1", None),
+                draft("d2", "XLE", "BUY", "1", None),
+            ],
+            None,
+        )
+        .await
+        .expect("preview");
+    h.engine.begin_submit(&batch.token).expect("begin");
+    let batch = h.engine.consume(&batch.token).expect("consume");
+    let updates_before = h.updates.lock().expect("lock").len();
+    h.engine.execute(&batch).await.expect_err("XLE fill fails");
+
+    assert_eq!(h.cash(), dec!(10000) - dec!(215.10), "AAPL filled");
+    assert_eq!(*h.changed.lock().expect("lock"), 1, "plan health told");
+    let updates = h.updates.lock().expect("lock").clone();
+    assert!(updates.len() > updates_before, "paper-update emitted");
+    let last = updates.last().expect("update");
+    assert_eq!(last.account.cash, dec!(10000) - dec!(215.10));
+    assert_eq!(last.recent_fills.len(), 1);
+    assert!(
+        h.engine.watched_ids().contains(&AAPL_ID.to_string()),
+        "watch refreshed"
+    );
+}
+
+/// L4: a quote poll that fails part-way still emits and tells plan health about the
+/// fills that already happened, then returns the error.
+#[tokio::test]
+async fn l4_sweep_error_mid_poll_still_reports_what_happened() {
+    let h = Harness::new(two_symbols());
+    h.send(&[draft("d1", "AAPL", "BUY", "1", Some("210"))])
+        .await;
+    h.send(&[draft("d2", "XLE", "BUY", "1", Some("80"))]).await;
+    fail_fills_of(&h.db, "XLE");
+    let updates_before = h.updates.lock().expect("lock").len();
+    let poll = vec![
+        polled(AAPL_ID, "AAPL", "208.90", "209.00", morning()),
+        polled(XLE_ID, "XLE", "78.90", "79.00", morning()),
+    ];
+    h.engine
+        .process_quotes(&poll)
+        .await
+        .expect_err("XLE fill fails");
+
+    assert_eq!(h.cash(), dec!(10000) - dec!(209.00), "AAPL filled");
+    assert_eq!(*h.changed.lock().expect("lock"), 1, "plan health told");
+    let updates = h.updates.lock().expect("lock").clone();
+    assert!(updates.len() > updates_before, "paper-update emitted");
+    assert_eq!(
+        updates.last().expect("update").account.cash,
+        dec!(10000) - dec!(209.00)
+    );
 }

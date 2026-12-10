@@ -15,7 +15,9 @@
 //!   partial fills, no fees.
 //! - **Resting orders** ([`PaperEngine::process_quotes`]): the quote poller polls the
 //!   instruments of open paper orders and paper positions under the owner
-//!   [`QUOTE_OWNER`]; each `market-data` poll fills a resting LIMIT whose quote crosses.
+//!   [`QUOTE_OWNER`]; each `market-data` poll fills a resting LIMIT whose quote crosses,
+//!   but only from a quote timestamped at or after the order was placed (ask time for a
+//!   buy, bid time for a sell); a snapshot without that time is skipped.
 //!   Cash isn't reserved for open limit buys: it is checked again at the fill (the ledger
 //!   rejects a buy the cash no longer covers, so cash never goes negative).
 //! - **DAY expiry** ([`day_order_expiry`]): a DAY order ends at the first 16:00 New York
@@ -23,12 +25,19 @@
 //!   app). Holidays aren't skipped: a DAY order placed on a market holiday ends at 16:00
 //!   that day. Checked on every quote poll and by a once-a-minute sweep.
 //! - Every change emits `paper-update` (through [`EngineHooks`]); fills and resets also
-//!   tell plan health (practice money) that holdings changed.
+//!   tell plan health (practice money) that holdings changed. A submit or poll that fails
+//!   part-way still does this for what already happened, then returns the error.
+//! - A preview stores its token only if no reset or mode/money change happened while it
+//!   ran ([`PaperEngine::preview_checked`]).
+//! - Amounts use checked arithmetic ([`crate::checked`]): an overflow is `validation`
+//!   "That amount is too large.", never a panic. Quantities are capped at
+//!   [`ledger::MAX_QUANTITY`].
 //!
 //! Reads only through [`ReadOnlyApi`] (SAFETY.md N-9): this file must stay free of the
 //! names `n9_paper_never_references_trading_guard` looks for.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
@@ -36,6 +45,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use rust_decimal_macros::dec;
 use serde::Serialize;
 
+use crate::checked;
 use crate::clearstreet::envelope::Envelope;
 use crate::clearstreet::models::{
     Instrument, MarketDataSnapshot, OrderType, Position, PositionIntent, PositionType,
@@ -84,6 +94,8 @@ pub const MSG_BATCH_EMPTY: &str = "Add at least one order to the batch.";
 pub const MSG_BATCH_LIMIT: &str = "Batches are limited to 50 orders.";
 pub const MSG_DRAFTS_INVALID: &str = "Some orders need attention.";
 pub const MSG_TOKEN_EXPIRED: &str = "Preview expired. Preview again.";
+/// `blocked` when a reset or a mode/money change happened while a preview ran (L1).
+pub const MSG_STATE_CHANGED: &str = "Your practice account or mode changed. Preview again.";
 pub const MSG_ALREADY_CONFIRMING: &str = "This batch is already waiting for your confirmation.";
 pub const MSG_NOTHING_READY: &str =
     "Nothing to send: every order in this preview was rejected. Fix them and preview again.";
@@ -339,16 +351,17 @@ pub struct DialogCopy {
 /// UI_SPEC §10.11 "Practice order": Title `Send {n} practice order(s)?`, message
 /// `PRACTICE MONEY: nothing is sent to ClearStreet.`, a blank line, one line per order,
 /// a blank line, `Est. cost|proceeds  ${x}`; buttons `Cancel` / `Send practice order(s)`.
-pub fn practice_dialog_copy(orders: &[&PaperStoredOrder]) -> DialogCopy {
+/// `validation` "That amount is too large." if the estimate overflows.
+pub fn practice_dialog_copy(orders: &[&PaperStoredOrder]) -> Result<DialogCopy, AppError> {
     let n = orders.len();
     let plural = if n == 1 { "" } else { "s" };
     let mut net = Decimal::ZERO;
     for o in orders {
         if let PaperEntryOutcome::Ready { net_amount, .. } = o.outcome {
-            match o.order.side {
-                PaperSide::Buy => net += net_amount.abs(),
-                PaperSide::Sell => net -= net_amount.abs(),
-            }
+            net = match o.order.side {
+                PaperSide::Buy => checked::add(net, net_amount.abs())?,
+                PaperSide::Sell => checked::sub(net, net_amount.abs())?,
+            };
         }
     }
     let estimate = if net.is_sign_negative() && !net.is_zero() {
@@ -357,7 +370,7 @@ pub fn practice_dialog_copy(orders: &[&PaperStoredOrder]) -> DialogCopy {
         format!("Est. cost  {}", fmt_money(net))
     };
     let lines: Vec<&str> = orders.iter().map(|o| o.dialog_line.as_str()).collect();
-    DialogCopy {
+    Ok(DialogCopy {
         title: format!("Send {n} practice order{plural}?"),
         message: format!(
             "PRACTICE MONEY: nothing is sent to ClearStreet.\n\n{}\n\n{estimate}",
@@ -365,7 +378,7 @@ pub fn practice_dialog_copy(orders: &[&PaperStoredOrder]) -> DialogCopy {
         ),
         safe_label: "Cancel".to_string(),
         confirm_label: format!("Send practice order{plural}"),
-    }
+    })
 }
 
 /// UI_SPEC §10.11 "Reset practice account".
@@ -554,6 +567,16 @@ fn money2(d: Decimal) -> Decimal {
     d.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// L2: the snapshot's quote on `side` (ask for a buy, bid for a sell) carries a timestamp
+/// at or after `since`. `false` without a timestamp (not usable for a resting fill).
+fn quote_is_after(s: &MarketDataSnapshot, side: PaperSide, since: DateTime<Utc>) -> bool {
+    let at = s.last_quote.as_ref().and_then(|q| match side {
+        PaperSide::Buy => q.ask_timestamp,
+        PaperSide::Sell => q.bid_timestamp,
+    });
+    at.is_some_and(|t| t >= since)
+}
+
 /// The price a holding is valued at: last trade, else bid, else ask (all > 0).
 fn mark_price(s: &MarketDataSnapshot) -> Option<Decimal> {
     let positive = |p: Option<Decimal>| p.filter(|p| *p > Decimal::ZERO);
@@ -609,6 +632,9 @@ pub struct PaperEngine {
     /// expiry or reset.
     work: tokio::sync::Mutex<()>,
     hooks: OnceLock<EngineHooks>,
+    /// Bumped (under the `tokens` lock) every time the paper tokens are dropped: a reset
+    /// or a mode/money change. A preview that started before a bump never stores (L1).
+    token_epoch: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -629,6 +655,7 @@ impl PaperEngine {
             position_ids: Mutex::new(Vec::new()),
             work: tokio::sync::Mutex::new(()),
             hooks: OnceLock::new(),
+            token_epoch: AtomicU64::new(0),
         }
     }
 
@@ -746,16 +773,21 @@ impl PaperEngine {
 
     // ---- views -----------------------------------------------------------------------
 
-    fn position_view(&self, p: &PaperPosition) -> PaperPositionView {
+    fn position_view(&self, p: &PaperPosition) -> Result<PaperPositionView, AppError> {
         let cached = lock(&self.quotes).get(&p.instrument_id).cloned();
         let last = cached.as_ref().and_then(|c| c.mark);
-        let cost_basis = money2(p.quantity * p.avg_price);
-        let market_value = last.map(|px| money2(p.quantity * px));
-        let unrealized = market_value.map(|mv| mv - cost_basis);
+        let cost_basis = money2(checked::mul(p.quantity, p.avg_price)?);
+        let market_value = last
+            .map(|px| checked::mul(p.quantity, px).map(money2))
+            .transpose()?;
+        let unrealized = market_value
+            .map(|mv| checked::sub(mv, cost_basis))
+            .transpose()?;
         let pct = unrealized
             .filter(|_| cost_basis > Decimal::ZERO)
-            .map(|u| money2(u / cost_basis * dec!(100)));
-        PaperPositionView {
+            .map(|u| checked::mul(checked::div(u, cost_basis)?, dec!(100)).map(money2))
+            .transpose()?;
+        Ok(PaperPositionView {
             instrument_id: p.instrument_id.clone(),
             symbol: p.symbol.clone(),
             name: cached
@@ -768,26 +800,28 @@ impl PaperEngine {
             market_value,
             unrealized_pnl: unrealized,
             unrealized_pnl_pct: pct,
-        }
+        })
     }
 
-    fn account_view(&self, a: &PaperAccount, positions: &[PaperPosition]) -> PaperAccountView {
-        let market_value: Decimal = positions
-            .iter()
-            .map(|p| {
-                let v = self.position_view(p);
-                v.market_value.unwrap_or(v.cost_basis)
-            })
-            .sum();
-        PaperAccountView {
+    fn account_view(
+        &self,
+        a: &PaperAccount,
+        positions: &[PaperPosition],
+    ) -> Result<PaperAccountView, AppError> {
+        let mut market_value = Decimal::ZERO;
+        for p in positions {
+            let v = self.position_view(p)?;
+            market_value = checked::add(market_value, v.market_value.unwrap_or(v.cost_basis))?;
+        }
+        Ok(PaperAccountView {
             id: a.id.clone(),
             starting_cash: a.starting_cash.normalize(),
             cash: a.cash,
-            equity: a.cash + market_value,
+            equity: checked::add(a.cash, market_value)?,
             market_value,
             created_at: a.created_at.to_rfc3339(),
             reset_count: a.reset_count,
-        }
+        })
     }
 
     fn order_view(o: &PaperOrder, fill: Option<&PaperFill>) -> Result<PaperOrderView, AppError> {
@@ -850,8 +884,11 @@ impl PaperEngine {
         };
         Ok(Some(PaperUpdate {
             at: self.now().to_rfc3339(),
-            account: self.account_view(&account, &positions),
-            positions: positions.iter().map(|p| self.position_view(p)).collect(),
+            account: self.account_view(&account, &positions)?,
+            positions: positions
+                .iter()
+                .map(|p| self.position_view(p))
+                .collect::<Result<_, _>>()?,
             open_orders: open
                 .iter()
                 .map(|o| Self::order_view(o, None))
@@ -872,7 +909,9 @@ impl PaperEngine {
         let (account, positions) = self
             .blocking(|db| Ok((ledger::get_account(db)?, ledger::list_positions(db)?)))
             .await?;
-        Ok(account.map(|a| self.account_view(&a, &positions)))
+        account
+            .map(|a| self.account_view(&a, &positions))
+            .transpose()
     }
 
     /// `startingCash` already validated ([`validate_starting_cash`]).
@@ -886,7 +925,7 @@ impl PaperEngine {
             .await?;
         self.emit_update().await;
         self.holdings_changed();
-        Ok(self.account_view(&account, &[]))
+        self.account_view(&account, &[])
     }
 
     /// `blocked` "Create a practice account first." without one (checked before the reset
@@ -911,12 +950,12 @@ impl PaperEngine {
         self.refresh_watch().await;
         self.emit_update().await;
         self.holdings_changed();
-        Ok(self.account_view(&account, &[]))
+        self.account_view(&account, &[])
     }
 
     pub async fn positions(&self) -> Result<Vec<PaperPositionView>, AppError> {
         let positions = self.blocking(ledger::list_positions).await?;
-        Ok(positions.iter().map(|p| self.position_view(p)).collect())
+        positions.iter().map(|p| self.position_view(p)).collect()
     }
 
     /// Newest first, at most [`ORDERS_LIMIT`]. Expired DAY orders are swept first.
@@ -954,15 +993,18 @@ impl PaperEngine {
         fills.truncate(FILLS_PAGE as usize);
         Ok(PaperFillsPage {
             items: fills.iter().map(Self::fill_view).collect(),
-            next_page_token: more.then(|| (offset + FILLS_PAGE).to_string()),
+            next_page_token: more.then(|| offset.saturating_add(FILLS_PAGE).to_string()),
         })
     }
 
     // ---- tokens ----------------------------------------------------------------------
 
-    /// Drops every paper token (mode or money change, reset).
+    /// Drops every paper token (mode or money change, reset) and bumps the token epoch, so
+    /// a preview already running can't store its batch afterwards.
     pub fn invalidate_tokens(&self) {
-        lock(&self.tokens).clear();
+        let mut tokens = lock(&self.tokens);
+        tokens.clear();
+        self.token_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Live paper tokens (tests, diagnostics).
@@ -970,9 +1012,21 @@ impl PaperEngine {
         lock(&self.tokens).len()
     }
 
-    fn store(&self, batch: PaperBatch) -> Arc<PaperBatch> {
+    /// Stores `batch` unless the tokens were dropped (reset, mode or money change) since
+    /// `epoch` was read, or `unchanged` says the mode changed: then `blocked`
+    /// [`MSG_STATE_CHANGED`] and nothing is stored (L1). Checked under the `tokens` lock,
+    /// which [`Self::invalidate_tokens`] also takes.
+    fn store(
+        &self,
+        batch: PaperBatch,
+        epoch: u64,
+        unchanged: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Arc<PaperBatch>, AppError> {
         let batch = Arc::new(batch);
         let mut tokens = lock(&self.tokens);
+        if self.token_epoch.load(Ordering::SeqCst) != epoch || !unchanged() {
+            return Err(AppError::blocked(MSG_STATE_CHANGED));
+        }
         // One live paper preview at a time, like real previews.
         tokens.clear();
         tokens.insert(
@@ -982,7 +1036,7 @@ impl PaperEngine {
                 confirming: false,
             },
         );
-        batch
+        Ok(batch)
     }
 
     /// Before the dialogs: the token exists, is unused and unexpired, its cool-off (N-6)
@@ -1040,11 +1094,28 @@ impl PaperEngine {
     /// IPC.md `paper_preview` (see the module docs). Errors: `validation` (empty batch, more
     /// than 50 drafts, field errors keyed `"<draftId>.<field>"`), `blocked` (no account, a
     /// shape practice can't hold, selling more than you own, an N-rule).
+    ///
+    /// Without a mode check: [`Self::preview_checked`] is what `paper_preview` uses.
     pub async fn preview(
         &self,
         drafts: &[OrderDraft],
         guided_plan_id: Option<String>,
     ) -> Result<Arc<PaperBatch>, AppError> {
+        self.preview_checked(drafts, guided_plan_id, &|| true).await
+    }
+
+    /// [`Self::preview`], refusing to store the batch (`blocked` [`MSG_STATE_CHANGED`]) if,
+    /// while it read the account, instruments and quotes, the paper tokens were dropped
+    /// (a reset, or a mode/money change) or `unchanged` (the caller's check of the mode
+    /// epoch and money it captured before calling) returns false (L1).
+    pub async fn preview_checked(
+        &self,
+        drafts: &[OrderDraft],
+        guided_plan_id: Option<String>,
+        unchanged: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Arc<PaperBatch>, AppError> {
+        // Before any await: a reset or mode change from here on refuses the store.
+        let epoch = self.token_epoch.load(Ordering::SeqCst);
         let now = self.now();
         if drafts.is_empty() {
             return Err(AppError::new(ErrorKind::Validation, MSG_BATCH_EMPTY));
@@ -1109,18 +1180,30 @@ impl PaperEngine {
             let qty = parse_decimal(&d.quantity)
                 .filter(|q| *q > Decimal::ZERO)
                 .ok_or_else(|| AppError::internal("Validated draft without a quantity."))?;
+            // M1: a sane cap keeps every amount below far from `Decimal`'s limit.
+            if qty > ledger::MAX_QUANTITY {
+                let mut details = std::collections::BTreeMap::new();
+                details.insert(
+                    format!("{}.quantity", d.draft_id),
+                    ledger::MSG_QUANTITY_TOO_LARGE.to_string(),
+                );
+                return Err(
+                    AppError::new(ErrorKind::Validation, MSG_DRAFTS_INVALID).with_details(details)
+                );
+            }
             if side == PaperSide::Sell {
                 let held = positions
                     .iter()
                     .find(|p| p.instrument_id == inst.id)
                     .map_or(Decimal::ZERO, |p| p.quantity);
-                let waiting: Decimal = open_orders
-                    .iter()
-                    .filter(|o| o.instrument_id == inst.id && o.side == PaperSide::Sell)
-                    .map(|o| o.quantity)
-                    .sum();
+                let waiting = checked::sum(
+                    open_orders
+                        .iter()
+                        .filter(|o| o.instrument_id == inst.id && o.side == PaperSide::Sell)
+                        .map(|o| o.quantity),
+                )?;
                 let earlier = selling.entry(inst.id.clone()).or_default();
-                let left = held - waiting - *earlier;
+                let left = checked::sub(checked::sub(held, waiting)?, *earlier)?;
                 if qty > left {
                     return Err(AppError::blocked(format!(
                         "You can't sell more than you own. You own {} of {}.",
@@ -1128,7 +1211,7 @@ impl PaperEngine {
                         d.symbol
                     )));
                 }
-                *earlier += qty;
+                *earlier = checked::add(*earlier, qty)?;
             }
             self.remember_name(&inst);
             shapes.push((side, order_type, tif, qty));
@@ -1140,6 +1223,13 @@ impl PaperEngine {
         let quotes = self.fresh_quotes(&ids).await;
 
         // N-rules hook (N3; a no-op in N2).
+        // TODO(N3-01/N3-02, L5): N-3 for practice: a BUY batch must fit the practice cash
+        // (no margin) at preview, the same check `guided::rules::check` makes for real
+        // money. Until then only the ledger refuses a buy the cash doesn't cover, at the
+        // fill.
+        // TODO(N3-01/N3-02, L3): `RuleContext` needs a fresh market-hours read (market
+        // closed, early close, holidays) so N-1 works in practice, and so DAY expiry can
+        // follow early closes and holidays instead of a fixed 16:00 ET on weekdays.
         let guided = (self.rules)(&RuleContext {
             now,
             account: &account,
@@ -1150,7 +1240,7 @@ impl PaperEngine {
             quotes: &quotes,
         })?;
 
-        let equity = self.account_view(&account, &positions).equity;
+        let equity = self.account_view(&account, &positions)?.equity;
         let mut orders = Vec::with_capacity(drafts.len());
         for ((d, inst), (side, order_type, tif, qty)) in drafts.iter().zip(&instruments).zip(shapes)
         {
@@ -1178,21 +1268,22 @@ impl PaperEngine {
                     message: NO_LIVE_PRICE_MESSAGE.to_string(),
                 },
                 Some(px) => {
+                    // M1: checked; an overflow fails the preview with `validation`.
                     let (net, change) = match side {
                         PaperSide::Buy => {
-                            let cost = ledger::buy_cost(qty, px);
+                            let cost = ledger::buy_cost(qty, px)?;
                             (cost, -cost)
                         }
                         PaperSide::Sell => {
-                            let proceeds = ledger::sell_proceeds(qty, px);
+                            let proceeds = ledger::sell_proceeds(qty, px)?;
                             (proceeds, proceeds)
                         }
                     };
                     PaperEntryOutcome::Ready {
                         net_amount: net,
-                        gross_amount: money2(qty * px),
+                        gross_amount: money2(checked::mul(qty, px)?),
                         buying_power_before: account.cash,
-                        buying_power_after: account.cash + change,
+                        buying_power_after: checked::add(account.cash, change)?,
                         buying_power_change: change,
                         equity_after: equity,
                     }
@@ -1218,13 +1309,17 @@ impl PaperEngine {
             });
         }
 
-        Ok(self.store(PaperBatch {
-            token: format!("pt-{}", uuid::Uuid::now_v7()),
-            created_at: now,
-            expires_at: now + TOKEN_TTL,
-            orders,
-            guided,
-        }))
+        self.store(
+            PaperBatch {
+                token: format!("pt-{}", uuid::Uuid::now_v7()),
+                created_at: now,
+                expires_at: now + TOKEN_TTL,
+                orders,
+                guided,
+            },
+            epoch,
+            unchanged,
+        )
     }
 
     // ---- submit ----------------------------------------------------------------------
@@ -1240,6 +1335,29 @@ impl PaperEngine {
 
         let mut result = PaperSubmitResult::default();
         let mut filled_any = false;
+        let outcome = self
+            .execute_orders(&ready, &quotes, now, &mut result, &mut filled_any)
+            .await;
+        // L4: even after a mid-batch error, what already happened is watched, emitted and
+        // told to plan health before the error is returned.
+        self.refresh_watch().await;
+        self.emit_update().await;
+        if filled_any {
+            self.holdings_changed();
+        }
+        outcome.map(|()| result)
+    }
+
+    /// The loop of [`Self::execute`]: places and fills `ready` in order, recording each
+    /// outcome in `result` as it happens (so a later error doesn't lose earlier ones).
+    async fn execute_orders(
+        &self,
+        ready: &[&PaperStoredOrder],
+        quotes: &HashMap<String, PaperQuote>,
+        now: DateTime<Utc>,
+        result: &mut PaperSubmitResult,
+        filled_any: &mut bool,
+    ) -> Result<(), AppError> {
         for stored in ready {
             let (id, new) = (stored.id.clone(), stored.order.clone());
             let placed = self
@@ -1272,7 +1390,7 @@ impl PaperEngine {
                         .await?
                     {
                         FillOutcome::Filled(f) => {
-                            filled_any = true;
+                            *filled_any = true;
                             result
                                 .filled
                                 .push(Self::order_view(&f.order, Some(&f.fill))?);
@@ -1303,12 +1421,7 @@ impl PaperEngine {
                 }
             }
         }
-        self.refresh_watch().await;
-        self.emit_update().await;
-        if filled_any {
-            self.holdings_changed();
-        }
-        Ok(result)
+        Ok(())
     }
 
     /// `paper_cancel_order`: only `open` orders (`blocked` otherwise). Emits `paper-update`.
@@ -1372,6 +1485,37 @@ impl PaperEngine {
         open.reverse();
         let mut changed = false;
         let mut filled_any = false;
+        let outcome = self
+            .sweep_orders(open, snapshots, now, &mut changed, &mut filled_any)
+            .await;
+        // L4: even after a mid-sweep error, what already happened is watched, emitted and
+        // told to plan health before the error is returned.
+        if changed {
+            self.refresh_watch().await;
+            self.emit_update().await;
+        }
+        if filled_any {
+            self.holdings_changed();
+        }
+        outcome.map(|()| changed)
+    }
+
+    /// The loop of [`Self::sweep`] (oldest first).
+    ///
+    /// L2: a resting order fills only from a snapshot whose quote on the order's side
+    /// (`ask_timestamp` for a buy, `bid_timestamp` for a sell) is **at or after** the
+    /// order's `created_at`: a quote older than the order (e.g. a poll that started before
+    /// the order was placed) never fills it. A snapshot without that timestamp isn't
+    /// usable for a resting fill and is skipped (the order keeps resting; the immediate
+    /// fill at submit uses its own fresh snapshot).
+    async fn sweep_orders(
+        &self,
+        open: Vec<PaperOrder>,
+        snapshots: Option<&[MarketDataSnapshot]>,
+        now: DateTime<Utc>,
+        changed: &mut bool,
+        filled_any: &mut bool,
+    ) -> Result<(), AppError> {
         for order in open {
             if is_expired(&order, now) {
                 let id = order.id.clone();
@@ -1379,7 +1523,7 @@ impl PaperEngine {
                     ledger::close_order(db, &id, PaperOrderStatus::Expired, None, now)
                 })
                 .await?;
-                changed = true;
+                *changed = true;
                 continue;
             }
             let Some(snapshot) = snapshots
@@ -1387,6 +1531,9 @@ impl PaperEngine {
             else {
                 continue;
             };
+            if !quote_is_after(snapshot, order.side, order.created_at) {
+                continue;
+            }
             let quote = PaperQuote::from_snapshot(snapshot);
             let Some(px) = fill_price(order.side, order.order_type, order.limit_price, &quote)
             else {
@@ -1396,19 +1543,12 @@ impl PaperEngine {
             let outcome = self
                 .blocking(move |db| ledger::fill_order(db, &id, px, now))
                 .await?;
-            changed = true;
+            *changed = true;
             if matches!(outcome, FillOutcome::Filled(_)) {
-                filled_any = true;
+                *filled_any = true;
             }
         }
-        if changed {
-            self.refresh_watch().await;
-            self.emit_update().await;
-        }
-        if filled_any {
-            self.holdings_changed();
-        }
-        Ok(changed)
+        Ok(())
     }
 }
 
@@ -1453,9 +1593,9 @@ pub async fn practice_portfolio(
         let Some(price) = mark_price(snapshot) else {
             return Ok(None);
         };
-        let market_value = money2(p.quantity * price);
-        let cost_basis = money2(p.quantity * p.avg_price);
-        value += market_value;
+        let market_value = money2(checked::mul(p.quantity, price)?);
+        let cost_basis = money2(checked::mul(p.quantity, p.avg_price)?);
+        value = checked::add(value, market_value)?;
         positions.push(Position {
             account_id: 0,
             instrument_id: p.instrument_id.clone(),
@@ -1473,14 +1613,14 @@ pub async fn practice_portfolio(
             daily_unrealized_pnl: None,
             daily_unrealized_pnl_pct: None,
             instrument_price: Some(price),
-            unrealized_pnl: Some(market_value - cost_basis),
+            unrealized_pnl: Some(checked::sub(market_value, cost_basis)?),
             unrealized_pnl_pct: None,
             underlying_instrument_id: None,
             underlying_instrument_type: None,
         });
     }
     Ok(Some(PracticePortfolio {
-        equity: account.cash + value,
+        equity: checked::add(account.cash, value)?,
         positions,
     }))
 }

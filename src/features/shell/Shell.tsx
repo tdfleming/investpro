@@ -51,7 +51,7 @@ export function Shell() {
   // `plan-health` → ['plan', 'health'] query cache (Guided Today, N1-09).
   usePlanHealthUpdates(currentMoney);
   // Paper engine → ['paper', …] caches, plan health refresh, fill announcements (N2-03).
-  usePaperUpdates();
+  usePaperUpdates(currentMoney);
   // Orders poller → ['orders','open',id] / ['executions','today',id] + live region.
   useOrderUpdates();
   // Omni poller → ['omni','turns'] query cache.

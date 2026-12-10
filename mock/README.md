@@ -35,6 +35,9 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   - `GME` — `HARD_TO_BORROW`, `short_sale_restricted: true`
   - `NOSH` — `NOT_SHORTABLE`, `short_sale_restricted: null`
   - `PROH` — `EASY_TO_BORROW` with `is_short_prohibited: true`
+  - `/v1/market-data/snapshot?instrument_ids=…` stamps each served quote's
+    `bid_timestamp` / `ask_timestamp` with the request time (the practice engine fills a
+    resting order only from a quote at or after the order was placed).
 - **Borrow rates** (`/v1/locates/rates/{id or symbol}`, a decimal fraction as in the spec):
   `AAPL` `0.0025`, `XLE` `0.0030`, `TSLA` `0.0040`, `GME` `0.4500`; other seeded instruments
   answer 404 ("no rate cached"); unknown ones go to Prism.

@@ -205,7 +205,7 @@ pub async fn get_positions(state: State<'_, AppState>) -> Result<Vec<Position>, 
 /// already holds (from `get_positions` / `position-update`). No API call.
 #[tauri::command]
 pub async fn compute_exposure(positions: Vec<Position>) -> Result<Exposure, AppError> {
-    Ok(exposure::compute(&positions))
+    exposure::compute(&positions)
 }
 
 #[tauri::command]

@@ -12,7 +12,9 @@
 use rust_decimal::Decimal;
 use serde::Serialize;
 
+use crate::checked;
 use crate::clearstreet::models::{Position, SecurityType};
+use crate::error::AppError;
 
 /// Return type of `compute_exposure` (docs/IPC.md). Money as decimal strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -32,8 +34,10 @@ pub struct Exposure {
     pub net: Decimal,
 }
 
-/// Computes exposure for `positions`. An empty list gives all zeros.
-pub fn compute(positions: &[Position]) -> Exposure {
+/// Computes exposure for `positions`. An empty list gives all zeros. The positions come
+/// from the UI, so the sums are checked: an overflow is `validation` "That amount is too
+/// large." (never a panic).
+pub fn compute(positions: &[Position]) -> Result<Exposure, AppError> {
     let mut long = Decimal::ZERO;
     let mut short = Decimal::ZERO;
     for p in positions {
@@ -42,17 +46,17 @@ pub fn compute(positions: &[Position]) -> Exposure {
         }
         let value = p.market_value.abs();
         if p.quantity.is_sign_negative() {
-            short += value;
+            short = checked::add(short, value)?;
         } else {
-            long += value;
+            long = checked::add(long, value)?;
         }
     }
-    Exposure {
+    Ok(Exposure {
         long: long.normalize(),
         short: short.normalize(),
-        gross: (long + short).normalize(),
-        net: (long - short).normalize(),
-    }
+        gross: checked::add(long, short)?.normalize(),
+        net: checked::sub(long, short)?.normalize(),
+    })
 }
 
 #[cfg(test)]
@@ -77,7 +81,7 @@ mod tests {
 
     #[test]
     fn empty_portfolio_is_all_zero() {
-        let e = compute(&[]);
+        let e = compute(&[]).expect("exposure");
         assert_eq!(e.long, Decimal::ZERO);
         assert_eq!(e.short, Decimal::ZERO);
         assert_eq!(e.gross, Decimal::ZERO);
@@ -94,7 +98,8 @@ mod tests {
         let e = compute(&[
             pos("AAPL", "COMMON_STOCK", "100", "15050.00"),
             pos("SPY", "COMMON_STOCK", "0.5", "301.25"),
-        ]);
+        ])
+        .expect("exposure");
         assert_eq!(e.long, dec!(15351.25));
         assert_eq!(e.short, Decimal::ZERO);
         assert_eq!(e.gross, dec!(15351.25));
@@ -107,7 +112,8 @@ mod tests {
         let e = compute(&[
             pos("AAPL", "COMMON_STOCK", "100", "15050.00"),
             pos("TSLA", "COMMON_STOCK", "-50", "-9000.00"),
-        ]);
+        ])
+        .expect("exposure");
         assert_eq!(e.long, dec!(15050));
         assert_eq!(e.short, dec!(9000));
         assert_eq!(e.gross, dec!(24050));
@@ -116,7 +122,7 @@ mod tests {
 
     #[test]
     fn short_side_comes_from_quantity_even_if_market_value_is_unsigned() {
-        let e = compute(&[pos("XLE", "COMMON_STOCK", "-40", "3620.00")]);
+        let e = compute(&[pos("XLE", "COMMON_STOCK", "-40", "3620.00")]).expect("exposure");
         assert_eq!(e.short, dec!(3620));
         assert_eq!(e.long, Decimal::ZERO);
         assert_eq!(e.net, dec!(-3620));
@@ -132,7 +138,8 @@ mod tests {
         let call = pos("AAPL  250117C00190000", "OPTION", "10", "2700.00");
         // A short (written) put: −2 contracts at 1.25 → −250.00.
         let put = pos("TSLA  250117P00150000", "OPTION", "-2", "-250.00");
-        let e = compute(&[call, put, pos("AAPL", "COMMON_STOCK", "100", "15050.00")]);
+        let e = compute(&[call, put, pos("AAPL", "COMMON_STOCK", "100", "15050.00")])
+            .expect("exposure");
         assert_eq!(e.long, dec!(17750));
         assert_eq!(e.short, dec!(250));
         assert_eq!(e.gross, dec!(18000));
@@ -144,7 +151,8 @@ mod tests {
         let e = compute(&[
             pos("AAPL", "COMMON_STOCK", "10", "1500.10"),
             pos("TSLA", "COMMON_STOCK", "-20", "-3600.05"),
-        ]);
+        ])
+        .expect("exposure");
         assert_eq!(e.net, dec!(-2099.95));
         assert_eq!(e.gross, dec!(5100.15));
     }
@@ -154,7 +162,8 @@ mod tests {
         let e = compute(&[
             pos("USD", "CASH", "5000", "5000.00"),
             pos("MSFT", "COMMON_STOCK", "0", "0.00"),
-        ]);
+        ])
+        .expect("exposure");
         assert_eq!(e.gross, Decimal::ZERO);
     }
 
@@ -166,10 +175,29 @@ mod tests {
                 .into_iter()
                 .next()
                 .expect("example");
-        let e = compute(&positions);
+        let e = compute(&positions).expect("exposure");
         assert_eq!(e.long, dec!(17750));
         assert_eq!(e.short, dec!(9000));
         assert_eq!(e.gross, dec!(26750));
         assert_eq!(e.net, dec!(8750));
+    }
+
+    /// M1: positions come from the UI; sums too large for a `Decimal` are a validation
+    /// error, not a panic.
+    #[test]
+    fn m1_overflowing_exposure_is_an_error_not_a_panic() {
+        let huge = Decimal::MAX.to_string();
+        let err = compute(&[
+            pos("AAPL", "COMMON_STOCK", "1", &huge),
+            pos("MSFT", "COMMON_STOCK", "1", &huge),
+        ])
+        .expect_err("long overflow");
+        assert_eq!(err.message, checked::MSG_TOO_LARGE);
+        let err = compute(&[
+            pos("AAPL", "COMMON_STOCK", "1", &huge),
+            pos("TSLA", "COMMON_STOCK", "-1", &huge),
+        ])
+        .expect_err("gross overflow");
+        assert_eq!(err.kind, crate::error::ErrorKind::Validation);
     }
 }

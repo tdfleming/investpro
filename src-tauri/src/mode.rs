@@ -416,6 +416,13 @@ impl ModeService {
         (s.mode, s.money)
     }
 
+    /// Current money and change epoch: a caller that captures this before awaiting and
+    /// compares after knows whether the mode changed in between (paper preview, L1).
+    pub fn money_and_epoch(&self) -> (Money, u64) {
+        let inner = self.lock();
+        (inner.state.money, inner.epoch)
+    }
+
     fn snapshot(&self) -> (Persisted, u64) {
         let inner = self.lock();
         (inner.state, inner.epoch)

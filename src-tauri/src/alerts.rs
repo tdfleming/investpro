@@ -95,7 +95,8 @@ pub fn snapshot_change_pct(s: &MarketDataSnapshot) -> Option<Decimal> {
     if prev.is_zero() {
         return None;
     }
-    (price - prev)
+    price
+        .checked_sub(prev)?
         .checked_mul(Decimal::ONE_HUNDRED)?
         .checked_div(prev)
 }
