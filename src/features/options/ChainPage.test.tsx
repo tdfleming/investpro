@@ -326,6 +326,47 @@ describe("ChainPage", () => {
     );
   });
 
+  it("draws the expiry picker as a 40 px form control that never clips its dates", async () => {
+    // N1-01 / UI_SPEC §5.6: size="md" group, nowrap labels, a non-shrinking wrapper with
+    // room for its scrollbar below the buttons. 20+ expiries so the row overflows.
+    const many = Array.from({ length: 24 }, (_, i) => {
+      const month = String((i % 12) + 1).padStart(2, "0");
+      return `${2027 + Math.floor(i / 12)}-${month}-15`;
+    });
+    handlers.get_option_expiries = () => Promise.resolve(many);
+    renderPage();
+    await screen.findByRole("rowheader", { name: "250.00" });
+
+    const wrapper = screen.getByTestId("expiry-picker");
+    for (const c of ["flex-none", "overflow-x-auto", "pb-2", "[scrollbar-gutter:stable]"]) {
+      expect(wrapper).toHaveClass(c);
+    }
+    const group = within(wrapper).getByRole("group", { name: "Expiry" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons).toHaveLength(24);
+    for (const b of buttons) {
+      // size="md": 36 px buttons, 14 px text (in a 40 px group), never the 24 px sm size.
+      expect(b).toHaveClass("h-9", "text-[14px]");
+      expect(b).not.toHaveClass("h-6");
+      const label = b.querySelector("span");
+      expect(label).toHaveClass("whitespace-nowrap");
+    }
+    expect(within(group).getByRole("button", { name: "Jan 15, 2027" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Keyboard selection unchanged: Tab to a date, Enter selects it.
+    const dec = within(group).getByRole("button", { name: "Dec 15, 2027" });
+    dec.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(dec).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "Jan 15, 2027" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
   it("shades ITM cells from the underlying last price", async () => {
     renderPage();
     await screen.findByRole("rowheader", { name: "250.00" });
