@@ -132,6 +132,8 @@ struct State {
     economic_events: Vec<Value>,
     /// When set, `GET /v1/calendars/economic-events` fails with this error.
     economic_events_error: Option<AppError>,
+    /// When set, `GET /v1/instruments/{id}` fails with this error.
+    instrument_error: Option<AppError>,
 }
 
 /// Runs right before a guarded request would leave the "client" (before its precheck).
@@ -275,6 +277,7 @@ impl FakeApi {
                 market_facts_error: None,
                 economic_events: vec![],
                 economic_events_error: None,
+                instrument_error: None,
             }),
             before_guarded_send: None,
             during_preview: None,
@@ -420,6 +423,11 @@ impl FakeApi {
     /// `GET /v1/calendars/economic-events` fails with `e`.
     pub fn economic_events_error(self, e: AppError) -> Self {
         self.st().economic_events_error = Some(e);
+        self
+    }
+    /// `GET /v1/instruments/{id}` fails with `e`.
+    pub fn instrument_error(self, e: AppError) -> Self {
+        self.st().instrument_error = Some(e);
         self
     }
     pub fn set_open_orders(&self, orders: Vec<Value>) {
@@ -875,6 +883,9 @@ impl ClearStreetApi for FakeApi {
             }
             ["v1", "instruments", seg] => {
                 let key = decode(seg);
+                if let Some(e) = &self.st().instrument_error {
+                    return Err(e.clone());
+                }
                 let found = self
                     .st()
                     .instruments

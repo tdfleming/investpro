@@ -78,6 +78,8 @@ const COMMANDS: &[&str] = &[
     "check_for_update",
     "install_update",
     "get_available_update",
+    "learn_glossary",
+    "guided_broad_funds",
 ];
 
 fn main() {

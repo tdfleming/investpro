@@ -4,7 +4,9 @@
 pub mod accounts;
 pub mod alerts;
 pub mod app;
+pub mod guided;
 pub mod instructions;
+pub mod learn;
 pub mod live;
 pub mod market;
 pub mod omni;

@@ -1,0 +1,156 @@
+{
+  "status": "draft",
+  "reviewedOn": null,
+  "terms": [
+    {
+      "id": "stock",
+      "term": "Stock",
+      "short": "A small piece of ownership in one company. Its price moves up and down as people buy and sell it.",
+      "long": "When you buy a stock (also called a share), you own a small part of that company. If the company does well, the price may go up. If it does badly, the price may go down, sometimes a lot. Owning one company's stock ties your money to how that one company does."
+    },
+    {
+      "id": "fund",
+      "term": "Fund",
+      "short": "A basket that holds many investments at once. Buying one share of the fund gives you a slice of all of them.",
+      "long": "A fund pools money from many people and buys a group of investments, like stocks or bonds. Each share of the fund owns a little of everything inside. A fund charges a yearly fee, taken out of the fund's value. Some funds follow an index; others are run by managers who pick investments."
+    },
+    {
+      "id": "index-fund",
+      "term": "Index fund",
+      "short": "A fund that follows a market index, such as the S&P 500, by holding the same companies as the index.",
+      "long": "An index is a list that tracks part of the market, like the 500 large US companies in the S&P 500. An index fund simply holds what is on that list. Nobody picks favorites, so fees are usually low. Its value goes up and down with that whole part of the market."
+    },
+    {
+      "id": "etf",
+      "term": "ETF",
+      "short": "Exchange-traded fund: a fund you buy and sell during the day, like a stock.",
+      "long": "An ETF is a fund that trades on a stock exchange. You buy and sell its shares at the market price during the trading day, just like a stock. Many ETFs are index funds. In this app, ClearStreet's data doesn't say which symbols are ETFs, so InvestPro keeps its own short list of broad funds."
+    },
+    {
+      "id": "diversification",
+      "term": "Diversification",
+      "short": "Spreading your money across many investments, so one bad result hurts less.",
+      "long": "If all your money is in one company and it has a bad year, your whole portfolio feels it. Owning many different investments spreads that risk out. A broad index fund is one simple way to diversify. Diversification lowers the damage from any one investment, but it can't stop the whole market from falling."
+    },
+    {
+      "id": "portfolio",
+      "term": "Portfolio",
+      "short": "Everything you hold in your account: your stocks, funds and cash, taken together.",
+      "long": "Your portfolio is the full set of what you own. Looking at it as a whole helps you see the big picture. For example, you can check how much is in broad funds, how much is in single companies, and how much is cash. Your plan describes the mix you want."
+    },
+    {
+      "id": "limit-order",
+      "term": "Limit order",
+      "short": "An order to buy or sell only at your price or better. It may not fill if the price never gets there.",
+      "long": "With a buy limit order, you set the highest price you are willing to pay. With a sell limit order, you set the lowest price you will accept. You never pay more (or get less) than your limit. The trade-off is that the order may wait, or never fill, if the market price doesn't reach your limit."
+    },
+    {
+      "id": "market-order",
+      "term": "Market order",
+      "short": "An order to buy or sell right away at the best price available. The exact price isn't known in advance.",
+      "long": "A market order usually fills almost at once. But you don't choose the price. If the price is moving fast, or few people are trading, you may pay more (or get less) than the last price you saw. A limit order gives you control over the price instead."
+    },
+    {
+      "id": "bid",
+      "term": "Bid",
+      "short": "The highest price a buyer is offering right now. It is roughly what you would get if you sold at once.",
+      "long": "At any moment, buyers post the prices they are willing to pay. The highest of these is the bid. If you sell with a market order, you usually get a price close to the bid. The bid changes all day as people trade."
+    },
+    {
+      "id": "ask",
+      "term": "Ask",
+      "short": "The lowest price a seller will accept right now. It is roughly what you would pay if you bought at once.",
+      "long": "Sellers post the prices they want. The lowest of these is the ask (also called the offer). If you buy with a market order, you usually pay a price close to the ask. The ask is almost always a little higher than the bid."
+    },
+    {
+      "id": "spread",
+      "term": "Spread",
+      "short": "The gap between the bid and the ask. A wide spread means buying and selling costs you more.",
+      "long": "If the bid is $10.00 and the ask is $10.05, the spread is 5 cents. Buying at the ask and selling at the bid right away would lose that gap. Popular stocks and large funds usually have small spreads. Thinly traded ones can have wide spreads, and a limit order helps you control what you pay."
+    },
+    {
+      "id": "dividend",
+      "term": "Dividend",
+      "short": "Cash a company or fund pays to its owners, usually every few months.",
+      "long": "Some companies share part of their profits with shareholders as dividends. Funds pass on the dividends of what they hold. A company can raise, cut or stop its dividend at any time. Dividends are usually taxable income; check with a tax professional about your situation."
+    },
+    {
+      "id": "earnings",
+      "term": "Earnings",
+      "short": "A company's profit over a period. Companies report it every three months, and prices often move on the news.",
+      "long": "Earnings are what a company made after its costs. US public companies report results every quarter, on a date called the earnings date. The stock price can jump or drop sharply on that day, depending on how results compare with what people expected. Some investors avoid buying just before earnings because of that."
+    },
+    {
+      "id": "pe-ratio",
+      "term": "P/E ratio",
+      "short": "Price-to-earnings ratio: the share price divided by the company's yearly profit per share.",
+      "long": "The P/E ratio shows how much people pay for each dollar of a company's profit. A P/E of 20 means the price is 20 times one year's earnings per share. A high P/E often means people expect fast growth. A low one can mean slower growth or more worry. It is one clue, not a verdict, and it means little for companies with no profit."
+    },
+    {
+      "id": "market-value",
+      "term": "Market value",
+      "short": "What your holding is worth at today's price: the number of shares times the current price.",
+      "long": "If you own 10 shares and the price is $50, the market value is $500. It changes every time the price changes. It is not money in your pocket until you sell, and the price you get when selling may differ a little."
+    },
+    {
+      "id": "gain-loss",
+      "term": "Gain/loss",
+      "short": "How much more or less your holding is worth than what you paid for it.",
+      "long": "If you paid $400 for some shares and they are now worth $500, you have a $100 gain. If they are worth $350, you have a $50 loss. This app shows gain/loss based on your average cost. Prices move every day, so these numbers move too."
+    },
+    {
+      "id": "unrealized",
+      "term": "Unrealized",
+      "short": "A gain or loss on paper. It becomes realized only when you sell.",
+      "long": "While you still hold an investment, its gain or loss is unrealized: it can grow, shrink or flip as the price moves. When you sell, the gain or loss becomes realized and is locked in. Realized gains may be taxed; check with a tax professional about your situation."
+    },
+    {
+      "id": "settled-cash",
+      "term": "Settled cash",
+      "short": "Cash in your account that has fully cleared after a sale or deposit, so it is ready to use.",
+      "long": "When you sell, the money takes a short time to arrive for good. In the US, most stock trades settle one business day after the trade. Until then, the cash is unsettled. Guided mode only lets you buy with settled cash, so you never spend money that hasn't arrived yet."
+    },
+    {
+      "id": "margin",
+      "term": "Margin",
+      "short": "Money borrowed from your broker to buy investments. It adds interest costs and can make losses bigger.",
+      "long": "A margin account lets you borrow against what you own. That can make gains bigger, but it makes losses bigger too, and you pay interest on the loan. If prices fall far enough, the broker can sell your holdings to cover the loan. Guided mode never uses margin; it buys only with settled cash."
+    },
+    {
+      "id": "short-selling",
+      "term": "Short selling",
+      "short": "Selling shares you borrowed, hoping to buy them back cheaper later. Losses have no upper limit.",
+      "long": "A short seller borrows shares, sells them, and later buys them back to return them. If the price falls, they keep the difference. If the price rises, they lose money, and because a price can keep rising, the loss has no ceiling. Borrowing also costs a fee. Guided mode doesn't allow short selling."
+    },
+    {
+      "id": "option",
+      "term": "Option",
+      "short": "A contract that gives the right to buy or sell 100 shares at a set price before a set date.",
+      "long": "A call option is the right to buy; a put option is the right to sell. Options can lose all their value by the expiry date, often quickly. They are complex and risky, even for experienced investors. Guided mode shows options but doesn't trade them."
+    },
+    {
+      "id": "day-trade",
+      "term": "Day trade",
+      "short": "Buying and selling the same stock on the same day. Frequent day trading has special rules.",
+      "long": "If you buy a stock and sell it again before the market closes that day, that is one day trade. In a margin account, US rules can restrict you after four day trades in five business days unless you keep at least $25,000 in the account. In that case, Guided mode warns you before a third day trade and stops a fourth."
+    },
+    {
+      "id": "wash-sale",
+      "term": "Wash sale",
+      "short": "Selling at a loss and buying the same investment back within 30 days. The tax loss may not count.",
+      "long": "US tax rules say that if you sell at a loss and buy the same or a very similar investment within 30 days before or after, you may not be able to claim that loss right away. The loss is added to the cost of the new shares instead. This is a tax topic; check with a tax professional about your situation."
+    },
+    {
+      "id": "volatility",
+      "term": "Volatility",
+      "short": "How much and how quickly a price swings up and down. Higher volatility means bigger swings both ways.",
+      "long": "A volatile investment can rise or fall a lot in a short time. Single companies are usually more volatile than broad funds that hold hundreds of them. Volatility isn't good or bad by itself, but it can be hard to live with. Nobody knows where prices go next."
+    },
+    {
+      "id": "rebalancing",
+      "term": "Rebalancing",
+      "short": "Buying or selling to bring your portfolio back to the mix your plan sets.",
+      "long": "Over time, some holdings grow faster than others, so your mix drifts away from your plan. Rebalancing means trimming what has grown too big or adding to what has shrunk. Some investors check a few times a year, or when the mix drifts past a set amount. Selling can create taxable gains; check with a tax professional about your situation."
+    }
+  ]
+}
