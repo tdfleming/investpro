@@ -5,11 +5,13 @@
 //! `tokio::task::spawn_blocking`.
 
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use rust_decimal::Decimal;
 
 use crate::error::AppError;
 
@@ -17,12 +19,15 @@ use crate::error::AppError;
 const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_pending_send.sql")),
+    (3, include_str!("../migrations/0003_guided_foundations.sql")),
 ];
 
 /// Unknown-order rows in these final states are pruned after this many days.
 const UNKNOWN_ORDER_RETENTION_DAYS: i64 = 30;
 /// Option instruction rows are kept this long.
 const INSTRUCTION_RETENTION_DAYS: i64 = 365;
+/// Local daily closes are kept this long (DB_SCHEMA.md § Retention).
+pub const DAILY_CLOSE_RETENTION_DAYS: i64 = 400;
 
 impl From<rusqlite::Error> for AppError {
     fn from(err: rusqlite::Error) -> Self {
@@ -182,7 +187,40 @@ text_enum!(AuditAction {
     Reconcile => "reconcile",
     KeyConnected => "key_connected",
     KeyForgotten => "key_forgotten",
+    // Novice redesign (migration 0003).
+    ModeChange => "mode_change",
+    GuidedAck => "guided_ack",
+    CoachKeySet => "coach_key_set",
+    CoachKeyForgotten => "coach_key_forgotten",
+    PaperReset => "paper_reset",
 });
+
+text_enum!(
+    /// `plan_versions.status`. At most one `Draft` and one `Accepted` row at a time.
+    PlanStatus {
+        Draft => "draft",
+        Accepted => "accepted",
+        Superseded => "superseded",
+    }
+);
+
+text_enum!(
+    /// `plan_versions.source` (IPC.md `PlanInput.source`).
+    PlanSource {
+        Template => "template",
+        Coach => "coach",
+        User => "user",
+    }
+);
+
+text_enum!(
+    /// `daily_closes.source`: the day's `last_trade.price`, or the next day's
+    /// `previous_close` used to back-fill it. A `LastTrade` row is never overwritten.
+    CloseSource {
+        LastTrade => "last_trade",
+        PreviousClose => "previous_close",
+    }
+);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnknownOrder {
@@ -243,6 +281,46 @@ pub struct AuditEntry {
     pub token: Option<String>,
     pub client_ids: Vec<String>,
     pub summary: Option<String>,
+}
+
+/// The single `investor_profile` row ("About you", UI_SPEC §10.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InvestorProfileRow {
+    /// `InvestorProfileInput` JSON (IPC.md).
+    pub profile_json: String,
+    /// 0–100, computed in Rust from the answers.
+    pub risk_score: u8,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One `plan_versions` row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanVersionRow {
+    pub version: i64,
+    pub status: PlanStatus,
+    /// `PlanInput` JSON (IPC.md); limits as decimal strings.
+    pub plan_json: String,
+    pub source: PlanSource,
+    pub created_at: DateTime<Utc>,
+    pub accepted_at: Option<DateTime<Utc>>,
+}
+
+/// The plan versions that matter now (`plan_get`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CurrentPlans {
+    pub accepted: Option<PlanVersionRow>,
+    pub draft: Option<PlanVersionRow>,
+}
+
+/// One `daily_closes` row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DailyClose {
+    pub instrument_id: String,
+    /// New York trading date.
+    pub date: NaiveDate,
+    pub close: Decimal,
+    pub source: CloseSource,
+    pub recorded_at: DateTime<Utc>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -795,6 +873,298 @@ pub fn audit_outcome(
 }
 
 // ---------------------------------------------------------------------------------------
+// Investor profile (migration 0003)
+// ---------------------------------------------------------------------------------------
+
+/// The saved "About you" profile, if the user has answered it.
+pub fn get_investor_profile(db: &Db) -> Result<Option<InvestorProfileRow>, AppError> {
+    let row: Option<(String, i64, String)> = db
+        .conn()?
+        .query_row(
+            "SELECT profile_json, risk_score, updated_at FROM investor_profile WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(profile_json, risk_score, updated_at)| {
+        let risk_score = u8::try_from(risk_score)
+            .ok()
+            .filter(|s| *s <= 100)
+            .ok_or_else(|| {
+                AppError::bug(format_args!(
+                    "bad risk_score in local database: {risk_score}"
+                ))
+            })?;
+        Ok(InvestorProfileRow {
+            profile_json,
+            risk_score,
+            updated_at: parse_ts(&updated_at)?,
+        })
+    })
+    .transpose()
+}
+
+/// Creates or replaces the single profile row.
+pub fn save_investor_profile(db: &Db, row: &InvestorProfileRow) -> Result<(), AppError> {
+    if row.risk_score > 100 {
+        return Err(AppError::bug(format_args!(
+            "risk_score {} is out of range 0–100",
+            row.risk_score
+        )));
+    }
+    db.conn()?.execute(
+        "INSERT INTO investor_profile (id, profile_json, risk_score, updated_at)
+         VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET profile_json = excluded.profile_json,
+             risk_score = excluded.risk_score, updated_at = excluded.updated_at",
+        params![row.profile_json, row.risk_score, ts(row.updated_at)],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// Plan versions (migration 0003)
+// ---------------------------------------------------------------------------------------
+
+type RawPlanVersion = (i64, String, String, String, String, Option<String>);
+
+fn query_plan_versions(
+    conn: &Connection,
+    where_sql: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<PlanVersionRow>, AppError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT version, status, plan_json, source, created_at, accepted_at
+           FROM plan_versions {where_sql} ORDER BY version DESC"
+    ))?;
+    let raw = stmt
+        .query_map(args, |r| -> rusqlite::Result<RawPlanVersion> {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    raw.into_iter()
+        .map(
+            |(version, status, plan_json, source, created_at, accepted_at)| {
+                Ok(PlanVersionRow {
+                    version,
+                    status: PlanStatus::parse(&status)?,
+                    plan_json,
+                    source: PlanSource::parse(&source)?,
+                    created_at: parse_ts(&created_at)?,
+                    accepted_at: parse_ts_opt(accepted_at)?,
+                })
+            },
+        )
+        .collect()
+}
+
+/// Saves `plan_json` as the draft (one draft at a time): replaces the existing draft's
+/// content in place (same version number, `created_at = now`), or creates the next
+/// version. Returns the saved row.
+pub fn save_plan_draft(
+    db: &Db,
+    plan_json: &str,
+    source: PlanSource,
+    now: DateTime<Utc>,
+) -> Result<PlanVersionRow, AppError> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM plan_versions WHERE status = 'draft'
+              ORDER BY version DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let version = match existing {
+        Some(version) => {
+            tx.execute(
+                "UPDATE plan_versions SET plan_json = ?2, source = ?3, created_at = ?4
+                  WHERE version = ?1",
+                params![version, plan_json, source.as_str(), ts(now)],
+            )?;
+            version
+        }
+        None => {
+            let next: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(version), 0) + 1 FROM plan_versions",
+                [],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO plan_versions (version, status, plan_json, source, created_at)
+                 VALUES (?1, 'draft', ?2, ?3, ?4)",
+                params![next, plan_json, source.as_str(), ts(now)],
+            )?;
+            next
+        }
+    };
+    let saved = query_plan_versions(&tx, "WHERE version = ?1", [version])?.pop();
+    tx.commit()?;
+    saved.ok_or_else(|| AppError::bug(format_args!("plan version {version} vanished on save")))
+}
+
+/// Accepts the draft `version` in one transaction: the previously accepted version (if
+/// any) becomes `superseded`, the draft becomes `accepted` with `accepted_at = now`.
+/// Only the draft can be accepted; any other version is `blocked` and nothing changes.
+pub fn accept_plan_version(
+    db: &Db,
+    version: i64,
+    now: DateTime<Utc>,
+) -> Result<PlanVersionRow, AppError> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM plan_versions WHERE version = ?1",
+            [version],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if status.as_deref() != Some(PlanStatus::Draft.as_str()) {
+        return Err(AppError::blocked(
+            "Only the current draft plan can be accepted. Reload the plan and try again.",
+        ));
+    }
+    tx.execute(
+        "UPDATE plan_versions SET status = 'superseded' WHERE status = 'accepted'",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE plan_versions SET status = 'accepted', accepted_at = ?2 WHERE version = ?1",
+        params![version, ts(now)],
+    )?;
+    let accepted = query_plan_versions(&tx, "WHERE version = ?1", [version])?.pop();
+    tx.commit()?;
+    accepted.ok_or_else(|| AppError::bug(format_args!("plan version {version} vanished on accept")))
+}
+
+/// One plan version by number.
+pub fn get_plan_version(db: &Db, version: i64) -> Result<Option<PlanVersionRow>, AppError> {
+    let conn = db.conn()?;
+    Ok(query_plan_versions(&conn, "WHERE version = ?1", [version])?.pop())
+}
+
+/// The accepted plan and the draft, each if present (`plan_get`).
+pub fn get_current_plans(db: &Db) -> Result<CurrentPlans, AppError> {
+    let conn = db.conn()?;
+    let rows = query_plan_versions(&conn, "WHERE status IN ('accepted','draft')", [])?;
+    let mut current = CurrentPlans::default();
+    // Newest first, so the first row of each status wins.
+    for row in rows {
+        match row.status {
+            PlanStatus::Accepted if current.accepted.is_none() => current.accepted = Some(row),
+            PlanStatus::Draft if current.draft.is_none() => current.draft = Some(row),
+            _ => {}
+        }
+    }
+    Ok(current)
+}
+
+/// Every plan version, newest first (`plan_list_versions`).
+pub fn list_plan_versions(db: &Db) -> Result<Vec<PlanVersionRow>, AppError> {
+    let conn = db.conn()?;
+    query_plan_versions(&conn, "", [])
+}
+
+// ---------------------------------------------------------------------------------------
+// Daily closes (migration 0003)
+// ---------------------------------------------------------------------------------------
+
+const DATE_FORMAT: &str = "%Y-%m-%d";
+
+fn date_text(d: NaiveDate) -> String {
+    d.format(DATE_FORMAT).to_string()
+}
+
+/// Writes closes in one transaction (all or none). A row replaces an existing one for the
+/// same instrument and date unless that one came from `last_trade`, which is never
+/// overwritten. Returns how many rows were inserted or replaced.
+pub fn upsert_daily_closes(db: &Db, rows: &[DailyClose]) -> Result<usize, AppError> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let mut changed = 0;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO daily_closes (instrument_id, date, close, source, recorded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(instrument_id, date) DO UPDATE SET close = excluded.close,
+                 source = excluded.source, recorded_at = excluded.recorded_at
+              WHERE daily_closes.source <> 'last_trade'",
+        )?;
+        for row in rows {
+            changed += stmt.execute(params![
+                row.instrument_id,
+                date_text(row.date),
+                row.close.to_string(),
+                row.source.as_str(),
+                ts(row.recorded_at),
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+type RawDailyClose = (String, String, String, String, String);
+
+/// Closes for one instrument with `from <= date <= to`, oldest first.
+pub fn get_daily_closes(
+    db: &Db,
+    instrument_id: &str,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<DailyClose>, AppError> {
+    let conn = db.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT instrument_id, date, close, source, recorded_at FROM daily_closes
+          WHERE instrument_id = ?1 AND date >= ?2 AND date <= ?3
+          ORDER BY date",
+    )?;
+    let raw = stmt
+        .query_map(
+            params![instrument_id, date_text(from), date_text(to)],
+            |r| -> rusqlite::Result<RawDailyClose> {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    raw.into_iter()
+        .map(|(instrument_id, date, close, source, recorded_at)| {
+            Ok(DailyClose {
+                date: NaiveDate::parse_from_str(&date, DATE_FORMAT).map_err(|e| {
+                    AppError::bug(format_args!("bad date in local database: {date} ({e})"))
+                })?,
+                close: Decimal::from_str(&close).map_err(|e| {
+                    AppError::bug(format_args!("bad close in local database: {close} ({e})"))
+                })?,
+                source: CloseSource::parse(&source)?,
+                recorded_at: parse_ts(&recorded_at)?,
+                instrument_id,
+            })
+        })
+        .collect()
+}
+
+/// Deletes closes dated more than [`DAILY_CLOSE_RETENTION_DAYS`] days before `today` (a
+/// New York date). Returns how many rows were removed.
+pub fn prune_daily_closes(db: &Db, today: NaiveDate) -> Result<usize, AppError> {
+    let cutoff = today - chrono::Duration::days(DAILY_CLOSE_RETENTION_DAYS);
+    Ok(db.conn()?.execute(
+        "DELETE FROM daily_closes WHERE date < ?1",
+        [date_text(cutoff)],
+    )?)
+}
+
+// ---------------------------------------------------------------------------------------
 // Key/value and pruning
 // ---------------------------------------------------------------------------------------
 
@@ -816,9 +1186,14 @@ pub fn kv_set(db: &Db, key: &str, value: &str) -> Result<(), AppError> {
 
 /// Retention (DB_SCHEMA.md): finished unknown orders (`found`, `dismissed`,
 /// `resubmitted`) after 30 days, instructions after a year. Rows still in play
-/// (`pending_send`, `checking`, `not_found`) and the audit log are kept forever. Called
-/// once at startup (`lib.rs`, on a blocking thread).
+/// (`pending_send`, `checking`, `not_found`) and the audit log are kept forever. Daily
+/// closes after 400 days (the UTC date is close enough to the New York one at that
+/// range). Called once at startup (`lib.rs`, on a blocking thread).
 pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
+    let removed_closes = prune_daily_closes(db, now.date_naive())?;
+    if removed_closes > 0 {
+        tracing::info!(removed_closes, "pruned local daily closes");
+    }
     let conn = db.conn()?;
     let unknown_cutoff = ts(now - chrono::Duration::days(UNKNOWN_ORDER_RETENTION_DAYS));
     let removed_orders = conn.execute(
@@ -925,10 +1300,385 @@ mod tests {
     #[test]
     fn migrations_set_user_version_and_rerun_is_a_no_op() {
         let db = Db::open_in_memory().expect("open");
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), 3);
         migrate(&mut db.conn().expect("conn")).expect("second migrate");
-        assert_eq!(user_version(&db), 2);
+        assert_eq!(user_version(&db), 3);
         kv_set(&db, "k", "v").expect("tables still usable");
+    }
+
+    fn entry(action: AuditAction, at: DateTime<Utc>) -> AuditEntry {
+        AuditEntry {
+            at,
+            account_id: Some(19816),
+            action,
+            token: None,
+            client_ids: vec!["ip-1".into()],
+            summary: Some("line".into()),
+        }
+    }
+
+    #[test]
+    fn migration_3_keeps_audit_rows_and_ids_and_allows_new_actions() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        conn.execute_batch(MIGRATIONS[0].1).expect("v1");
+        conn.execute_batch(MIGRATIONS[1].1).expect("v2");
+        conn.pragma_update(None, "user_version", 2).expect("v2");
+        let db = Db(Mutex::new(conn));
+
+        // Rows under version 2, with a gap in the ids (an id the sequence already used).
+        let a = audit(&db, &entry(AuditAction::Preview, t(1))).expect("a");
+        audit_outcome(&db, a, "ok", Some("rid-a"), Some(r#"{"x":1}"#)).expect("outcome");
+        let b = audit(&db, &entry(AuditAction::SubmitStarted, t(2))).expect("b");
+        let c = audit(&db, &entry(AuditAction::LiveOff, t(3))).expect("c");
+        db.execute_batch_for_test(&format!("DELETE FROM audit_log WHERE id = {c}"))
+            .expect("simulate a used id");
+        let d = audit(&db, &entry(AuditAction::KeyForgotten, t(4))).expect("d");
+        // The highest id ever used is gone from the table but stays in the sequence.
+        let e = audit(&db, &entry(AuditAction::Reconcile, t(4))).expect("e");
+        db.execute_batch_for_test(&format!("DELETE FROM audit_log WHERE id = {e}"))
+            .expect("simulate a used high id");
+        assert!(
+            audit(&db, &entry(AuditAction::ModeChange, t(4))).is_err(),
+            "v2 doesn't know mode_change"
+        );
+        insert_unknown_order(&db, &unknown("ip-old", UnknownState::Checking, t(1)))
+            .expect("other tables untouched");
+
+        migrate(&mut db.conn().expect("conn")).expect("to v3");
+        assert_eq!(user_version(&db), 3);
+
+        type AuditRow = (i64, String, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<AuditRow> = {
+            let conn = db.conn().expect("conn");
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, action, outcome, request_id, detail_json FROM audit_log ORDER BY id",
+                )
+                .expect("prepare");
+            stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+        };
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    a,
+                    "preview".into(),
+                    Some("ok".into()),
+                    Some("rid-a".into()),
+                    Some(r#"{"x":1}"#.into())
+                ),
+                (b, "submit_started".into(), None, None, None),
+                (d, "key_forgotten".into(), None, None, None),
+            ]
+        );
+        // The outcome of a copied row can still be filled once.
+        audit_outcome(&db, b, "ok", None, None).expect("fill copied row");
+
+        for action in [
+            AuditAction::ModeChange,
+            AuditAction::GuidedAck,
+            AuditAction::CoachKeySet,
+            AuditAction::CoachKeyForgotten,
+            AuditAction::PaperReset,
+        ] {
+            let id = audit(&db, &entry(action, t(5))).expect("new action allowed");
+            assert!(id > e, "ids are never reused");
+        }
+        let bogus = db.execute_batch_for_test(
+            "INSERT INTO audit_log (at, action) VALUES ('2026-11-01T00:00:00.000Z', 'nonsense')",
+        );
+        assert!(bogus.is_err(), "the CHECK is still there");
+        let index: i64 = db
+            .conn()
+            .expect("conn")
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_audit_at'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("index");
+        assert_eq!(index, 1);
+        assert!(get_unknown_order(&db, "ip-old").expect("get").is_some());
+    }
+
+    #[test]
+    fn migration_3_empty_audit_log_starts_at_one() {
+        let db = Db::open_in_memory().expect("open");
+        assert_eq!(
+            audit(&db, &entry(AuditAction::Preview, t(1))).expect("a"),
+            1
+        );
+    }
+
+    fn profile(score: u8, at: DateTime<Utc>) -> InvestorProfileRow {
+        InvestorProfileRow {
+            profile_json: format!(r#"{{"horizonYears":{score}}}"#),
+            risk_score: score,
+            updated_at: at,
+        }
+    }
+
+    #[test]
+    fn investor_profile_get_and_save_replaces_the_one_row() {
+        let db = Db::open_in_memory().expect("open");
+        assert_eq!(get_investor_profile(&db).expect("get"), None);
+        save_investor_profile(&db, &profile(40, t(1))).expect("save");
+        assert_eq!(
+            get_investor_profile(&db).expect("get"),
+            Some(profile(40, t(1)))
+        );
+        save_investor_profile(&db, &profile(100, t(2))).expect("replace");
+        assert_eq!(
+            get_investor_profile(&db).expect("get"),
+            Some(profile(100, t(2)))
+        );
+        let count: i64 = db
+            .conn()
+            .expect("conn")
+            .query_row("SELECT COUNT(*) FROM investor_profile", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(count, 1);
+        assert!(save_investor_profile(&db, &profile(101, t(3))).is_err());
+        assert_eq!(
+            get_investor_profile(&db).expect("get"),
+            Some(profile(100, t(2))),
+            "a rejected save changes nothing"
+        );
+    }
+
+    #[test]
+    fn plan_drafts_replace_in_place_and_accept_supersedes() {
+        let db = Db::open_in_memory().expect("open");
+        assert_eq!(
+            get_current_plans(&db).expect("get"),
+            CurrentPlans::default()
+        );
+        assert!(list_plan_versions(&db).expect("list").is_empty());
+
+        let v1 = save_plan_draft(&db, r#"{"title":"A"}"#, PlanSource::Template, t(1)).expect("d");
+        assert_eq!(v1.version, 1);
+        assert_eq!(v1.status, PlanStatus::Draft);
+        assert_eq!(v1.accepted_at, None);
+        // One draft at a time: saving again replaces it.
+        let v1b = save_plan_draft(&db, r#"{"title":"A2"}"#, PlanSource::User, t(2)).expect("d");
+        assert_eq!(v1b.version, 1);
+        assert_eq!(v1b.plan_json, r#"{"title":"A2"}"#);
+        assert_eq!(v1b.source, PlanSource::User);
+        assert_eq!(v1b.created_at, t(2));
+        assert_eq!(list_plan_versions(&db).expect("list").len(), 1);
+
+        let acc1 = accept_plan_version(&db, 1, t(3)).expect("accept");
+        assert_eq!(acc1.status, PlanStatus::Accepted);
+        assert_eq!(acc1.accepted_at, Some(t(3)));
+        // Accepting it again (no longer a draft) is refused.
+        assert!(accept_plan_version(&db, 1, t(3)).is_err());
+        assert!(accept_plan_version(&db, 99, t(3)).is_err());
+
+        let v2 = save_plan_draft(&db, r#"{"title":"B"}"#, PlanSource::Coach, t(4)).expect("d");
+        assert_eq!(v2.version, 2);
+        let current = get_current_plans(&db).expect("get");
+        assert_eq!(current.accepted.as_ref().map(|p| p.version), Some(1));
+        assert_eq!(current.draft.as_ref().map(|p| p.version), Some(2));
+
+        accept_plan_version(&db, 2, t(5)).expect("accept 2");
+        let v1_now = get_plan_version(&db, 1).expect("get").expect("v1");
+        assert_eq!(v1_now.status, PlanStatus::Superseded);
+        assert_eq!(
+            v1_now.accepted_at,
+            Some(t(3)),
+            "history keeps its accept time"
+        );
+        let current = get_current_plans(&db).expect("get");
+        assert_eq!(current.accepted.map(|p| p.version), Some(2));
+        assert_eq!(current.draft, None);
+
+        let v3 = save_plan_draft(&db, r#"{"title":"C"}"#, PlanSource::User, t(6)).expect("d");
+        assert_eq!(v3.version, 3);
+        let list: Vec<(i64, PlanStatus)> = list_plan_versions(&db)
+            .expect("list")
+            .into_iter()
+            .map(|p| (p.version, p.status))
+            .collect();
+        assert_eq!(
+            list,
+            vec![
+                (3, PlanStatus::Draft),
+                (2, PlanStatus::Accepted),
+                (1, PlanStatus::Superseded),
+            ]
+        );
+        assert_eq!(get_plan_version(&db, 42).expect("get"), None);
+    }
+
+    #[test]
+    fn plan_accept_is_one_transaction() {
+        let db = Db::open_in_memory().expect("open");
+        save_plan_draft(&db, "{}", PlanSource::User, t(1)).expect("d1");
+        accept_plan_version(&db, 1, t(2)).expect("a1");
+        save_plan_draft(&db, "{}", PlanSource::User, t(3)).expect("d2");
+        // Make the second UPDATE fail; the supersede before it must roll back.
+        db.execute_batch_for_test(
+            "CREATE TRIGGER fail_accept BEFORE UPDATE OF accepted_at ON plan_versions
+               WHEN NEW.version = 2 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .expect("trigger");
+        assert!(accept_plan_version(&db, 2, t(4)).is_err());
+        let current = get_current_plans(&db).expect("get");
+        assert_eq!(current.accepted.map(|p| p.version), Some(1));
+        assert_eq!(current.draft.map(|p| p.version), Some(2));
+    }
+
+    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).expect("valid date")
+    }
+
+    fn close(id: &str, date: NaiveDate, price: &str, source: CloseSource) -> DailyClose {
+        DailyClose {
+            instrument_id: id.into(),
+            date,
+            close: Decimal::from_str(price).expect("decimal"),
+            source,
+            recorded_at: t(20),
+        }
+    }
+
+    #[test]
+    fn daily_closes_upsert_never_overwrites_last_trade() {
+        let db = Db::open_in_memory().expect("open");
+        let n = upsert_daily_closes(
+            &db,
+            &[
+                close(
+                    "spy",
+                    day(2026, 11, 18),
+                    "580.10",
+                    CloseSource::PreviousClose,
+                ),
+                close("spy", day(2026, 11, 19), "581.25", CloseSource::LastTrade),
+            ],
+        )
+        .expect("upsert");
+        assert_eq!(n, 2);
+        // last_trade replaces a previous_close row; nothing replaces a last_trade row.
+        let n = upsert_daily_closes(
+            &db,
+            &[
+                close("spy", day(2026, 11, 18), "580.20", CloseSource::LastTrade),
+                close("spy", day(2026, 11, 19), "999", CloseSource::PreviousClose),
+                close("spy", day(2026, 11, 19), "998", CloseSource::LastTrade),
+            ],
+        )
+        .expect("upsert");
+        assert_eq!(n, 1);
+        let rows = get_daily_closes(&db, "spy", day(2026, 11, 1), day(2026, 11, 30)).expect("r");
+        assert_eq!(
+            rows,
+            vec![
+                close("spy", day(2026, 11, 18), "580.20", CloseSource::LastTrade),
+                close("spy", day(2026, 11, 19), "581.25", CloseSource::LastTrade),
+            ]
+        );
+        // Scale is kept (stored as decimal text).
+        assert_eq!(rows[0].close.to_string(), "580.20");
+    }
+
+    #[test]
+    fn daily_closes_batch_is_all_or_none() {
+        let db = Db::open_in_memory().expect("open");
+        db.execute_batch_for_test(
+            "CREATE TRIGGER fail_close BEFORE INSERT ON daily_closes
+               WHEN NEW.instrument_id = 'bad' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .expect("trigger");
+        let res = upsert_daily_closes(
+            &db,
+            &[
+                close("spy", day(2026, 11, 18), "1", CloseSource::LastTrade),
+                close("bad", day(2026, 11, 18), "1", CloseSource::LastTrade),
+            ],
+        );
+        assert!(res.is_err());
+        assert!(
+            get_daily_closes(&db, "spy", day(2026, 1, 1), day(2026, 12, 31))
+                .expect("r")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn daily_closes_range_is_inclusive_oldest_first_per_instrument() {
+        let db = Db::open_in_memory().expect("open");
+        upsert_daily_closes(
+            &db,
+            &[
+                close("spy", day(2026, 11, 20), "3", CloseSource::LastTrade),
+                close("spy", day(2026, 11, 17), "1", CloseSource::LastTrade),
+                close("spy", day(2026, 11, 18), "2", CloseSource::LastTrade),
+                close("spy", day(2026, 11, 21), "4", CloseSource::LastTrade),
+                close("qqq", day(2026, 11, 18), "9", CloseSource::LastTrade),
+            ],
+        )
+        .expect("upsert");
+        let dates: Vec<NaiveDate> =
+            get_daily_closes(&db, "spy", day(2026, 11, 18), day(2026, 11, 20))
+                .expect("r")
+                .into_iter()
+                .map(|c| c.date)
+                .collect();
+        assert_eq!(dates, vec![day(2026, 11, 18), day(2026, 11, 20)]);
+        assert!(
+            get_daily_closes(&db, "none", day(2026, 1, 1), day(2026, 12, 31))
+                .expect("r")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn daily_closes_prune_keeps_400_days() {
+        let db = Db::open_in_memory().expect("open");
+        let today = day(2026, 11, 23);
+        let edge = today - chrono::Duration::days(DAILY_CLOSE_RETENTION_DAYS);
+        upsert_daily_closes(
+            &db,
+            &[
+                close(
+                    "spy",
+                    edge - chrono::Duration::days(1),
+                    "1",
+                    CloseSource::LastTrade,
+                ),
+                close("spy", edge, "2", CloseSource::LastTrade),
+                close("spy", today, "3", CloseSource::LastTrade),
+            ],
+        )
+        .expect("upsert");
+        assert_eq!(prune_daily_closes(&db, today).expect("prune"), 1);
+        let dates: Vec<NaiveDate> = get_daily_closes(&db, "spy", day(2000, 1, 1), today)
+            .expect("r")
+            .into_iter()
+            .map(|c| c.date)
+            .collect();
+        assert_eq!(dates, vec![edge, today]);
+        // db::prune at startup applies the same retention.
+        let later = today + chrono::Duration::days(1);
+        upsert_daily_closes(&db, &[close("qqq", edge, "5", CloseSource::LastTrade)])
+            .expect("upsert");
+        prune(
+            &db,
+            Utc.from_utc_datetime(&later.and_hms_opt(12, 0, 0).expect("time")),
+        )
+        .expect("prune");
+        assert!(
+            get_daily_closes(&db, "qqq", day(2000, 1, 1), later)
+                .expect("r")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -944,8 +1694,8 @@ mod tests {
             insert_unknown_order(&db, &unknown("ip-p", UnknownState::PendingSend, t(1))).is_err(),
             "v1 doesn't know pending_send"
         );
-        migrate(&mut db.conn().expect("conn")).expect("to v2");
-        assert_eq!(user_version(&db), 2);
+        migrate(&mut db.conn().expect("conn")).expect("to latest");
+        assert_eq!(user_version(&db), 3);
         let old = get_unknown_order(&db, "ip-old")
             .expect("get")
             .expect("kept");
