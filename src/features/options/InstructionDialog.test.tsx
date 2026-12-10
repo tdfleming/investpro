@@ -253,6 +253,55 @@ describe("InstructionDialog (UI_SPEC §5.7)", () => {
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("traps Tab inside the dialog; the radio group is one Tab stop (P7-05)", async () => {
+    const user = userEvent.setup();
+    // Focusable page content outside the dialog, before and after it.
+    const before = document.createElement("button");
+    const after = document.createElement("button");
+    document.body.prepend(before);
+    document.body.append(after);
+    renderDialog();
+    const dialog = screen.getByRole("dialog", { name: DIALOG_TITLE });
+    const checked = within(dialog).getByRole("radio", { checked: true });
+    expect(checked).toHaveFocus();
+    const review = within(dialog).getByRole("button", { name: REVIEW_LABEL });
+    // Shift+Tab from the first stop (the checked radio) wraps to the last button.
+    await user.tab({ shift: true });
+    expect(review).toHaveFocus();
+    // Tab from the last stop wraps back to the radio group, never leaving the dialog.
+    await user.tab();
+    expect(checked).toHaveFocus();
+    for (let i = 0; i < 6; i++) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+    // With a later radio checked, that radio is the first stop: Shift+Tab still wraps.
+    const radios = within(dialog).getAllByRole("radio");
+    await user.click(radios[1]);
+    expect(radios[1]).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(review).toHaveFocus();
+    before.remove();
+    after.remove();
+  });
+
+  it("gives focus back to the opener when it closes (P7-05)", () => {
+    const opener = document.createElement("button");
+    opener.textContent = "Instruction…";
+    document.body.appendChild(opener);
+    opener.focus();
+    const qc = createQueryClient();
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <InstructionDialog position={position()} onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(opener).not.toHaveFocus();
+    unmount();
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
 });
 
 describe("instruction form rules", () => {
