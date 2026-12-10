@@ -31,7 +31,7 @@ pub async fn start(db: &Arc<Db>, entry: AuditEntry) -> Result<i64, AppError> {
     let db = db.clone();
     tokio::task::spawn_blocking(move || db::audit(&db, &entry))
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
+        .map_err(AppError::from)?
 }
 
 /// Fills the outcome columns of a row written by [`start`]. Failures are logged only:

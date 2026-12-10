@@ -94,11 +94,15 @@ impl AppError {
         )
     }
 
+    /// UI_SPEC §6.2: ClearStreet's own reason goes in brackets when it gave one.
     pub fn forbidden(api_message: &str) -> Self {
-        Self::new(
-            ErrorKind::Forbidden,
-            format!("ClearStreet says this key isn't allowed to do that. ({api_message})"),
-        )
+        let reason = api_message.trim();
+        let message = if reason.is_empty() {
+            MSG_FORBIDDEN.to_string()
+        } else {
+            format!("{MSG_FORBIDDEN} ({reason})")
+        };
+        Self::new(ErrorKind::Forbidden, message)
     }
 
     pub fn validation(details: BTreeMap<String, String>) -> Self {
@@ -112,7 +116,7 @@ impl AppError {
     pub fn rate_limited() -> Self {
         Self::new(
             ErrorKind::RateLimited,
-            "ClearStreet is rate limiting requests. Updates are slowed down.",
+            "ClearStreet is rate limiting requests. Wait a moment, then try again.",
         )
     }
 
@@ -138,7 +142,7 @@ impl AppError {
     pub fn outcome_unknown() -> Self {
         Self::new(
             ErrorKind::OutcomeUnknown,
-            "ClearStreet didn't confirm in time. Checking whether it went through.",
+            "ClearStreet didn't confirm in time, so it may or may not have gone through. Nothing was retried. Check the order list before you act on it again.",
         )
     }
 
@@ -149,8 +153,37 @@ impl AppError {
         )
     }
 
+    /// `internal` with a user-facing `message`; must not carry technical detail.
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Internal, message)
+    }
+
+    /// `internal` whose technical `cause` (an IO error, a path…) goes to the log only;
+    /// the UI gets the plain `message`.
+    pub fn internal_with_cause(message: impl Into<String>, cause: impl std::fmt::Display) -> Self {
+        let message = message.into();
+        tracing::error!(error = %cause, %message, "internal error");
+        Self::internal(message)
+    }
+
+    /// A state that should be impossible. `detail` is for the log; the UI gets
+    /// [`MSG_BUG`]. Deliberately says nothing about retrying.
+    pub fn bug(detail: impl std::fmt::Display) -> Self {
+        tracing::error!(detail = %detail, "unexpected state (bug)");
+        Self::internal(MSG_BUG)
+    }
+}
+
+/// `forbidden` text (UI_SPEC §6.2), before ClearStreet's reason.
+pub const MSG_FORBIDDEN: &str = "ClearStreet says this key isn't allowed to do that.";
+
+/// Generic `internal` text for a bug on our side. It never suggests trying again: the
+/// failed step might have been part of an order change.
+pub const MSG_BUG: &str = "Something went wrong inside InvestPro. This is a bug; please report it.";
+
+impl From<tokio::task::JoinError> for AppError {
+    fn from(err: tokio::task::JoinError) -> Self {
+        AppError::bug(format_args!("background task failed: {err}"))
     }
 }
 
@@ -240,6 +273,150 @@ mod tests {
     #[test]
     fn display_is_the_user_message() {
         assert_eq!(AppError::api("Bad request").to_string(), "Bad request");
+    }
+
+    /// The exact wire names from IPC.md § Errors (and `AppErrorKind` in src/lib/types.ts).
+    /// The match is exhaustive, so a new variant fails to compile until it is listed here.
+    fn ipc_name(kind: ErrorKind) -> &'static str {
+        match kind {
+            ErrorKind::Unauthorized => "unauthorized",
+            ErrorKind::Forbidden => "forbidden",
+            ErrorKind::Validation => "validation",
+            ErrorKind::Api => "api",
+            ErrorKind::RateLimited => "rate_limited",
+            ErrorKind::Network => "network",
+            ErrorKind::Server => "server",
+            ErrorKind::Blocked => "blocked",
+            ErrorKind::CancelledByUser => "cancelled_by_user",
+            ErrorKind::OutcomeUnknown => "outcome_unknown",
+            ErrorKind::NotConnected => "not_connected",
+            ErrorKind::Internal => "internal",
+        }
+    }
+
+    const ALL_KINDS: [ErrorKind; 12] = [
+        ErrorKind::Unauthorized,
+        ErrorKind::Forbidden,
+        ErrorKind::Validation,
+        ErrorKind::Api,
+        ErrorKind::RateLimited,
+        ErrorKind::Network,
+        ErrorKind::Server,
+        ErrorKind::Blocked,
+        ErrorKind::CancelledByUser,
+        ErrorKind::OutcomeUnknown,
+        ErrorKind::NotConnected,
+        ErrorKind::Internal,
+    ];
+
+    #[test]
+    fn every_kind_serialises_as_documented() {
+        for kind in ALL_KINDS {
+            assert_eq!(
+                serde_json::to_value(kind).expect("serialisable"),
+                json!(ipc_name(kind))
+            );
+        }
+    }
+
+    #[test]
+    fn full_error_shape_uses_the_documented_keys() {
+        let mut details = BTreeMap::new();
+        details.insert("quantity".to_string(), "Enter a quantity.".to_string());
+        let v = serde_json::to_value(
+            AppError::validation(details)
+                .with_request_id("rid-1")
+                .with_http_status(400),
+        )
+        .expect("serialisable");
+        let mut keys: Vec<&str> = v
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["details", "httpStatus", "kind", "message", "requestId"]
+        );
+    }
+
+    /// Default copy for each kind, as listed in UI_SPEC §6.4. Every one is a plain
+    /// sentence: no Rust/serde/HTTP jargon, no placeholders.
+    #[test]
+    fn default_messages_are_plain_sentences() {
+        let defaults = [
+            AppError::unauthorized(),
+            AppError::forbidden(""),
+            AppError::validation(BTreeMap::new()),
+            AppError::rate_limited(),
+            AppError::server(),
+            AppError::cancelled_by_user(),
+            AppError::outcome_unknown(),
+            AppError::not_connected(),
+            AppError::bug("x"),
+        ];
+        for e in defaults {
+            let m = &e.message;
+            assert!(m.ends_with('.'), "{m}");
+            for jargon in [
+                "{", "Error", "error:", "HTTP", "http", "serde", "panicked", "JSON",
+            ] {
+                assert!(!m.contains(jargon), "{m} contains {jargon}");
+            }
+        }
+    }
+
+    #[test]
+    fn forbidden_adds_clearstreets_reason_only_when_there_is_one() {
+        assert_eq!(
+            AppError::forbidden("Trading not permitted").message,
+            "ClearStreet says this key isn't allowed to do that. (Trading not permitted)"
+        );
+        assert_eq!(
+            AppError::forbidden("  ").message,
+            "ClearStreet says this key isn't allowed to do that."
+        );
+    }
+
+    #[test]
+    fn outcome_unknown_never_suggests_retrying() {
+        let m = AppError::outcome_unknown().message;
+        assert!(m.contains("Check the order list"), "{m}");
+        assert!(m.contains("Nothing was retried"), "{m}");
+        assert!(!m.to_lowercase().contains("try again"), "{m}");
+    }
+
+    #[test]
+    fn causes_stay_out_of_the_message() {
+        let e = AppError::internal_with_cause(
+            "Couldn't save the key file.",
+            "Permission denied (os error 13) at /home/u/.local/share/key.json",
+        );
+        assert_eq!(e.kind, ErrorKind::Internal);
+        assert_eq!(e.message, "Couldn't save the key file.");
+        let b = AppError::bug("audit row 7 already has an outcome");
+        assert_eq!(b.message, MSG_BUG);
+        assert!(!b.message.to_lowercase().contains("try again"));
+    }
+
+    #[tokio::test]
+    async fn a_panicked_background_task_becomes_a_plain_bug_message() {
+        let join_err = tokio::spawn(async { panic!("boom at src/x.rs:1") })
+            .await
+            .expect_err("task panicked");
+        let e = AppError::from(join_err);
+        assert_eq!(e.kind, ErrorKind::Internal);
+        assert_eq!(e.message, MSG_BUG);
+    }
+
+    #[test]
+    fn json_errors_become_internal_without_serde_detail() {
+        let err = serde_json::from_str::<u32>("\"x\"").expect_err("bad json");
+        let e = AppError::from(err);
+        assert_eq!(e.kind, ErrorKind::Internal);
+        assert!(!e.message.contains("invalid type"), "{}", e.message);
     }
 
     #[tokio::test]

@@ -53,7 +53,7 @@ pub async fn update_settings(
     // Saving writes settings.json: keep the file IO off the async runtime.
     let updated = tokio::task::spawn_blocking(move || settings.update(&patch))
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))??;
+        .map_err(AppError::from)??;
     state.pollers.set_tray_mode(updated.tray_mode);
     // Tray icon on/off (P5-04). Building it waits for the main thread: keep that off the
     // async runtime. A failure leaves the setting saved and is only logged.

@@ -86,11 +86,11 @@ impl EncryptedFile {
             self.params.p_cost,
             Some(32),
         )
-        .map_err(|e| AppError::internal(format!("Bad key-derivation settings: {e}")))?;
+        .map_err(|e| AppError::bug(format_args!("bad key-derivation settings: {e}")))?;
         let mut out = Zeroizing::new([0u8; 32]);
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_into(passphrase.as_bytes(), salt, out.as_mut())
-            .map_err(|e| AppError::internal(format!("Key derivation failed: {e}")))?;
+            .map_err(|e| AppError::bug(format_args!("key derivation failed: {e}")))?;
         Ok(out)
     }
 
@@ -148,13 +148,14 @@ impl EncryptedFile {
         }
 
         let bytes = std::fs::read(&self.path)
-            .map_err(|e| AppError::internal(format!("Couldn't read the key file: {e}")))?;
-        let file: FileFormat = serde_json::from_slice(&bytes)?;
+            .map_err(|e| AppError::internal_with_cause("Couldn't read the key file. Restart the app; if it persists, forget the key and paste it again.", e))?;
+        let file: FileFormat = serde_json::from_slice(&bytes)
+            .map_err(|e| AppError::internal_with_cause("The key file is damaged.", e))?;
         if file.v != 1 {
-            return Err(AppError::internal(format!(
-                "Unsupported key file version {}",
-                file.v
-            )));
+            return Err(AppError::internal_with_cause(
+                "This key file was made by a different version of InvestPro. Forget the key and paste it again.",
+                format_args!("unsupported key file version {}", file.v),
+            ));
         }
         let decode = |s: &str| {
             B64.decode(s)
@@ -208,9 +209,10 @@ impl EncryptedFile {
         match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(AppError::internal(format!(
-                "Couldn't delete the key file: {e}"
-            ))),
+            Err(e) => Err(AppError::internal_with_cause(
+                "Couldn't delete the key file. Check you have permission to change the app's data folder.",
+                e,
+            )),
         }
     }
 
@@ -223,8 +225,12 @@ impl EncryptedFile {
 
 fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), AppError> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| AppError::internal(format!("Couldn't create the data folder: {e}")))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            AppError::internal_with_cause(
+                "Couldn't create the app's data folder. Check the disk isn't full or read-only.",
+                e,
+            )
+        })?;
     }
     let tmp = path.with_extension("enc.tmp");
     {
@@ -236,15 +242,25 @@ fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), AppError> {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut f = opts
-            .open(&tmp)
-            .map_err(|e| AppError::internal(format!("Couldn't write the key file: {e}")))?;
-        f.write_all(data)
-            .and_then(|_| f.sync_all())
-            .map_err(|e| AppError::internal(format!("Couldn't write the key file: {e}")))?;
+        let mut f = opts.open(&tmp).map_err(|e| {
+            AppError::internal_with_cause(
+                "Couldn't save the key file. Check the disk isn't full or read-only.",
+                e,
+            )
+        })?;
+        f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| {
+            AppError::internal_with_cause(
+                "Couldn't save the key file. Check the disk isn't full or read-only.",
+                e,
+            )
+        })?;
     }
-    std::fs::rename(&tmp, path)
-        .map_err(|e| AppError::internal(format!("Couldn't write the key file: {e}")))
+    std::fs::rename(&tmp, path).map_err(|e| {
+        AppError::internal_with_cause(
+            "Couldn't save the key file. Check the disk isn't full or read-only.",
+            e,
+        )
+    })
 }
 
 #[cfg(test)]
