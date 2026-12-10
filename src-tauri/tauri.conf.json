@@ -26,7 +26,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_UPDATER_PUBKEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZGQzIzQTgwRTlGMDMzRkQKUldUOU0vRHBnRHJDYnliYjdLNW9veUZ6a3U3TzRETGxwR3hEbHVRdXAxdXpoNllCR2NxSE1jTTQK",
       "endpoints": ["https://github.com/tdfleming/investpro/releases/latest/download/latest.json"]
     }
   },
