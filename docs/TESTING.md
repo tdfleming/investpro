@@ -46,7 +46,7 @@ pub trait ConfirmDialog: Send + Sync {
     fn confirm(&self, title: &str, message: &str, safe_label: &str, confirm_label: &str) -> bool;
 }
 
-// src-tauri/src/clock.rs
+// src-tauri/src/pollers/clock.rs
 pub trait Clock: Send + Sync { fn now(&self) -> DateTime<Utc>; }
 ```
 

@@ -592,6 +592,10 @@ command also adds its UI_SPEC section and IPC.md entry in the same change.
      if the API allows; otherwise document what's used). Links open via the existing
      http(s)-only opener path.
   Loading/empty/error states per UI_SPEC; new UI_SPEC §5.11; UI_SPEC §4 route list fixed.
+- **Done.** New command `get_economic_events` (`economic_calendar.rs`; US, today + 7 New
+  York days); ETF tiles via `get_instrument` + quote owner "markets" (removed on leave);
+  headlines are the existing `NewsList` with no instrument filter, links via
+  `open_news_link`. Mock serves all four panels (`mock/markets.mjs`); UI_SPEC §5.11.
 
 ### P8-02 Options screen (`/options`)
 - **User decision:** show all four: underlying search → chain, held option positions,
@@ -602,6 +606,10 @@ command also adds its UI_SPEC section and IPC.md entry in the same change.
   list; expiries in the next 7 days flagged ITM/near (reuse the expiry-reminder logic in
   Rust — do not duplicate the moneyness rule in TS). New UI_SPEC §5.12; §4 routes fixed.
   No new order paths; instruction sends stay behind the existing gate.
+- **Done.** New read-only command `get_option_positions` (service
+  `expiry::option_positions`, reusing the reminder OSI parser and moneyness rule). Rows
+  are OPTION-typed or OSI-symbol positions; an upcoming row Rust couldn't price is
+  `unpriced` and shows "No price — check yourself" plus the price callout (UI_SPEC §5.12).
 
 ### P8-03 Settings completion
 - **Done when** UI_SPEC §5.10 is fully built:
@@ -633,17 +641,28 @@ command also adds its UI_SPEC section and IPC.md entry in the same change.
 - **Done when**: each completed Omni assistant message has thumbs up/down (+ optional
   comment) calling `omni_feedback`; one submission per message, shows "Thanks for the
   feedback"; copy added to UI_SPEC §5.8.
+- **Done.** `features/omni/Feedback.tsx` under each succeeded answer; `omni-response`
+  gained `outputMessageId` (the feedback target); up → score 1, down → −1, blank comment
+  omitted (IPC.md).
 
 ### P8-06 Portfolio exposure
 - **Done when**: dashboard shows gross, net, long and short exposure (Decimal in Rust,
   strings to TS) with definitions in UI_SPEC §5.3; unit tests for the math incl. shorts
   and options (multiplier).
+- **Done.** New command `compute_exposure` (`exposure.rs`, from positions' market value,
+  which already includes the option multiplier; `short` positive, `net` = long − short);
+  four dashboard tiles (`ExposureTiles.tsx`).
 
 ### P8-07 403 and offline banners
 - **Done when**: UI_SPEC §6.2 403 and "Can't reach ClearStreet. Retrying…" banners are
   built and driven from session/poller state; §6.2 "As built" updated.
+- **Done.** Both banners in `features/shell/Banners.tsx`, driven by `poller-health`'s new
+  `errorKind` field; they clear on their own once a poll succeeds (UI_SPEC §6.2).
 
 ### P8-08 Doc fixes
 - UI_SPEC §6.3 vs §5.7 instruction button label (code says "Review instruction…": make
   docs match code); PLAN §11 `/v1/clock` → market-hours only; PLAN §5 economic-events use;
   UI_SPEC §5.4 raw hex `#3A1D16`.
+- **Done.** UI_SPEC §6.3 now says "Review instruction…"; §5.4 Sell background is
+  `--loss-soft`; PLAN §11 `/v1/clock` → market hours only; PLAN §5 lists economic events
+  for the Markets screen.
