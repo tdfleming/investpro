@@ -1159,6 +1159,36 @@ export type InstructionList = {
   localRejected: LocalInstruction[];
 };
 
+/** Mirrors Rust `expiry::Moneyness`: ITM, or within 2 % of the strike (expiry-reminder rule). */
+export type Moneyness = "ITM" | "NEAR";
+
+/** Mirrors Rust `expiry::OptionPositionRow` (`get_option_positions`). */
+export type OptionPositionRow = {
+  /** The position as ClearStreet returned it; `symbol` is the exact OSI symbol. */
+  position: Position;
+  /** YYYY-MM-DD, read from the OSI symbol; null when the symbol isn't OSI. */
+  expiry: string | null;
+  optionType: "CALL" | "PUT" | null;
+  strike: string | null;
+  /** New York calendar days to expiry (negative once expired). */
+  daysToExpiry: number | null;
+  /** Expires today or within 7 days. */
+  upcoming: boolean;
+  underlyingPrice: string | null;
+  /** Upcoming rows only; null = far from the money, not upcoming, or no price. */
+  moneyness: Moneyness | null;
+};
+
+/** Mirrors Rust `expiry::OptionPositions`. */
+export type OptionPositions = {
+  /** New York date (YYYY-MM-DD) the rows were computed for. */
+  today: string;
+  /** Soonest expiry first. */
+  positions: OptionPositionRow[];
+  /** Underlying prices couldn't be fetched, so no row has a moneyness flag. */
+  pricesUnavailable: boolean;
+};
+
 export type InstructionRequest = {
   instrumentId: string;
   /** Exact, padded OSI symbol (never trimmed). */

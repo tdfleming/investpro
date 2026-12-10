@@ -19,6 +19,9 @@
 //!   marked (turning it on later that day still reminds).
 //! - Read-only: it never touches an order or an instruction.
 //!
+//! The same OSI parser and moneyness rule also feed the Options screen's held positions and
+//! upcoming expiries (`option_positions`, TASKS.md P8-02).
+//!
 //! All money maths is `Decimal`. The OSI symbol is read by fixed position and shown as
 //! is (never trimmed, CLAUDE.md rule 6).
 
@@ -32,8 +35,9 @@ use serde::{Deserialize, Serialize};
 use crate::alerts::snapshot_price;
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{Position, PositionType, SecurityType};
-use crate::commands::accounts::new_york_local;
+use crate::commands::accounts::{fetch_positions, new_york_local};
 use crate::db::{self, Db};
+use crate::error::AppError;
 use crate::pollers::quotes::fetch_snapshots;
 
 /// Prefix of the per-account `kv` key [`kv_done_key`]. Before accounts were keyed this key
@@ -85,8 +89,10 @@ pub fn parse_osi(symbol: &str) -> Option<OsiFields> {
     })
 }
 
-/// Why a contract is worth a reminder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a contract is worth a reminder. Serialised for the Options screen as `"ITM"` /
+/// `"NEAR"` (`get_option_positions`, IPC.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Moneyness {
     /// Call: underlying > strike. Put: underlying < strike.
     Itm,
@@ -207,6 +213,159 @@ fn reminders_for(
             Some((e.symbol.clone(), message(&e.symbol, m)))
         })
         .collect()
+}
+
+// ---- Options screen (TASKS.md P8-02): held option positions + upcoming expiries ----
+//
+// Read-only. Uses the same OSI parser and the same `moneyness` rule as the reminders above,
+// so the UI never re-implements either.
+
+/// An expiry this many days ahead (or fewer, today included) counts as "upcoming".
+pub const UPCOMING_DAYS: i64 = 7;
+
+/// Call or put, read from the OSI symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum OptionKind {
+    Call,
+    Put,
+}
+
+/// One held option position for the Options screen (`get_option_positions`, IPC.md).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionPositionRow {
+    /// The position exactly as ClearStreet returned it (OSI symbol untouched).
+    pub position: Position,
+    /// `None` when the symbol isn't a 21-character OSI symbol.
+    pub expiry: Option<NaiveDate>,
+    pub option_type: Option<OptionKind>,
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub strike: Option<Decimal>,
+    /// New York calendar days from today to the expiry (negative once expired).
+    pub days_to_expiry: Option<i64>,
+    /// Expires today or within [`UPCOMING_DAYS`] days.
+    pub upcoming: bool,
+    /// The underlying's price used for `moneyness` (upcoming rows only).
+    #[serde(with = "rust_decimal::serde::str_option")]
+    pub underlying_price: Option<Decimal>,
+    /// [`moneyness`] of an upcoming row with a priced underlying; `None` = far out of the
+    /// money, not upcoming, or no price.
+    pub moneyness: Option<Moneyness>,
+}
+
+/// Return type of `get_option_positions`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionPositions {
+    /// New York date the rows were computed for.
+    pub today: NaiveDate,
+    /// Sorted by expiry (soonest first; unparsable symbols last), then symbol.
+    pub positions: Vec<OptionPositionRow>,
+    /// The underlyings couldn't be priced (snapshot request failed), so no upcoming row
+    /// carries a moneyness flag.
+    pub prices_unavailable: bool,
+}
+
+/// Option positions (non-zero quantity, long or short) with their OSI fields, before
+/// pricing. Pure, for tests.
+pub fn option_rows(positions: &[Position], today: NaiveDate) -> Vec<OptionPositionRow> {
+    let mut rows: Vec<OptionPositionRow> = positions
+        .iter()
+        .filter(|p| p.instrument_type == SecurityType::Option && !p.quantity.is_zero())
+        .map(|p| {
+            let fields = parse_osi(&p.symbol);
+            let days = fields.map(|f| (f.expiry - today).num_days());
+            OptionPositionRow {
+                position: p.clone(),
+                expiry: fields.map(|f| f.expiry),
+                option_type: fields.map(|f| {
+                    if f.call {
+                        OptionKind::Call
+                    } else {
+                        OptionKind::Put
+                    }
+                }),
+                strike: fields.map(|f| f.strike),
+                days_to_expiry: days,
+                upcoming: matches!(days, Some(d) if (0..=UPCOMING_DAYS).contains(&d)),
+                underlying_price: None,
+                moneyness: None,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        let ka = (a.expiry.is_none(), a.expiry);
+        let kb = (b.expiry.is_none(), b.expiry);
+        ka.cmp(&kb)
+            .then_with(|| a.position.symbol.cmp(&b.position.symbol))
+    });
+    rows
+}
+
+/// Fills `underlying_price` and `moneyness` on the upcoming rows from `prices` (by
+/// underlying instrument id). Rows without a price stay unflagged.
+pub fn flag_upcoming(rows: &mut [OptionPositionRow], prices: &HashMap<String, Decimal>) {
+    for row in rows.iter_mut().filter(|r| r.upcoming) {
+        let (Some(kind), Some(strike)) = (row.option_type, row.strike) else {
+            continue;
+        };
+        let Some(price) = row
+            .position
+            .underlying_instrument_id
+            .as_ref()
+            .and_then(|id| prices.get(id))
+        else {
+            continue;
+        };
+        row.underlying_price = Some(*price);
+        row.moneyness = moneyness(kind == OptionKind::Call, strike, *price);
+    }
+}
+
+/// The Options screen's data for `account_id`: one `GET …/positions` (all pages) and, when
+/// a held contract expires within [`UPCOMING_DAYS`], one `GET /v1/market-data/snapshot` for
+/// those underlyings. A failed snapshot doesn't fail the call (`prices_unavailable`).
+/// Read-only: never touches an order or an instruction.
+pub async fn option_positions(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+    now: DateTime<Utc>,
+) -> Result<OptionPositions, AppError> {
+    let positions = fetch_positions(api, account_id).await?;
+    let today = new_york_local(now).date();
+    let mut rows = option_rows(&positions, today);
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|r| r.upcoming)
+        .filter_map(|r| r.position.underlying_instrument_id.clone())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let mut prices_unavailable = false;
+    if !ids.is_empty() {
+        match fetch_snapshots(api, &ids).await {
+            Ok(snapshots) => {
+                let prices: HashMap<String, Decimal> = snapshots
+                    .iter()
+                    .filter_map(|s| snapshot_price(s).map(|p| (s.instrument_id.clone(), p)))
+                    .collect();
+                flag_upcoming(&mut rows, &prices);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e.message,
+                    request_id = e.request_id.as_deref().unwrap_or(""),
+                    "couldn't price underlyings for the Options screen"
+                );
+                prices_unavailable = true;
+            }
+        }
+    }
+    Ok(OptionPositions {
+        today,
+        positions: rows,
+        prices_unavailable,
+    })
 }
 
 pub type Notify = Arc<dyn Fn(&str) + Send + Sync>;
@@ -821,6 +980,209 @@ mod tests {
         assert!(
             svc.check(ACCOUNT, &positions, utc("2026-12-09T16:00:00Z"))
                 .await
+                .is_empty()
+        );
+    }
+
+    // ---- Options screen (P8-02) ----
+
+    fn stock(symbol: &str) -> Position {
+        serde_json::from_value(crate::testing::fake_api::position(
+            symbol, AAPL_ID, "10", true,
+        ))
+        .expect("position")
+    }
+
+    #[test]
+    fn option_rows_read_the_osi_fields_and_the_seven_day_window() {
+        let today = date(2026, 12, 9);
+        let positions = vec![
+            pos("AAPL  261217C00200000", "1", true), // +8 days → not upcoming
+            pos("AAPL  261216P00190000", "-2", false), // +7 days, short → upcoming
+            pos("AAPL  261209C00200000", "3", true), // today → upcoming
+            pos("AAPL  261208C00200000", "1", true), // expired yesterday → not upcoming
+            pos("AAPL 261210C00200000", "1", true),  // not OSI (trimmed root)
+            pos("AAPL  261210C00210000", "0", true), // zero quantity → dropped
+            stock("AAPL"),                           // not an option → dropped
+        ];
+        let rows = option_rows(&positions, today);
+        let symbols: Vec<&str> = rows.iter().map(|r| r.position.symbol.as_str()).collect();
+        assert_eq!(
+            symbols,
+            vec![
+                "AAPL  261208C00200000",
+                "AAPL  261209C00200000",
+                "AAPL  261216P00190000",
+                "AAPL  261217C00200000",
+                "AAPL 261210C00200000",
+            ],
+            "soonest expiry first, unparsable last; symbols untouched"
+        );
+        let upcoming: Vec<bool> = rows.iter().map(|r| r.upcoming).collect();
+        assert_eq!(upcoming, vec![false, true, true, false, false]);
+        assert_eq!(rows[0].days_to_expiry, Some(-1));
+        assert_eq!(rows[1].days_to_expiry, Some(0));
+        assert_eq!(rows[2].days_to_expiry, Some(7));
+        assert_eq!(rows[2].option_type, Some(OptionKind::Put));
+        assert_eq!(rows[2].strike, Some(dec!(190)));
+        assert_eq!(rows[2].expiry, Some(date(2026, 12, 16)));
+        assert_eq!(rows[4].expiry, None);
+        assert_eq!(rows[4].option_type, None);
+        assert!(rows.iter().all(|r| r.moneyness.is_none()), "not priced yet");
+    }
+
+    #[test]
+    fn flag_upcoming_uses_the_reminder_rule_and_skips_unpriced_rows() {
+        let today = date(2026, 12, 9);
+        let positions = vec![
+            pos("AAPL  261211C00200000", "1", true),   // u 210 → ITM call
+            pos("AAPL  261211C00214200", "1", true),   // 1.96 % → near
+            pos("AAPL  261211C00250000", "1", true),   // far OTM → none
+            pos("AAPL  261211P00214200", "-1", false), // short ITM put → flagged too
+            pos("AAPL  270115C00200000", "1", true),   // not upcoming → never flagged
+        ];
+        let mut rows = option_rows(&positions, today);
+        flag_upcoming(&mut rows, &HashMap::new());
+        assert!(
+            rows.iter()
+                .all(|r| r.moneyness.is_none() && r.underlying_price.is_none())
+        );
+
+        let prices = HashMap::from([(AAPL_ID.to_string(), dec!(210))]);
+        flag_upcoming(&mut rows, &prices);
+        let by_symbol = |s: &str| rows.iter().find(|r| r.position.symbol == s).expect("row");
+        assert_eq!(
+            by_symbol("AAPL  261211C00200000").moneyness,
+            Some(Moneyness::Itm)
+        );
+        assert_eq!(
+            by_symbol("AAPL  261211C00214200").moneyness,
+            Some(Moneyness::Near)
+        );
+        assert_eq!(by_symbol("AAPL  261211C00250000").moneyness, None);
+        assert_eq!(
+            by_symbol("AAPL  261211C00250000").underlying_price,
+            Some(dec!(210))
+        );
+        assert_eq!(
+            by_symbol("AAPL  261211P00214200").moneyness,
+            Some(Moneyness::Itm)
+        );
+        let later = by_symbol("AAPL  270115C00200000");
+        assert_eq!((later.moneyness, later.underlying_price), (None, None));
+    }
+
+    #[tokio::test]
+    async fn option_positions_prices_upcoming_underlyings_once_and_serialises_strings() {
+        let api = api_with_aapl_at("210.00").with_positions(vec![
+            option_position(
+                "AAPL  261211C00200000",
+                "3f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a51",
+                "2",
+                true,
+            ),
+            option_position(
+                "AAPL  261211P00205000",
+                "3f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a52",
+                "1",
+                true,
+            ),
+            option_position(
+                "AAPL  270115C00250000",
+                "3f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a53",
+                "1",
+                true,
+            ),
+            crate::testing::fake_api::position("AAPL", AAPL_ID, "10", true),
+        ]);
+        let out = option_positions(&api, ACCOUNT, utc("2026-12-09T15:00:00Z"))
+            .await
+            .expect("ok");
+        assert_eq!(out.today, date(2026, 12, 9));
+        assert!(!out.prices_unavailable);
+        assert_eq!(out.positions.len(), 3, "the stock is left out");
+        assert_eq!(out.positions[0].moneyness, Some(Moneyness::Itm));
+        assert_eq!(out.positions[1].moneyness, None, "2.4 % OTM put");
+        assert!(!out.positions[2].upcoming);
+
+        // Read-only: GETs only, and one snapshot request for the upcoming underlyings.
+        let calls = api.calls();
+        assert!(calls.iter().all(|c| c.method == reqwest::Method::GET));
+        let snaps = api.calls_to(reqwest::Method::GET, "/market-data/snapshot");
+        assert_eq!(snaps.len(), 1);
+        assert!(
+            snaps[0]
+                .query
+                .iter()
+                .any(|(k, v)| k == "instrument_ids" && v == AAPL_ID),
+            "AAPL asked for once: {:?}",
+            snaps[0].query
+        );
+
+        let json = serde_json::to_value(&out).expect("json");
+        assert_eq!(json["today"], "2026-12-09");
+        assert_eq!(json["pricesUnavailable"], false);
+        let first = &json["positions"][0];
+        assert_eq!(first["position"]["symbol"], "AAPL  261211C00200000");
+        assert_eq!(first["position"]["quantity"], "2");
+        assert_eq!(first["expiry"], "2026-12-11");
+        assert_eq!(first["optionType"], "CALL");
+        assert_eq!(first["strike"], "200.000");
+        assert_eq!(first["daysToExpiry"], 2);
+        assert_eq!(first["upcoming"], true);
+        assert_eq!(first["underlyingPrice"], "210.00");
+        assert_eq!(first["moneyness"], "ITM");
+        assert_eq!(json["positions"][2]["moneyness"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn option_positions_without_upcoming_expiries_sends_no_snapshot_request() {
+        let api = api_with_aapl_at("210.00").with_positions(vec![option_position(
+            "AAPL  270115C00250000",
+            "3f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a53",
+            "1",
+            true,
+        )]);
+        let out = option_positions(&api, ACCOUNT, utc("2026-12-09T15:00:00Z"))
+            .await
+            .expect("ok");
+        assert_eq!(out.positions.len(), 1);
+        assert!(!out.prices_unavailable);
+        assert!(
+            api.calls_to(reqwest::Method::GET, "/market-data/snapshot")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn option_positions_survives_a_failed_snapshot() {
+        let api = FakeApi::new()
+            .snapshot_error(crate::error::AppError::network("down"))
+            .with_positions(vec![option_position(
+                "AAPL  261209C00200000",
+                "3f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a51",
+                "1",
+                true,
+            )]);
+        let out = option_positions(&api, ACCOUNT, utc("2026-12-09T15:00:00Z"))
+            .await
+            .expect("positions still shown");
+        assert!(out.prices_unavailable);
+        assert!(out.positions[0].upcoming);
+        assert_eq!(out.positions[0].moneyness, None);
+    }
+
+    #[tokio::test]
+    async fn option_positions_with_no_options_is_empty() {
+        let api = FakeApi::new().with_positions(vec![crate::testing::fake_api::position(
+            "AAPL", AAPL_ID, "10", true,
+        )]);
+        let out = option_positions(&api, ACCOUNT, utc("2026-12-09T15:00:00Z"))
+            .await
+            .expect("ok");
+        assert!(out.positions.is_empty());
+        assert!(
+            api.calls_to(reqwest::Method::GET, "/market-data/snapshot")
                 .is_empty()
         );
     }
