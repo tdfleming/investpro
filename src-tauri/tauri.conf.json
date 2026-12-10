@@ -26,7 +26,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZGQzIzQTgwRTlGMDMzRkQKUldUOU0vRHBnRHJDYnliYjdLNW9veUZ6a3U3TzRETGxwR3hEbHVRdXAxdXpoNllCR2NxSE1jTTQK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE3RkFERTUxRUI4RDI2RjkKUldUNUpvM3JVZDc2Rng5b3c4ME5XdnBGUEhDRDZvMjVJWWEwcGpaZnYwbUV6V1dwa2xLSkF6QUkK",
       "endpoints": ["https://github.com/tdfleming/investpro/releases/latest/download/latest.json"]
     }
   },
