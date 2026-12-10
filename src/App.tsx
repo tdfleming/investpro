@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
 import { resetOmniState } from "./features/omni/queries";
+import { homePath, useMode, useModeStore, useModeSync } from "./features/shell/modeStore";
 import { useSessionStore } from "./features/shell/sessionStore";
 import { useTauriEvent } from "./lib/events";
 import { getBuildInfo, getSessionState } from "./lib/ipc";
@@ -20,6 +21,10 @@ export function SessionBootstrap() {
   const setSessionError = useSessionStore((s) => s.setSessionError);
   const setBuildInfo = useSessionStore((s) => s.setBuildInfo);
   const sessionQueryClient = useQueryClient();
+  // Guided/Pro (N1-07): `mode_get` on launch, then every `mode-changed`.
+  useModeSync();
+  const modeLoading = useModeStore((s) => s.status === "loading");
+  const home = homePath(useMode());
 
   useTauriEvent("session-changed", (next) => {
     // Omni state belongs to one account and session: drop it on every session change
@@ -61,13 +66,14 @@ export function SessionBootstrap() {
     ) {
       navigate("/connect/passphrase", { replace: true });
     } else if (session.state === "connected" && TRANSIENT_AUTH_PATHS.has(location.pathname)) {
-      navigate("/portfolio", { replace: true });
+      navigate(home, { replace: true });
     }
-  }, [session, location.pathname, navigate, devRoute]);
+  }, [session, location.pathname, navigate, devRoute, home]);
 
   if (devRoute) return <AppRoutes />;
 
-  if (!session && !sessionError) {
+  // Wait for the mode too, so a Guided launch never flashes the Pro screens.
+  if ((!session && !sessionError) || (session && modeLoading)) {
     return (
       <main className="flex h-full items-center justify-center bg-bg text-[14px] text-muted">
         Starting InvestPro…

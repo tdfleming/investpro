@@ -1180,7 +1180,7 @@ kept). `instrumentId` must be a UUID; a bad `instrumentId` or `days` outside 1�
 
 | Event | Payload | Emitted by | UI reaction |
 |---|---|---|---|
-| `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). |
+| `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
 | `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept` | `setQueryData(['plan','health'])`. |
 | `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). |
 | `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |

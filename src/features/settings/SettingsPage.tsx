@@ -1,5 +1,7 @@
 // Settings (`/settings`, docs/UI_SPEC.md §5.10): Safety (P7-03), Account, Trading, Polling
 // (P8-03), Notifications (P5), Omni (P4-01), Updates (P7-01, P8-04) and About (P8-03).
+// Mode (N1-07, UI_SPEC §10.11): the first card in Guided mode, the last in Pro mode; hidden
+// until Rust has reported the mode.
 
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -11,7 +13,9 @@ import { SETTINGS_CARD_TITLE } from "../onboarding/safetyTourCopy";
 import { SafetyTourSetting } from "../onboarding/SafetyTourSetting";
 import { ABOUT_CARD_TITLE, AboutSettings } from "./AboutSettings";
 import { ACCOUNT_CARD_TITLE, AccountSettings } from "./AccountSettings";
+import { useModeStore } from "../shell/modeStore";
 import { availableUpdateKey, useAvailableUpdate } from "./availableUpdate";
+import { MODE_ANCHOR, MODE_CARD_TITLE, ModeCardBody } from "./ModeCard";
 import { NotificationSettings } from "./NotificationSettings";
 import { POLLING_CARD_TITLE, PollingSettings } from "./PollingSettings";
 import { TRADING_CARD_TITLE, TradingSettings } from "./TradingSettings";
@@ -22,20 +26,30 @@ export function SettingsPage() {
   const location = useLocation();
   const queryClient = useQueryClient();
   const offered = useAvailableUpdate().data;
+  const mode = useModeStore((s) => s.state?.mode);
 
-  // The status-bar "Update available" notice links to /settings#updates.
+  const modeCard = mode && (
+    <Card title={MODE_CARD_TITLE} id={MODE_ANCHOR} tabIndex={-1}>
+      <ModeCardBody />
+    </Card>
+  );
+
+  // The status-bar "Update available" notice links to /settings#updates; the top-bar mode
+  // chip to /settings#mode.
   useEffect(() => {
-    if (location.hash !== `#${UPDATES_ANCHOR}`) return;
-    const card = document.getElementById(UPDATES_ANCHOR);
+    const anchor = location.hash.slice(1);
+    if (anchor !== UPDATES_ANCHOR && anchor !== MODE_ANCHOR) return;
+    const card = document.getElementById(anchor);
     card?.scrollIntoView?.({ block: "start" });
     card?.focus();
-  }, [location.hash, location.key]);
+  }, [location.hash, location.key, mode]);
 
   return (
     <section aria-labelledby="settings-title" className="flex max-w-[720px] flex-col gap-4">
       <h1 id="settings-title" className="text-[22px] font-bold text-text">
         Settings
       </h1>
+      {mode === "guided" && modeCard}
       <Card title={SETTINGS_CARD_TITLE}>
         <SafetyTourSetting />
       </Card>
@@ -68,6 +82,7 @@ export function SettingsPage() {
       <Card title={ABOUT_CARD_TITLE}>
         <AboutSettings />
       </Card>
+      {mode === "pro" && modeCard}
     </section>
   );
 }
