@@ -307,7 +307,8 @@ type OptionPositionRow = {
 };
 ```
 
-Rows are OPTION positions with a non-zero quantity, long **and** short (shorts are
+Rows are positions with a non-zero quantity whose `instrument_type` is OPTION or whose
+symbol parses as OSI (so an unrecognised type never hides a contract), long **and** short (shorts are
 flagged too; only long rows can be instructed). A failed snapshot doesn't fail the
 command: `pricesUnavailable: true`, every `moneyness` is `null` and every upcoming row is
 `unpriced`. An underlying without a last trade or midpoint, an underlying missing from the

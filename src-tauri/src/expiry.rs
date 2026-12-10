@@ -272,11 +272,16 @@ pub struct OptionPositions {
 }
 
 /// Option positions (non-zero quantity, long or short) with their OSI fields, before
-/// pricing. Pure, for tests.
+/// pricing. A position counts as an option when ClearStreet types it `OPTION` **or** its
+/// symbol parses as OSI, so a contract with an unrecognised (`Other`) type is never hidden.
+/// Pure, for tests.
 pub fn option_rows(positions: &[Position], today: NaiveDate) -> Vec<OptionPositionRow> {
     let mut rows: Vec<OptionPositionRow> = positions
         .iter()
-        .filter(|p| p.instrument_type == SecurityType::Option && !p.quantity.is_zero())
+        .filter(|p| {
+            (p.instrument_type == SecurityType::Option || parse_osi(&p.symbol).is_some())
+                && !p.quantity.is_zero()
+        })
         .map(|p| {
             let fields = parse_osi(&p.symbol);
             let days = fields.map(|f| (f.expiry - today).num_days());
@@ -1040,6 +1045,26 @@ mod tests {
         assert!(rows.iter().all(|r| r.moneyness.is_none()), "not priced yet");
         let unpriced: Vec<bool> = rows.iter().map(|r| r.unpriced).collect();
         assert_eq!(unpriced, upcoming, "only upcoming rows wait for a price");
+    }
+
+    #[test]
+    fn option_rows_keep_an_osi_symbol_with_an_unrecognised_type() {
+        let today = date(2026, 12, 9);
+        let mut other = pos("AAPL  261211C00200000", "1", true);
+        other.instrument_type = SecurityType::Other;
+        let mut not_osi = pos("AAPL 261211C00200000", "1", true);
+        not_osi.instrument_type = SecurityType::Other;
+        let rows = option_rows(&[other, not_osi, stock("AAPL")], today);
+        assert_eq!(rows.len(), 1, "only the OSI-shaped symbol is an option");
+        let r = &rows[0];
+        assert_eq!(
+            r.position.symbol, "AAPL  261211C00200000",
+            "symbol untouched"
+        );
+        assert_eq!(r.position.instrument_type, SecurityType::Other);
+        assert_eq!(r.expiry, Some(date(2026, 12, 11)));
+        assert_eq!(r.option_type, Some(OptionKind::Call));
+        assert!(r.upcoming && r.unpriced);
     }
 
     #[test]
