@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Badge, Button, Skeleton } from "../../components";
 import { searchInstruments } from "../../lib/ipc";
+import { modalOpen } from "../../lib/keyboard";
 import { toAppError, type AppError, type InstrumentCore } from "../../lib/types";
 import { instrumentPath, instrumentTypeLabel } from "./instrument";
 
@@ -113,6 +114,8 @@ export function SearchBox({
     if (!globalShortcut) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        // P7-05: never pull focus out of an open modal dialog.
+        if (modalOpen()) return;
         e.preventDefault();
         inputRef.current?.focus();
         inputRef.current?.select();

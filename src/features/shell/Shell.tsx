@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { LiveRegion } from "../../components";
 import { useMarketDataUpdates, usePositionUpdates } from "../../lib/events";
+import { modalOpen } from "../../lib/keyboard";
 import { useAlertFired } from "../alerts/queries";
 import { OmniDock } from "../omni/OmniDock";
 import { useOmniStore } from "../omni/omniStore";
@@ -18,6 +19,7 @@ function useOmniShortcut(): void {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j") {
+        if (modalOpen()) return; // P7-05: the open dialog keeps focus
         e.preventDefault();
         toggle();
       }
