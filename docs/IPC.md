@@ -750,7 +750,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string; errorKind?: AppError['kind'] }` | every poller | Status bar. `errorKind` (P8-07) is the failed run's `AppError.kind` (only on a failure); `forbidden` / `network` drive the 403 / offline banners (UI_SPEC §6.2). |
 | `rate-limited` | `{ until: string }` | client | Banner. |
 | `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine (main window only; after `last_fired_at` is written) | Highlight row, live region, refetch `["alerts"]`. (OS notification is sent from Rust.) |
-| `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+| `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` (planned N1: also `'mode_changed'`, § Novice redesign) | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
 | `update-available` | `UpdateCheck` (`available: true`) | launch update check (P8-04; prod build only; main window) | Set `['update','available']`; the status bar shows "Update available" (UI_SPEC §4). Never installs. |
 
 `omni-response` details (as built, Phase 4): emitted to the `main` window only.
@@ -769,6 +769,372 @@ stops; status `failed` if it was still running).
 
 The UI must call `unlisten()` for every `listen()` on unmount (wrap in a `useTauriEvent`
 hook in `src/lib/events.ts`).
+
+---
+
+## Novice redesign: planned (N-phases)
+
+**Status: planned (N-phases). None of these commands or events exists yet.** Names,
+arguments and types below are the contract for the N-tasks (`TASKS.md` § Novice
+redesign); build them exactly as written, and update this section (drop "planned", add
+"As built" notes) in the same change. Rules: `SAFETY.md` §9 (N-rules, C-rules). Screens:
+`UI_SPEC.md` §10. Every command is registered in `lib.rs` and gets `allow-<command>` in
+`capabilities/main.json` (main window only; the `chart` window still gets nothing). Same
+conventions as above: camelCase args from TS, `#[serde(rename_all = "camelCase")]`
+results, money/quantity/percent as decimal **strings**, `AppError` on failure.
+
+**Changes to existing contracts (planned, with the phase that makes them):**
+- `preview-invalidated.reason` gains `'mode_changed'` (N1).
+- `PreviewResult` gains `guided?: GuidedPreviewInfo` (N3), present only in Guided mode.
+- `preview_batch` gains an optional second argument `guidedPlanId?: string` (N3) that
+  links the stored batch to a `GuidedOrderPlan` so Rust can write the journal entry at
+  submit. Pro mode never sends it.
+- `preview_batch` / `submit_batch` apply the N-rules when `mode == 'guided'` (N3);
+  `submit_batch` raises the N-5 acknowledgment dialog first when
+  `guided.acknowledge` is set, and refuses before `coolOffUntil` (N-6).
+- `preview_replace` → `blocked` (`guided_replace`) in Guided mode; `submit_option_instruction`
+  → `blocked` in Guided mode (N3).
+- Every `mode`/`money` change forces live trading off (`live-trading-changed`) (N1).
+- `omni_*` commands are unchanged; in Guided mode Omni is reached from the coach dock's
+  "Ask ClearStreet Omni" tab when entitled (UI_SPEC §10.9).
+
+### Shared types (`src/lib/types.ts` mirrors `src-tauri/src/types.rs`)
+
+```ts
+type Mode = 'guided' | 'pro';
+type Money = 'practice' | 'real';
+type ModeState = {
+  mode: Mode;
+  money: Money;               // always 'real' when mode is 'pro'
+  proUnlockedAt?: string;     // RFC 3339, last successful mode_set_pro
+  canTurnOnPro: boolean;      // plan accepted && knowledge check passed
+  proBlockers: ('plan_not_accepted' | 'check_not_passed')[];
+};
+
+type InvestorProfile = {
+  goals: ('retirement' | 'house' | 'growth' | 'learning' | 'other')[];
+  horizonYears: number;       // 1–50
+  experience: 'none' | 'some' | 'experienced';
+  drop20Reaction: 'sell_all' | 'sell_some' | 'hold' | 'buy_more'; // "If your investments fell 20%…"
+  riskAnswers: Record<string, string>; // question id → answer id, from the static question set
+  riskScore: number;          // 0–100, computed in Rust from the answers (never sent by the UI)
+  hasEmergencyFund: boolean;
+  hasHighInterestDebt: boolean;
+  updatedAt: string;
+};
+type InvestorProfileInput = Omit<InvestorProfile, 'riskScore' | 'updatedAt'>;
+
+type TargetMix = { corePct: string; companiesPct: string; cashPct: string }; // sum "100"
+type GuidedLimits = {
+  positionLimitPct: string;   // default "10", bounds 2–20
+  hardCeilingPct: string;     // default "35", bounds positionLimitPct–35
+  coolOffOverPct: string;     // default "20", bounds 5–20
+  driftBandPct: string;       // default "5", bounds 2–15
+};
+type PlanInput = {
+  title: string;              // 1–80 chars, e.g. "My plan"
+  summary: string;            // plain-English policy, ≤ 4,000 chars (restricted markdown, UI_SPEC §10.12)
+  targetMix: TargetMix;
+  limits: GuidedLimits;
+  reviewEvery: 'month' | 'quarter';
+  wontDo: ('margin' | 'shorts' | 'options' | 'day_trading' | 'otc')[]; // shown in the plan; Guided enforces these anyway
+  source: 'template' | 'coach' | 'user';
+};
+type PlanVersion = PlanInput & {
+  version: number;            // 1, 2, …
+  status: 'draft' | 'accepted' | 'superseded';
+  createdAt: string;
+  acceptedAt?: string;
+};
+type PlanVersionSummary = Pick<PlanVersion, 'version' | 'status' | 'title' | 'createdAt' | 'acceptedAt'>;
+
+type PlanHealth = {
+  at: string;
+  status: 'on_track' | 'slightly_off' | 'needs_attention' | 'no_plan' | 'unknown';
+  reasons: PlanHealthReason[]; // most important first
+  mix: { corePct: string; companiesPct: string; cashPct: string } | null; // current, from positions
+  money: Money;                // which account it was computed for
+};
+type PlanHealthReason = {
+  kind: 'drift' | 'position_over_limit' | 'cash_low' | 'cash_high' | 'big_move'
+      | 'earnings_soon' | 'unknown_order' | 'key_expiring' | 'history_short';
+  severity: 'info' | 'warn';
+  instrumentId?: string;
+  symbol?: string;
+  figures: Record<string, string>; // e.g. { weightPct: "14.2", limitPct: "10" }; UI_SPEC §10.3 phrases them
+};
+
+type GuidedOrderRequest = {
+  instrumentId: string;       // UUID
+  side: 'BUY' | 'SELL';
+  amount: { dollars: string } | { quantity: string } | { all: true }; // all: SELL only
+  orderType?: 'LIMIT' | 'MARKET';            // default LIMIT ("protected")
+  limitPrice?: string;                        // only when the user changed "how"
+  timeInForce?: 'DAY' | 'GOOD_TILL_CANCEL';   // default DAY
+  reason: TradeReason;
+  reasonNote?: string;                        // ≤ 280 chars
+};
+type TradeReason = 'core_plan' | 'long_term_belief' | 'rebalancing' | 'recommended'
+                 | 'going_up_fast' | 'need_cash' | 'thesis_changed' | 'other';
+type GuidedOrderPlan = {
+  planId: string;             // uuid v7, kept in memory 10 min; input to coach_pretrade_review
+  draft: OrderDraft;          // ready for preview_batch / paper_preview (source 'ticket')
+  price: string;              // ask (BUY) / bid (SELL) used
+  limitPrice: string;         // protected limit
+  quantity: string;
+  estimatedAmount: string;    // cost or proceeds
+  weightBeforePct: string;
+  weightAfterPct: string;
+  cashAfter: string;
+  facts: PretradeFact[];      // SAFETY.md §9.2 pre-trade facts, computed in Rust
+  blocks: { code: GuidedBlockReason; message: string }[]; // empty = previewable
+};
+type PretradeFact = {
+  kind: 'fits_plan' | 'over_limit' | 'core_over_target' | 'cash_after' | 'earnings_soon'
+      | 'chasing' | 'panic_sell' | 'wash_sale_may' | 'recent_trade' | 'day_trade' | 'cool_off';
+  level: 'ok' | 'warn' | 'block';
+  figures: Record<string, string>;
+};
+type GuidedBlockReason = 'guided_instrument' | 'guided_otc' | 'guided_order_type'
+  | 'guided_market_closed' | 'guided_tif' | 'guided_strategy' | 'guided_extended_hours'
+  | 'guided_replace' | 'guided_no_short' | 'guided_margin' | 'guided_cash_unknown'
+  | 'guided_option' | 'guided_concentration_ceiling' | 'guided_portfolio_unknown'
+  | 'guided_day_trade_limit' | 'guided_day_trades_unknown';
+type GuidedPreviewInfo = {
+  coolOffUntil?: string;      // N-6; submit refused before this instant
+  acknowledge?: { symbol: string; weightAfterPct: string; limitPct: string; kind: 'company' | 'core' }; // N-5
+  warnings: ('day_trade_third')[];
+};
+```
+
+### `commands/mode.rs` (N1)
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `mode_get` | — | `ModeState` | |
+| `mode_set_pro` | — | `ModeState` | N-8: needs accepted plan + knowledge check (else `blocked` with the N-8 message), then the native "Turn on Pro mode?" dialog (safe → `cancelled_by_user`). Forces live trading off, drops tokens, audits `mode_change`, emits `mode-changed`. |
+| `mode_set_guided` | — | `ModeState` | No dialog. Same side effects. Money returns to the last Guided money (default `practice`). |
+| `mode_set_money` | `money: Money` | `ModeState` | Guided only (Pro → `blocked` "Practice is only available in Guided mode."). `real` raises the native "Use real money?" dialog; `practice` needs none. Same side effects. |
+| `mode_pro_check_questions` | — | `{ questions: { id: string; text: string; options: { id: string; text: string }[] }[] }` | Static set (UI_SPEC §10.11), shipped with the app. |
+| `mode_pro_check_submit` | `answers: Record<string, string>` | `{ passed: boolean; wrong: string[] }` | Passing = all correct. Stores `kv` `pro_check_passed_at`. Unlimited tries; `wrong` lists question ids. |
+
+### `commands/profile.rs` (N1)
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `profile_get` | — | `InvestorProfile \| null` | |
+| `profile_save` | `profile: InvestorProfileInput` | `InvestorProfile` | Validates against the static question set (`validation`, `details` keyed by field). Rust computes `riskScore`. |
+
+### `commands/plan.rs` (N1)
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `plan_get` | — | `{ accepted: PlanVersion \| null; draft: PlanVersion \| null }` | |
+| `plan_list_versions` | — | `PlanVersionSummary[]` | Newest first. |
+| `plan_template` | — | `PlanInput` | Rules-based plan from the saved profile (no AI): mix by `riskScore` and horizon (UI_SPEC §10.2 table), default limits. `blocked` "Answer the About you questions first." without a profile. |
+| `plan_save_draft` | `plan: PlanInput` | `PlanVersion` | Replaces the current draft (one draft at a time). Bounds per SAFETY.md §9.1 → `validation` with `details` keyed `targetMix.corePct`, `limits.hardCeilingPct`, …. |
+| `plan_accept` | `version: number` | `PlanVersion` | Draft → `accepted`; the previous accepted version → `superseded`. No dialog (no money moves). Recomputes and emits `plan-health`. |
+| `plan_health` | — | `PlanHealth` | Rules-based (Rust, no AI) for the current money (`real`: positions/balances; `practice`: paper). |
+
+### `commands/guided.rs` (N3)
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `guided_plan_order` | `req: GuidedOrderRequest` | `GuidedOrderPlan` | Guided mode only (else `blocked`). Fresh snapshot + instrument + positions + balances (paper in practice). Converts dollars → quantity and the protected limit (SAFETY.md §9.2), runs `guided::rules::check` and `guided::facts`. Sends nothing; previews nothing. |
+| `guided_broad_funds` | — | `{ symbol: string; instrumentId: string \| null; name: string; whatItIs: string }[]` | The shipped broad-fund list (static), ids resolved once per session. |
+
+The flow after `guided_plan_order`: real money → `preview_batch([plan.draft])` →
+`submit_batch(token)`; practice → `paper_preview([plan.draft])` → `paper_submit(token)`.
+The journal entry is written by Rust at submit (from `reason`, `reasonNote` and the
+facts), linked to the client order id or paper order id: `preview_batch`
+and `paper_preview` take an optional `guidedPlanId?: string` second argument that links
+the stored batch to the plan.
+
+### `commands/paper.rs` (N2)
+```ts
+type PaperAccount = { id: string; startingCash: string; cash: string; equity: string;
+  marketValue: string; createdAt: string; resetCount: number };
+type PaperPosition = { instrumentId: string; symbol: string; name: string; quantity: string;
+  avgPrice: string; costBasis: string; lastPrice: string | null; marketValue: string | null;
+  unrealizedPnl: string | null; unrealizedPnlPct: string | null };
+type PaperOrder = { id: string; draft: OrderDraft; status: 'open' | 'filled' | 'cancelled' | 'expired' | 'rejected';
+  limitPrice?: string; filledPrice?: string; filledAt?: string; rejectReason?: string;
+  createdAt: string; updatedAt: string };
+type PaperFill = { id: string; orderId: string; instrumentId: string; symbol: string;
+  side: Side; quantity: string; price: string; at: string };
+type PaperSubmitResult = { filled: PaperOrder[]; open: PaperOrder[]; rejected: PaperOrder[] };
+```
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `paper_get_account` | — | `PaperAccount \| null` | One practice account per app install. |
+| `paper_create_account` | `startingCash: string` | `PaperAccount` | 1,000–1,000,000, whole dollars (`validation` `details.startingCash`). Fails if one exists. |
+| `paper_reset_account` | `startingCash: string` | `PaperAccount` | Native confirm "Reset practice account?" (UI_SPEC §10.11); deletes paper orders/fills/positions (journal kept, marked practice), `resetCount + 1`. |
+| `paper_get_positions` | — | `PaperPosition[]` | Valued from the quote poller cache (owner `"paper"`). |
+| `paper_list_orders` | `filter: { status?: 'open' \| 'all' }` | `PaperOrder[]` | Newest first, 200 max. |
+| `paper_list_fills` | `pageToken?: string` | `{ items: PaperFill[]; nextPageToken?: string }` | 50 per page. |
+| `paper_preview` | `drafts: OrderDraft[], guidedPlanId?: string` | `PreviewResult` | Guided practice only. V-rules + N-rules (SAFETY.md §9.2) against paper state; entries computed locally (no ClearStreet preview call); stores a paper token (60 s, single use, own map, never usable by `submit_batch` and vice versa). |
+| `paper_submit` | `token: string` | `PaperSubmitResult` | N-5 acknowledgment dialog first if needed, N-6 cool-off, then the native "Practice order" dialog (no live trading needed, N-9). Fills from a **fresh** snapshot: MARKET BUY at ask / SELL at bid; LIMIT fills at once if marketable (at ask/bid), else rests `open` and fills on a later quote poll that crosses; DAY expires at 16:00 ET. No snapshot → `rejected` "No live price right now." No partial fills, no fees. Emits `paper-update`. |
+| `paper_cancel_order` | `orderId: string` | `void` | No dialog (no money). Only `open` orders. Emits `paper-update`. |
+
+### `commands/journal.rs` (N3)
+```ts
+type JournalEntry = {
+  id: string;                 // uuid v7
+  money: Money;
+  kind: 'trade' | 'note';
+  instrumentId?: string; symbol?: string; side?: Side;
+  reason?: TradeReason; reasonNote?: string; note?: string;
+  facts: PretradeFact[];      // what the check showed at the time
+  coachSummary?: string;      // the coach check's text at the time, if any (plain text)
+  priceAtTime?: string; quantity?: string; estimatedAmount?: string;
+  planVersion?: number;
+  clientOrderIds: string[];   // real: ip-…; practice: paper order ids
+  outcome: 'submitted' | 'not_sent' | 'cancelled' | 'filled' | 'unknown' | null;
+  outcomeNote?: string;       // user's later reflection, ≤ 2,000 chars
+  createdAt: string; updatedAt: string;
+};
+```
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `journal_list` | `filter: { money?: Money; instrumentId?: string; from?: string; to?: string; pageToken?: string }` | `{ items: JournalEntry[]; nextPageToken?: string }` | 50 per page, newest first. |
+| `journal_add` | `entry: { money: Money; instrumentId?: string; note: string }` | `JournalEntry` | A free note (kind `note`), 1–2,000 chars. Trade entries are written by Rust at submit, never by this command. |
+| `journal_update` | `id: string, patch: { outcomeNote?: string; note?: string }` | `JournalEntry` | Only the user's own text; reason, facts, prices and links are immutable. |
+
+### `commands/coach.rs` (N4, N5, N6)
+```ts
+type CoachModel = 'claude-opus-5-5' | 'claude-sonnet-5-5' | 'claude-haiku-5-5';
+type CoachEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+type CoachRoute = 'explain_term' | 'ask' | 'company_summary' | 'pretrade_review'
+  | 'daily_brief' | 'monthly_review' | 'nl_screener' | 'nl_alert' | 'rebalance'
+  | 'plan_draft' | 'trade_reason_tag' | 'thesis_revisit';
+type CoachStatus = {
+  enabled: boolean;           // consented (current version) && key set && not opted out
+  consentedVersion: number | null;
+  currentConsentVersion: number;
+  keySet: boolean;            // never any part of the key
+  optedOut: boolean;
+  month: string;              // "2026-12" (local calendar month)
+  spent: string;              // USD, e.g. "3.42"
+  cap: string;                // USD, default "10.00" (OQ-3)
+  capReached: boolean;
+  build: 'mock' | 'prod';     // mock → fake coach endpoint
+};
+type CoachConsent = {
+  version: number;
+  sent: { item: string; detail: string }[];     // UI_SPEC §10.10 lists the exact rows
+  neverSent: string[];
+  provider: string;           // "Anthropic (Claude)"
+  retentionNote: string;
+};
+type CoachSettings = {
+  monthlyCap: string;         // "1.00"–"100.00"
+  routes: Record<CoachRoute, { model: CoachModel; effort: CoachEffort }>; // defaults below
+};
+type CoachScreenContext = {
+  screen: 'today' | 'discover' | 'holdings' | 'instrument' | 'trade' | 'journal' | 'learn' | 'practice' | 'other';
+  instrumentId?: string;
+  guidedPlanId?: string;
+  termId?: string;
+  lessonId?: string;
+};
+type Figure = { value: string; format: 'money' | 'signedMoney' | 'price' | 'qty' | 'pct' | 'pctRaw' | 'date' | 'text';
+  label: string; source: CitationSource; asOf: string };
+type CitationSource = 'positions' | 'balances' | 'plan' | 'profile' | 'quote' | 'fundamentals'
+  | 'news' | 'transcript' | 'analysts' | 'events' | 'journal' | 'lesson' | 'glossary' | 'portfolio_history' | 'paper';
+type Citation = { id: string; source: CitationSource; label: string; asOf: string;
+  instrumentId?: string; newsUrl?: string /* plain text only, never a link */ };
+type CoachAnswer = {
+  answerId: string;           // uuid v7
+  route: CoachRoute;
+  model: CoachModel;          // requested
+  servedBy: string;           // response.model (differs after a fallback)
+  text: string;               // restricted markdown (UI_SPEC §10.12) with {{fig:id}} and [[c:id]] tokens
+  figures: Record<string, Figure>;
+  citations: Citation[];
+  unverified: { start: number; end: number }[]; // spans in `text` (C-5)
+  removedSentences: number;   // C-8 replacements
+  asOf: string;
+  cached: boolean;
+  costUsd: string;            // this answer's cost ("0.0000" when cached)
+};
+type CoachProposal =
+  | { kind: 'order'; proposalId: string; lines: string[]; explanation: string }
+  | { kind: 'rebalance'; proposalId: string; lines: string[]; explanation: string }
+  | { kind: 'alert'; proposalId: string; rule: AlertRuleInput; explanation: string }
+  | { kind: 'screener'; proposalId: string; request: ScreenerSearchRequest; plainFilters: string[]; dropped: string[] }
+  | { kind: 'plan_change'; proposalId: string; plan: PlanInput; changes: string[] };
+type PretradeReview = { facts: PretradeFact[]; answer: CoachAnswer | null; coachError?: AppError };
+```
+
+Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the cheap routes `explain_term`, `nl_screener`, `nl_alert` and `trade_reason_tag`; `claude-opus-5-5` for every other route. The model per route stays configurable. Haiku routes send no `fallbacks` field and no `anthropic-beta` fallback header (server-side refusal fallback isn't available on Haiku 5.5); a `refusal` there shows the normal "Coach unavailable" state.
+
+| Route | Effort | Output | Streamed | `max_tokens` | Tools |
+|---|---|---|---|---|---|
+| `explain_term` | low | text | no | 2,000 | glossary, lesson |
+| `ask` | medium | text | yes | 16,000 | all read tools |
+| `company_summary` | medium | JSON schema (sections) | no | 8,000 | instrument, fundamentals, news, events, analysts, transcript excerpt, plan, holdings |
+| `pretrade_review` | medium | JSON schema (one note per fact + summary) | no | 4,000 | none (facts in the prompt) |
+| `daily_brief` | medium | text | yes | 16,000 | holdings, news, events, plan health |
+| `monthly_review` | high | text | yes | 32,000 | journal, holdings, portfolio history, plan |
+| `nl_screener` | low | JSON schema (`ScreenerSearchRequest` subset) | no | 4,000 | screener catalog |
+| `nl_alert` | low | JSON schema (`AlertRuleInput`) | no | 2,000 | instrument search |
+| `rebalance` | high | JSON schema (orders) | no | 16,000 | holdings, balances, plan, quotes |
+| `plan_draft` | medium | JSON schema (`PlanInput`) | no | 8,000 | profile, broad funds |
+| `trade_reason_tag` | low | JSON schema (tag) | no | 500 | none |
+| `thesis_revisit` | medium | text | no | 4,000 | journal, holdings, news, events |
+
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `coach_status` | — | `CoachStatus` | No network. |
+| `coach_consent_text` | — | `CoachConsent` | Static per version. |
+| `coach_consent_accept` | `version: number` | `CoachStatus` | `version` must equal `currentConsentVersion` (else `validation` "The consent text changed. Please review it again."). Clears `optedOut`. |
+| `coach_opt_out` | — | `CoachStatus` | Stops at once: cancels running requests, clears the in-memory conversation. Cache and usage rows stay (local only). |
+| `coach_set_key` | `key: string, passphrase?: string` | `CoachStatus` | C-1: validates with `GET /v1/models?limit=1` (401 → `validation` "That Anthropic key was rejected."), saves to the keychain (Linux fallback needs `passphrase`, OQ-7). Never echoes. |
+| `coach_forget_key` | — | `CoachStatus` | Native confirm "Remove the coach key?" (safe → `cancelled_by_user`), then deletes it. |
+| `coach_get_settings` | — | `CoachSettings` | |
+| `coach_update_settings` | `patch: Partial<CoachSettings>` | `CoachSettings` | Models only from `CoachModel`; cap bounds `validation`. |
+| `coach_usage` | `month?: string` | `{ month: string; spent: string; cap: string; requests: number; byRoute: { route: CoachRoute; requests: number; spent: string }[] }` | From `coach_usage` rows. |
+| `coach_ask` | `req: { conversationId?: string; text: string; context: CoachScreenContext }` | `{ requestId: string; conversationId: string }` | Text 1–4,000 chars, sent as typed. Streams `coach-response`. Conversation kept in memory only (OQ-10), cleared on account switch, session change, mode change and opt-out. |
+| `coach_cancel` | `requestId: string` | `void` | Drops the stream; the partial answer is not cached; tokens already used are still counted. |
+| `coach_explain_term` | `termId: string, context?: CoachScreenContext` | `CoachAnswer` | Cached by (term, prompt version, model) for 30 days. The static glossary definition shows first; this is the "Ask the coach about this" follow-up. |
+| `coach_company_summary` | `instrumentId: string, refresh?: boolean` | `CoachAnswer` | Cached per instrument per New York day. |
+| `coach_pretrade_review` | `guidedPlanId: string` | `PretradeReview` | `facts` always (Rust); `answer` only when the coach is enabled; a coach failure fills `coachError` and never blocks the trade flow. |
+| `coach_daily_brief` | `refresh?: boolean` | `{ cached: CoachAnswer } \| { requestId: string }` | Cached per New York day (OQ-9: on demand). |
+| `coach_monthly_review` | `month: string` | `{ cached: CoachAnswer } \| { requestId: string }` | `month` = "YYYY-MM", a finished month only. |
+| `coach_thesis_revisit` | `instrumentId: string` | `CoachAnswer` | Uses the journal's buy reasons for it. |
+| `coach_nl_screener` | `text: string` | `CoachProposal` (`screener`) | Filters checked with `run_screener` validation; never run until the user presses Run. |
+| `coach_nl_alert` | `text: string` | `CoachProposal` (`alert`) | Rule checked with `save_alert` validation; saved only by the user. |
+| `coach_rebalance` | — | `CoachProposal` (`rebalance`) | Needs an accepted plan. |
+| `coach_plan_draft` | — | `CoachProposal` (`plan_change`) | From the saved profile; the user edits and saves it with `plan_save_draft`. Falls back to `plan_template` when the coach is off. |
+| `coach_proposal_to_drafts` | `proposalId: string` | `{ drafts: OrderDraft[]; notAdded: { symbol: string; message: string }[] }` | N-10 / C-4. Proposals live in memory 30 min, dropped on mode/money/account/session change (then `validation` "This suggestion has expired. Ask the coach again."). |
+| `coach_feedback` | `answerId: string, rating: 'up' \| 'down', comment?: string` | `void` | Stored locally only (`coach_cache.feedback`); never sent anywhere. |
+
+**Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
+`get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,
+`get_instrument`, `search_instruments`, `get_fundamentals`, `get_news`, `get_events`,
+`get_analyst_consensus`, `get_transcript_excerpt`, `get_screener_catalog`,
+`run_screener`, `get_journal`, `get_portfolio_history`, `get_daily_closes`, `get_lesson`,
+`get_glossary_term`, `get_broad_funds`. Each returns a citation id and an `as_of`.
+In practice mode, `get_holdings`/`get_balances_summary` read the paper account.
+
+### `commands/learn.rs` (N1 glossary, N6 lessons)
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `learn_glossary` | — | `{ id: string; term: string; short: string; long: string; lessonId?: string }[]` | Static, shipped (N1). |
+| `learn_lessons` | — | `{ id: string; title: string; minutes: number; topic: string; done: boolean }[]` | Static content + `lesson_progress` (N6). |
+| `learn_lesson` | `id: string` | `{ id: string; title: string; body: string; quiz: { id: string; text: string; options: { id: string; text: string }[] }[] }` | `body` is restricted markdown (UI_SPEC §10.12). |
+| `learn_mark_done` | `id: string, quizAnswers?: Record<string, string>` | `{ done: boolean; wrong: string[] }` | |
+| `learn_graduation` | — | `{ items: { id: 'plan_accepted' \| 'practice_trades' \| 'rebalance_done' \| 'basics_done'; done: boolean; detail: string }[] }` | The "graduate to real money" checklist (a suggestion, never a gate). |
+
+### `commands/history.rs` (N1)
+| Command | Args | Returns | Notes |
+|---|---|---|---|
+| `get_daily_closes` | `instrumentId: string, days?: number` | `{ date: string; close: string; source: 'last_trade' \| 'previous_close' }[]` | From the local `daily_closes` recorder (NOVICE_REDESIGN §8); oldest first; `days` 1–400, default 30. |
+
+### Events (planned)
+
+| Event | Payload | Emitted by | UI reaction |
+|---|---|---|---|
+| `mode-changed` | `ModeState` | `mode.rs` after any change | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). |
+| `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept` | `setQueryData(['plan','health'])`. |
+| `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). |
+| `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 
 ---
 

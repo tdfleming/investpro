@@ -38,6 +38,10 @@ Create `src/styles/tokens.css` with exactly these variables, and import it once 
   --accent-soft: #14223A; /* NEW / info badge bg */
   --chart-line:  #5B9BFF;
 
+  /* Omni dock (§5.8; added in P4-01) */
+  --omni-bubble: #1B2A45;  /* user message bubble */
+  --omni-card:   #111A2B;  /* structured action card bg (border --accent) */
+
   /* signals */
   --gain:       #3DD68C;
   --gain-soft:  #10261C;
@@ -64,6 +68,8 @@ Create `src/styles/tokens.css` with exactly these variables, and import it once 
   --r-pill: 999px;
 }
 ```
+
+Planned (novice redesign, N2/N4): `--practice*` and `--coach*`, defined in §10.1.
 
 Fonts: bundled from the `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
 packages (variable fonts, all weights), imported once in `src/main.tsx`. Vite copies the woff2
@@ -191,6 +197,9 @@ string-based formatter, or ask before adding a library).
   `--accent-text`, 500) sits at the right, before the key expiry; `aria-label`
   "Update available: InvestPro {version}. Open Settings, Updates." It goes to
   `/settings#updates` (§5.10). It never installs anything. Mock build: never shown.
+
+Guided mode (novice redesign, planned) has its own navigation and routes: §10.3. The
+list below is Pro mode (today's app).
 
 Routes: `/portfolio` (default), `/orders`, `/markets` (§5.11), `/instrument/:id`,
 `/watchlists`, `/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options` (§5.12),
@@ -492,6 +501,18 @@ Not drawn on the canvas; build them from the same components:
 - **Options chain**: expiry tabs, strikes down the middle, calls left / puts right,
   columns BID, ASK, LAST, IV, DELTA, OI. ITM cells get `--s2` bg. Click a price → ticket.
   Held contracts show an "Instruction…" button (§5.7).
+
+  **Expiry picker: fix target (task N1-01).** As built, the expiries are a `Segmented`
+  at `size="sm"` (24 px buttons in a 28 px group, 12 px text) inside an `overflow-x-auto`
+  wrapper in `ChainPage.tsx`. With many expiries the horizontal scrollbar is drawn inside
+  that 28 px box (classic scrollbars on Windows/Linux, and macOS with a mouse attached),
+  so the row is too short and the date text is clipped. Target: the control row is a
+  **40 px form control** (§3 "Inputs 40 px"; `Segmented size="md"`: 36 px buttons, 14 px
+  text, in a 40 px group), the full label ("Jan 15, 2027") is never clipped or wrapped
+  (`white-space: nowrap`), the scroll wrapper doesn't shrink (`flex: none`) and keeps
+  room for its scrollbar below the buttons (`padding-bottom: 8px` plus `scrollbar-gutter:
+  stable`), so nothing overlaps the text at any window size from 1280 × 800 with 20+
+  expiries. Keyboard and `aria-pressed` behaviour unchanged.
 - **Research**: tabs Fundamentals, Income statement, Balance sheet, Cash flow, Analysts,
   Transcripts, Events, News. Statements as right-aligned mono tables by period.
 
@@ -1191,3 +1212,495 @@ There is **no** shortcut that submits an order, turns on live trading, or cancel
   ("Positions").
 - Live regions: order status changes and alert fires are announced via one polite
   `aria-live` region.
+
+---
+
+## 10. Novice redesign: Guided mode (planned, N-phases)
+
+**Status: planned.** Nothing here is built yet. Rationale: `NOVICE_REDESIGN.md`. Rules:
+`SAFETY.md` §9. Commands/events: `IPC.md` § Novice redesign. Everything in §1–§9 still
+applies (tokens, components, four data states, focus, no emoji). **Pro mode is today's
+app, unchanged** (§4–§8 describe it). Strings in quotes are exact; `{x}` is filled in.
+
+### 10.0 Voice and reading level
+
+- Target: **US grade 8** (Flesch–Kincaid ≤ 8) for every Guided string, lesson and coach
+  answer (the coach's system prompt asks for it). Sentences ≤ 20 words. One idea per
+  sentence. Active voice. "You" and "your plan".
+- Every financial term is defined on first use on a screen, with a glossary chip (§10.16).
+- Name first, ticker second: "Apple (AAPL)". Numbers keep §2's formatting rules.
+- No hype words ("soar", "crash", "skyrocket", "hot"). No urgency ("act now", "don't
+  miss"). No grades of the user ("bad trade"); describe what happened.
+- Copy written for Guided mode must also pass the advice-language rules (§10.13).
+
+### 10.1 Tokens, PRACTICE badge, money chip
+
+Add to `tokens.css` (and the Tailwind `@theme`, `--color-practice: var(--practice)` …):
+
+```css
+  /* practice money (Guided mode, §10.7): badge, banner, dialogs */
+  --practice:      #B79CFF;  /* badge text, borders, icons */
+  --practice-text: #DCD0FF;  /* body text inside practice callouts */
+  --practice-soft: #211A38;  /* badge / banner background */
+  --practice-line: #6A56B0;  /* practice borders */
+
+  /* coach (§10.9): dock accents, coach cards. Never on numbers or gain/loss */
+  --coach:      #4CC9BE;
+  --coach-text: #B5EDE7;
+  --coach-soft: #0E2422;
+  --coach-line: #2C7A72;
+```
+
+Contrast (WCAG, add these rows to `contrast.test.ts`): `--practice` on `--bg` 8.48, on
+`--s1` 7.95, on `--s3` 6.58, on `--practice-soft` 7.26; `--practice-text` on
+`--practice-soft` 11.43; `--text` on `--practice-soft` 13.83; `--muted` on
+`--practice-soft` 6.25; `--practice-line` on `--bg` 3.29 / `--s1` 3.08 (non-text ≥ 3:1).
+`--coach` on `--bg` 9.58, on `--s1` 8.98, on `--coach-soft` 8.04; `--coach-text` on
+`--coach-soft` 12.54; `--text` on `--coach-soft` 13.56; `--muted` on `--coach-soft` 6.13;
+`--coach-line` on `--bg` 3.80 / `--s1` 3.57. All pass.
+
+Colour rules (add to §1): violet (`--practice*`) only means **practice money**; teal
+(`--coach*`) only marks **coach** content and controls. Neither is used for gain/loss,
+live trading or errors. Amber stays reserved (§1).
+
+- **PRACTICE badge** (`PracticeBadge`, new component): pill, `--practice-soft` bg,
+  1 px `--practice-line` border, text "PRACTICE" 11/700 caps tracking 0.06em
+  `--practice`, `aria-label` "Practice money: nothing is sent to ClearStreet". Shown, while
+  `money == 'practice'`: in the top bar (left of the live toggle, which is hidden in
+  practice), in every Guided page header, on every trade step, in every paper result, and
+  in every practice notification title ("InvestPro (practice)").
+- **Practice frame**: in practice, the content area gets a 2 px `--practice-line` top
+  border, so practice screens never look like real ones.
+- **REAL MONEY chip** (Guided real): pill, `--s2` bg, `--line` border, "REAL MONEY"
+  11/700 `--text-2`. The live toggle (§6.1) shows next to it, unchanged.
+- **Mode chip** (top bar, both modes): ghost button "Guided" / "Pro" 12/600 → opens
+  Settings → Mode (§10.11). `aria-label` "Mode: Guided. Change mode".
+
+### 10.2 First run: welcome, About you, My plan, mode
+
+Shown after the first `connected` session when no profile exists (`profile_get` →
+`null`), before the safety tour (§6.4); the safety tour follows once the user reaches
+Today. Route `/welcome`. Progress line "Step {n} of 4". "Skip for now" (ghost) on steps
+2–3 goes to Today with the defaults; Today then shows the "Finish your plan" card until a
+plan is accepted (that is the "nag").
+
+1. **Welcome** — title "Welcome to InvestPro". Body: "InvestPro helps you invest with a
+   plan. You'll answer a few questions, make a simple plan, and practise with pretend
+   money before using real money. It takes about 5 minutes." Button "Get started".
+2. **About you** — title "About you". Fields (all required, one per card, radio groups):
+   - "What are you investing for?" (checkboxes) Retirement / A home / Growing my money /
+     Learning how investing works / Something else.
+   - "When might you need this money?" Less than 3 years / 3–10 years / More than 10 years
+     (→ `horizonYears` 2 / 7 / 15).
+   - "How much have you invested before?" Never / A little / A lot.
+   - "If your investments fell 20% in a month, what would you do?" Sell everything / Sell
+     some / Wait it out / Buy more.
+   - "Which matters more to you?" Avoiding losses / A balance / Bigger growth, even with
+     bigger drops.
+   - "Do you have savings for emergencies (about 3–6 months of costs)?" Yes / No.
+   - "Do you owe money on credit cards or other high-interest loans?" Yes / No.
+   When "No" to emergency savings or "Yes" to high-interest debt: info callout "Many
+   people build emergency savings and pay off high-interest debt before investing. A
+   credit card at 20% interest costs more than most investments earn. You can still
+   continue." Button "Continue" → `profile_save`.
+3. **My plan** — title "My plan". Lead: "This is your plan. Guided mode uses it to check
+   every trade. You can change it later." The draft comes from `coach_plan_draft` when the
+   coach is enabled (badge "Drafted by the coach · check it"), else from `plan_template`
+   (badge "Starter plan"). Editable sections:
+   - "Target mix": three inputs with a bar — "Broad funds (core)", "Single companies",
+     "Cash" (must add up to 100%: "These must add up to 100%."). Hint: "Broad funds hold
+     hundreds of companies in one investment."
+   - "Limits": "Most in any one company" (default 10%, 2–20), "Never more than" (35%,
+     limit–35), "Pause before orders bigger than" (20%, 5–20) with the hint "These come
+     from your plan. Guided mode won't let you go past the 'Never more than' line."
+   - "Review my plan every": Month / Quarter.
+   - "I won't": margin, short selling, options, day trading, OTC stocks (all checked and
+     locked in Guided mode, hint "Guided mode keeps these off.").
+   - "In my own words" textarea (the plan summary, ≤ 4,000 chars).
+   Buttons "Accept plan" (primary → `plan_save_draft` then `plan_accept`) / "Save as
+   draft". Template mix (Rust `plan_template`, by `riskScore` and horizon): horizon < 3
+   years → core 30 / companies 0 / cash 70; score < 35 → 60/10/30; 35–65 → 70/20/10;
+   > 65 → 80/15/5.
+4. **Practice or real?** — title "Start with practice money?". Two choice cards:
+   "Practice (recommended)" — "Trade with pretend money and live prices. Nothing is sent to
+   ClearStreet. Switch to real money any time." and "Real money" — "Trades use your
+   ClearStreet account. Every order still needs your confirmation." Practice is
+   pre-selected (D-N6). Practice → "Choose your practice amount" input (default
+   "$10,000", 1,000–1,000,000) → `paper_create_account`. Real → `mode_set_money('real')`
+   (native dialog, §10.11). Button "Finish" → `/today`.
+
+### 10.3 Navigation and Today (`/today`, Guided default route)
+
+**Guided side nav**, in order: Today, Discover, Holdings, Trade, Journal, Learn, then a
+divider, Practice (only while `money == 'practice'`), Settings. ⌘1…⌘7 follow this order.
+The coach is the top-bar ✦ button (§10.9). Routes: `/today` (default in Guided; unknown
+paths redirect here), `/discover`, `/holdings`, `/trade`, `/trade/:instrumentId`,
+`/journal`, `/learn`, `/learn/:lessonId`, `/practice`, `/plan`, `/welcome`,
+`/coach/consent`, `/settings/pro-check`, plus the shared `/instrument/:id` (with the Guided cards, §10.5),
+`/settings`, `/connect`, `/unlock`. Pro routes (§4) are not reachable in Guided mode
+(they redirect to `/today`); Guided routes redirect to `/portfolio` in Pro.
+
+Today, top to bottom (each card has its own four states, §5):
+1. **Health card** — data `plan_health` + `plan-health`. Title by status: "You're on
+   track", "Slightly off your plan", "Needs your attention", "No plan yet" (+ "Make my
+   plan" → `/plan`), "Can't check your plan right now". Under it up to 3 reasons, phrased
+   from `PlanHealthReason.figures`:
+   - drift: "Single companies are {now}% of your portfolio. Your plan says {target}%."
+   - position_over_limit: "{Name} is {w}% of your portfolio. Your limit is {limit}%."
+   - cash_low / cash_high: "Cash is {now}%. Your plan says {target}%."
+   - big_move: "{Name} moved {pct} today."
+   - earnings_soon: "{Name} reports earnings on {date}."
+   - unknown_order: "An order's result isn't confirmed yet. Check Orders."
+   - key_expiring: "Your ClearStreet key expires in {n} days."
+   - history_short: "InvestPro has only {n} days of prices for {Name}, so some numbers
+     aren't shown yet."
+   A mix bar shows current vs target (three segments, labelled; never colour alone).
+2. **Today's brief** (coach) — when enabled: "Get today's brief" (secondary) →
+   `coach_daily_brief`; cached answer shown with "Prepared {time} · from your holdings,
+   news and events". Coach off: "Turn on the coach to get a short daily summary of your
+   holdings." + "Set up the coach" → `/coach/consent`. Disclaimer under it (§10.13).
+3. **Needs your attention** — the same reasons as a list with actions ("Review",
+   "Rebalance…" (coach), "Open lesson").
+4. **Holdings** (plain-language table, `DataTable`): NAME (name, then ticker mono
+   `--muted`), WHAT IT IS ("Broad fund: {whatItIs}" from the broad-fund list, else
+   "Single company · {sector}" from fundamentals, else "—"), VALUE, GAIN SINCE YOU BOUGHT
+   (`Change` with `unrealized_pnl` and `unrealized_pnl_pct`), SHARE OF PORTFOLIO (%,
+   with the plan limit marker "over limit" badge `live` when above). Row → `/instrument/:id`.
+   Empty: "You don't own anything yet. Find ideas in Discover." + "Open Discover".
+5. **Finish your plan** card (only when no plan is accepted): "Finish your plan so Guided
+   mode can check your trades." + "Finish my plan".
+
+### 10.4 Discover (`/discover`)
+
+- Title "Discover". Lead: "Ideas to look into, based on your plan. Nothing here is a
+  recommendation."
+- **Starter ideas** (cards, each a pre-built screener on the existing engine, shown with
+  "Why these filters" lines): "Core: broad funds" (the broad-fund list, no screener),
+  "Dividend payers" ("Pays a dividend", "Profitable for the last 12 months", "Large
+  company"), "Large, steady companies" ("Market value over $10 billion", "Profitable",
+  "Lower price swings than the market"), "Companies you already know" (search box: "Type
+  a company you use"). Each card: "See the list" → results.
+- **Ask in your own words** (coach, §10.9): input "Describe what you're looking for",
+  example placeholder "profitable US tech companies that pay a dividend". Result:
+  "Here's how the coach read that:" + one line per filter in plain words + dropped parts
+  in an amber callout "These parts couldn't be used:" + "Run search" (primary) /
+  "Change filters" (an inline list of the filters, each with a "Remove" button). Nothing
+  runs until "Run search".
+- **Results**: NAME, WHAT IT IS, PRICE, FITS YOUR PLAN ("Fits", "Would be over your
+  limit at $1,000", "Single company"), sorted by plan fit, then market value. Row →
+  `/instrument/:id`. Footer: "Results come from ClearStreet's screener. Check the company
+  page before you trade."
+
+### 10.5 Holdings (`/holdings`) and the company page in Guided mode
+
+- `/holdings`: the Today holdings table (§10.3) full height, plus a "Mix" card (current vs
+  target bars) and "Rebalance…" (coach, §10.9 proposals).
+- `/instrument/:id` in Guided mode keeps the quote block and chart button (§5.5) and adds,
+  above them:
+  - **"In plain English"** card (coach `coach_company_summary`): sections "What it does",
+    "How it makes money", "Biggest risks" (3), "Recent results", "Price compared with
+    similar companies" (words only, e.g. "priced higher than most similar companies").
+    Each claim has citation chips ("Fundamentals · Dec 9", "News · Dec 8", "Earnings call ·
+    Oct 30"). Footer "Prepared {date} · Refresh" + disclaimer. Coach off: the fundamentals
+    `description` with "From ClearStreet's company data." For funds on the broad-fund
+    list: "What it is: {whatItIs}" first. No "what's inside this fund" (the API has no fund
+    data).
+  - **"How it fits your plan"** card (Rust, no AI): "You own {value} ({w}% of your
+    portfolio)." / "You don't own any." "Buying $1,000 would make it {w2}% of your
+    portfolio." + "Your limit is {limit}%." (amber line when over) + same-sector line:
+    "You already own {n} other {sector} companies."
+  - "Analysts' average target: {price} (from ClearStreet analyst data, {date})" only
+    when present; the coach never gives its own target.
+  - Buttons "Buy", "Sell" open `/trade/:instrumentId`. Pro-only buttons (Option chain,
+    Research) are hidden; Research data feeds the coach card.
+
+### 10.6 Guided trade (`/trade`, `/trade/:instrumentId`)
+
+A stepper (`aria-label` "Trade steps", "Step {n} of 6: {name}"), Back/Next buttons, one
+step per screen, PRACTICE badge or REAL MONEY chip in the header.
+
+1. **What** — "What do you want to trade?" search (stocks and funds only; options and
+   OTC results show "Not available in Guided mode"). Side segmented "Buy" / "Sell" (Sell
+   only lists what you own).
+2. **Why** (required) — "Why are you buying {Name}?" (sell: "Why are you selling?")
+   choice list: "It's part of my core plan", "I believe in the company long-term",
+   "Rebalancing to my plan", "Someone recommended it", "It's going up fast", (sell) "I
+   need the cash", "My reason for owning it changed", "Other" + optional note "Anything
+   else? (optional)". For "Someone recommended it": info callout "Tips can be a starting
+   point. Check how it fits your plan before you buy." For "It's going up fast": "Prices
+   that jump fast can drop fast too. Buying after a big rise is called chasing." For a
+   sell: the original buy reasons from the journal ("You bought it because: …").
+3. **How much** — "How much?" money input in dollars (default) or "Shares" toggle; sell
+   adds "Everything I own". Live gauge (from `guided_plan_order`, re-run on change,
+   debounced 300 ms): "About {qty} shares at {price}" · "{Name} would be {w}% of your
+   portfolio (limit {limit}%)" bar with the limit and ceiling marks · "Cash left after:
+   {cash}". Blocks show as a loss callout with the Rust message; Next disabled.
+4. **How** — "How we'll place it" box: "A protected buy: a limit order at {limit},
+   a little above today's ask price, for today only. It won't fill at a worse price."
+   (sell: "a protected sell … a little below the bid"). Link-button "Change how this order
+   is placed" opens: Order type Limit / Market (Market disabled outside regular hours,
+   tooltip "Market orders only while the market is open"), Limit price, "Good for" Today /
+   Until cancelled. Nothing else.
+5. **Coach check** — "Before you decide" list from `coach_pretrade_review`: each fact a
+   row with an icon (check `--gain`, triangle `--live`, block `--loss`) and text:
+   - fits_plan "Fits your plan's limits." · over_limit "This makes {Name} {w}% of your
+     portfolio, above your {limit}% limit." · core_over_target "Broad funds would be {w}%,
+     above your plan's {target}% plus 10." · cash_after "You'd have {cash} cash left."
+   - earnings_soon "{Name} reports earnings on {date}. Prices often move a lot around
+     earnings." · chasing "{Name} is up {pct} today. Buying after a big jump is called
+     chasing." · panic_sell "{Name} is down {pct} today and you'd sell at a loss. Some
+     people sell after a drop and regret it. Is this part of your plan?" ·
+     wash_sale_may "You bought or sold {Name} in the last 30 days. Selling at a loss and
+     buying back within 30 days may affect taxes (a 'wash sale'). Check with a tax
+     professional." · recent_trade "You traded {Name} on {date}." · day_trade "This would
+     be a day trade (bought and sold the same day)." · cool_off "This order is {p}% of
+     your portfolio. You'll get a 30-second pause before you can send it."
+   Under it, the coach's note (teal-bordered card, restricted renderer, disclaimer). Coach
+   off or failed: the facts alone + "Coach unavailable. These checks still apply."
+6. **Review and confirm** — the preview in plain words: "{Buy|Sell} about {qty} shares of
+   {Name} at up to {limit}" · "Estimated {cost|proceeds}: {amount}" · "Assumes a full fill
+   at the limit price. Not a guarantee of fill or final cost." · line "Practice money" /
+   "Real money". Cool-off: the button reads "You can send in {n} s" (disabled, counts down
+   from `coolOffUntil`, `aria-live` polite every 10 s). Button "Send order…" (primary
+   44 px) → real: `submit_batch` (acknowledgment dialog if needed, then the unchanged
+   native submit dialog, §6.3) / practice: `paper_submit` (§10.11 dialogs). Results:
+   "Order sent." / "Practice order filled at {price}." / "Practice order placed. It fills
+   if the price reaches {limit}." / unknown → §5.4's UNKNOWN text. Then "Add a note to your
+   journal" (optional) and "Done".
+- Live trading off (real): step 6 shows "Turn on live trading to send real orders. Use
+  the switch at the top." and the button is disabled (S-2 unchanged).
+
+### 10.7 Practice (`/practice`, Guided practice only)
+
+- Title "Practice" + PRACTICE badge. Lead: "Pretend money, real prices. Nothing here is
+  sent to ClearStreet."
+- Tiles: PRACTICE VALUE (equity), CASH, GAIN SINCE START (vs starting cash), TRADES.
+- Open practice orders (Cancel per row, no dialog), recent practice fills.
+- Card "Graduate to real money" (`learn_graduation`): checklist "Accept your plan",
+  "Make 5 practice trades with a reason", "Do one rebalance", "Finish the basics lessons",
+  each with a tick when done. Note: "This is a suggestion. You decide when you're ready."
+  Button "Switch to real money…" (`mode_set_money('real')`).
+- "Reset practice account…" (secondary) → native confirm (§10.11), then amount input.
+- Note: "Practice cash settles right away. Real trades take a business day to settle."
+
+### 10.8 Journal (`/journal`)
+
+- Title "Journal". Lead: "Why you made each trade, and what you learned."
+- Filter segmented: All / Practice / Real. List newest first: date, "Bought|Sold
+  {Name}", reason label, outcome badge (SENT info, FILLED gain, NOT SENT neutral,
+  CANCELLED neutral, UNKNOWN live), PRACTICE badge for practice entries. Expand: the
+  facts shown at the time, the coach note at the time (plain text), price and amount,
+  plan version, "What happened next?" textarea (`journal_update` `outcomeNote`, "Save").
+- "Add a note" (`journal_add`).
+- Card "Monthly review" (coach, N6): "Review {Month}" for finished months →
+  `coach_monthly_review` (streamed). Tone rule: learning, never a grade (§10.13).
+- Holding rows with big moves or earnings show "Revisit why you bought it" →
+  `coach_thesis_revisit`.
+- Empty: "No trades yet. Your reasons will show up here after your first trade."
+
+### 10.9 Coach dock
+
+- The top-bar ✦ button in Guided mode is "Coach" (`aria-label` "Open the coach",
+  ⌘J / Ctrl+J). Same dock geometry and resize as Omni (§5.8), header "Coach" with a teal
+  ✦ (`--coach`) and, when Omni is entitled, tabs "Coach" / "Ask ClearStreet Omni" (the
+  existing Omni panel, unchanged).
+- Not set up: "The coach explains numbers, terms and how trades fit your plan. It uses
+  Claude, an AI from Anthropic, with your own API key." + "Set up the coach" →
+  `/coach/consent`.
+- Suggested questions per screen (chips, max 3): Today "What changed in my holdings
+  today?", "Am I on track with my plan?"; instrument "What does this company do?", "Why did
+  this move today?", "How would this fit my plan?"; trade "Is this a lot of risk for
+  me?"; journal "What patterns do you see in my trades?"; learn "Explain this in simpler
+  words."
+- Messages: user bubbles as Omni's; coach answers left, rendered with §10.12, each
+  followed by citation chips, "Answered by {model}" (only after a fallback), "Was this
+  helpful?" thumbs (local `coach_feedback`) and the disclaimer line. While streaming:
+  plain text + "Looking up {tool}…" line + "Stop" (`coach_cancel`).
+- **Proposal cards** (teal border `--coach-line`, bg `--coach-soft`), each through
+  `coach_proposal_to_drafts` (N-10) where it makes orders:
+  - "SUGGESTED ORDER" (order line mono) → "Open in trade": `/trade/:instrumentId` prefilled
+    at step 3 (reason preset to the user's choice at step 2; nothing skipped).
+  - "SUGGESTED REBALANCE" (one mono line per order) → "Review orders": `/holdings`
+    "Rebalance review" panel = a batch preview (`preview_batch` or `paper_preview` with all
+    drafts; rows READY / REJECTED as §5.4; not-added lines "Not added: {SYM} — {message}"),
+    then "Send {n} orders…" → the normal gate (acknowledgment, cool-off, one native dialog
+    listing every order). Journal reason `rebalancing`.
+  - "SUGGESTED ALERT" → "Review alert" (alert form prefilled, saved only by the user).
+  - "SUGGESTED SEARCH" → "Open in Discover" (filters shown, not run).
+  - "SUGGESTED PLAN CHANGE" → "Review change" (`/plan` with the draft).
+  Footnote on every card: "The coach only suggests. Nothing happens until you review and
+  confirm."
+- Errors: "Coach unavailable. Try again in a moment." / cap: "You've reached this
+  month's coach limit of {cap}. Change it in Settings." / refusal: "The coach can't help
+  with that one." / cut off: "The coach's answer was cut off. Try a shorter question."
+- Composer: textarea "Ask the coach" (2→6 rows), send 44 px `aria-label` "Send
+  question", footer spend meter "This month: {spent} of {cap}" (12 px `--muted`; `--live`
+  at ≥ 80 %).
+
+### 10.10 Coach consent, key and settings
+
+**Consent screen** (`/coach/consent`): title "Turn on the coach?". Body: "The coach sends
+some of your information to Anthropic, the company that makes Claude, to answer your
+questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`):
+- "Sent when it's needed for an answer": "Your plan and your About you answers",
+  "Your holdings: names, tickers, number of shares, value, average cost and share of your
+  portfolio (real or practice)", "Your cash and portfolio value", "Your journal reasons
+  and notes (for reviews)", "Prices, company data, news and events for the companies
+  involved", "Your question and which screen you're on".
+- "Never sent": "Your ClearStreet API key", "Your Anthropic API key, except to Anthropic
+  as the sign-in for each request", "Your account number or name", "Anything while the
+  coach is off".
+- Then: "Anthropic's own terms and data rules apply to what is sent. The coach is
+  educational, not investment advice, and it can be wrong." Link-styled text (plain,
+  not a link) "anthropic.com/legal".
+- Step 2 on the same screen, "Your Anthropic API key": password input "Anthropic API
+  key", hint "Create one at console.anthropic.com. It's stored in your system keychain and
+  never shown again." (Linux fallback: plus "Passphrase" input.) Errors: "That Anthropic
+  key was rejected." / network "Couldn't reach Anthropic. Check your connection and try
+  again."
+- "Monthly limit" money input, default "$10.00", allowed $1.00–$100.00 (OQ-3), hint "The coach
+  stops for the rest of the month when it reaches this. Choose $1 to $100." Out of range:
+  "Enter an amount from $1 to $100."
+- Buttons "Turn on the coach" (primary; `coach_consent_accept` then `coach_set_key`) /
+  "Not now". Mock build line: "Mock build: answers come from a fake coach, not Claude."
+
+**Settings → card "Coach"** (after Omni): status "Coach: On|Off", "This month: {spent}
+of {cap}" + bar, "Monthly limit" input, per-route model selects (label "Model for
+{route label}", options "Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", with "(default)"
+after the route's default model: Haiku for Explain a term, Find stocks in words, Alert in
+words and Tag trade reason; Opus for the rest), "Replace key…", "Remove key…" (native confirm), "Turn off the coach" (opt-out),
+"Review what's sent" → consent screen. Hint: "Usage is counted from Anthropic's replies.
+Your Anthropic bill is the final word."
+
+### 10.11 Mode switch, Pro check and native dialog copy
+
+**Settings → card "Mode"** (first card in Guided mode, before Safety): "You're in Guided
+mode with {practice|real} money." Buttons: "Use real money…" / "Use practice money",
+"Turn on Pro mode…" (disabled with the blocker text "Accept your plan first." / "Pass the
+Pro mode check first." + "Take the check"). In Pro mode the card reads "You're in Pro
+mode." + "Back to Guided mode" (no dialog).
+
+**Pro mode check** (`/settings/pro-check`, in-window): title "Pro mode check". Lead:
+"Pro mode has every order type and no Guided limits. Answer these to turn it on." Five
+static questions (`mode_pro_check_questions`), e.g. "A limit order to buy at $50…" (fills
+at $50 or less), "Selling short means…", "Buying on margin means…", "A stop order…",
+"An option can expire…". Result: "All correct. You can turn on Pro mode." / "{n} answers
+need another look." (wrong ones marked, retry anytime).
+
+**Native dialogs** (Rust, `tauri-plugin-dialog`; safe button first per S-4):
+- **Turn on Pro mode** — Title `Turn on Pro mode?`, message `Pro mode shows every order
+  type and turns off Guided limits: no checks against your plan, short selling and
+  options allowed where your account permits. Live trading will be turned off. You can go
+  back to Guided mode with one click.`, buttons `Stay in Guided` / `Turn on Pro mode`.
+- **Use real money** — Title `Use real money?`, message `Trades will go to ClearStreet
+  and use real money from account {Margin|Cash} ••••{last4}. Guided limits still apply and
+  every order needs its own confirmation.`, buttons `Keep practising` / `Use real money`.
+- **Go above your plan's limit** (N-5; before the submit dialog) — Title `Go above your
+  plan's limit?`, message `This makes {SYM} {w}% of your portfolio. Your plan's limit is
+  {limit}%.` (core: `Broad funds would be {w}% of your portfolio. Your plan's target is
+  {target}%.`) blank line `You can change your limits in your plan.`, buttons `Keep within
+  plan` / `Go above limit`.
+- **Practice order** (`paper_submit`) — Title `Send {n} practice order(s)?`, message
+  `PRACTICE MONEY: nothing is sent to ClearStreet.` blank line, one line per order (as
+  §6.3), blank line `Est. cost|proceeds  ${x}`, buttons `Cancel` / `Send practice
+  order(s)`.
+- **Reset practice account** — Title `Reset practice account?`, message `All practice
+  orders and holdings will be deleted and your practice cash set back. Your journal is
+  kept.`, buttons `Keep account` / `Reset`.
+- **Remove the coach key** — Title `Remove the coach key?`, message `The coach turns off
+  until you add a key again. Your Anthropic account isn't changed.`, buttons `Keep key` /
+  `Remove key`.
+- Submit (real, Guided): the §6.3 "Submit batch" dialog unchanged, with one extra line
+  before the footer: `Guided mode · reason: {reason label}`.
+
+### 10.12 Restricted renderer (coach answers, plan summary, lessons)
+
+Our own component `RichText` (`src/components/RichText.tsx`; no Markdown library, OQ-2).
+Input is plain text; it supports only:
+- Paragraphs (blank line), line breaks.
+- `**bold**`, `*italic*` (no nesting beyond one level).
+- Bullet lists (`- ` at line start) and numbered lists (`1. `), one level.
+- Headings `### ` only (rendered 15/600, a section title).
+- `{{fig:<id>}}` → the `Figure` from `CoachAnswer.figures`, formatted with §2's
+  functions in `--font-num` with a dotted underline and tooltip "{label} · {source} ·
+  {asOf}". Unknown id → nothing.
+- `[[c:<id>]]` → a citation chip ("{label} · {date}", 11 px `--muted`, `--s2` pill,
+  focusable, tooltip with the source). Unknown id → nothing.
+- Unverified spans (C-5) → dotted `--live` underline, tooltip "Not checked against your
+  data".
+Everything else is literal text: no links (URLs are plain text), no images, no HTML, no
+code blocks, no tables. React escaping only; never `dangerouslySetInnerHTML`. While
+streaming, text is shown raw (no parsing) and re-rendered once on `done`.
+
+### 10.13 Advice-language rules (D-N2: the user and family/friends)
+
+Applies to **every coach prompt, coach answer, lesson, Guided string and notification**.
+
+- The coach is **educational and plan-relative**. It explains what something is, how it
+  fits or doesn't fit *the user's own plan*, and what the trade-offs are.
+- **Banned** (lint and runtime scan, SAFETY.md C-8; case-insensitive, word-boundary):
+  "you should buy", "you should sell", "you should invest", "I recommend", "I'd
+  recommend", "my recommendation", "buy now", "sell now", "act now", "don't miss",
+  "guaranteed", "can't lose", "risk-free", "sure thing", "will go up", "will go down",
+  "will rise", "will fall", "price target" (as the coach's own), "best stock", "safe
+  investment", "you can't go wrong", "get rich".
+- **Use instead**: "Here's how {Name} fits your plan…", "Your plan says…", "Some
+  investors…", "One thing to consider…", "This is above your limit because…", "Nobody
+  knows where prices go next."
+- No personal financial, tax or legal advice: tax notes say "may" and "check with a tax
+  professional".
+- Uncertainty is stated: when data is missing or short, the coach says so.
+- Reviews are about habits, never grades ("3 of your 4 sells happened on down days",
+  not "you panic").
+- **Disclaimer on every coach surface** (dock footer, every coach card, the brief, the
+  pre-trade note, the monthly review, the plan draft, Discover's NL search), 12 px
+  `--muted`: "Educational only, not investment advice. The coach can be wrong; check the
+  numbers and sources." The company card adds "Not a recommendation to buy or sell."
+- Lessons and the plan template follow the same rules.
+
+### 10.14 Pre-share review checklist (before a build is shared with anyone)
+
+Do every item, in order, and record the date in `docs/notes/pre-share-review.md` (one
+section per shared version). A failed item blocks sharing.
+
+1. `pnpm test` includes the advice-language lint (UI strings, lessons, prompt files): it
+   passes with zero banned phrases.
+2. The golden-set evals pass on the fake (`cargo test coach_eval`).
+3. The manual real-model eval (`TESTING.md` §7.5) was run on this build's prompts with
+   the user's key, and its advice-language category has no failures; the user read the
+   transcripts.
+4. Every coach surface shows the §10.13 disclaimer (walk through each: dock, brief,
+   pre-trade, company card, monthly review, plan draft, NL search, proposals).
+5. The consent screen lists exactly what the request builders send (compare
+   `coach_consent_text` with `coach/context.rs`).
+6. Lessons: every lesson was read and approved by the user (D-N7) since its last change.
+7. The broad-fund list was re-checked (symbols still exist, names right).
+8. The recipient uses **their own** ClearStreet account and **their own** Anthropic key;
+   no key is ever shared or bundled.
+9. The build starts in Guided + Practice for a new user (N-8 first run).
+10. A short note to the recipient says: InvestPro is a hobby project, not a licensed
+    adviser; the coach is educational; real orders are their own decisions.
+
+### 10.15 Learn (`/learn`, `/learn/:lessonId`)
+
+- Title "Learn". Lessons (static, AI-drafted and user-reviewed, D-N7), 3–5 minutes each,
+  grouped "Basics", "Placing orders", "Risk", "Taxes basics". First set: "What is a
+  stock?", "What is an index fund?", "Why spread your money out (diversification)",
+  "Limit vs market orders", "What happens on an earnings day", "What drops feel like (and
+  what people do)", "Taxes basics: short vs long-term gains", "What is a wash sale?".
+- Lesson page: title, "{n} min read", body (§10.12), a 2–3 question check, "Mark as done",
+  "Ask the coach about this lesson" (opens the dock with the lesson as context). Coach
+  answers link back: "From the lesson: {title}".
+- Lessons are linked where the idea comes up (glossary chips, facts in step 5, health
+  reasons).
+
+### 10.16 Glossary chips
+
+`Term` component: the term text with a 1 px dotted underline (`--muted`), focusable
+(`tabIndex=0`, `role="button"` only when it opens something), hover/focus tooltip (max
+320 px, `--s3` bg) with the static `short` definition (`learn_glossary`), then "Read more"
+(lesson, when linked) and "Ask the coach about this" (`coach_explain_term`, coach
+enabled only). Esc closes. Static glossary first set (N1): stock, fund, index fund, ETF,
+diversification, portfolio, limit order, market order, bid, ask, spread, dividend,
+earnings, P/E ratio, market value, gain/loss, unrealized, settled cash, margin, short
+selling, option, day trade, wash sale, volatility, rebalancing.

@@ -144,6 +144,227 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
   `pending_send`/`checking`/`not_found` are never pruned.
 - `option_instructions`: keep 1 year.
 
+## Novice redesign migrations: planned (N-phases)
+
+**Status: planned.** Not applied yet; each file lands with the phase in brackets
+(`TASKS.md` § Novice redesign). Numbering continues from `0002`; `PRAGMA user_version`
+follows the file number as today. Same rules: TEXT timestamps (RFC 3339 UTC), TEXT
+decimal strings for money/quantity/percent, INTEGER 0/1 booleans, nothing secret (the
+Anthropic key is never stored here either, SAFETY.md C-1).
+
+### `0003_guided_foundations.sql` (N1)
+
+```sql
+-- One row: the "About you" answers (UI_SPEC §10.2). Not an account; no personal identity.
+CREATE TABLE investor_profile (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  profile_json  TEXT NOT NULL,                 -- InvestorProfileInput (IPC.md)
+  risk_score    INTEGER NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
+  updated_at    TEXT NOT NULL
+);
+
+-- Versioned plans. At most one 'draft' and one 'accepted' at a time (enforced in db.rs).
+CREATE TABLE plan_versions (
+  version       INTEGER PRIMARY KEY,           -- 1, 2, …
+  status        TEXT NOT NULL CHECK (status IN ('draft','accepted','superseded')),
+  plan_json     TEXT NOT NULL,                 -- PlanInput (IPC.md); limits as decimal strings
+  source        TEXT NOT NULL CHECK (source IN ('template','coach','user')),
+  created_at    TEXT NOT NULL,
+  accepted_at   TEXT
+);
+CREATE INDEX idx_plan_versions_status ON plan_versions(status);
+
+-- Local daily closes (NOVICE_REDESIGN §8): the API has no price history.
+CREATE TABLE daily_closes (
+  instrument_id TEXT NOT NULL,
+  date          TEXT NOT NULL,                 -- New York trading date YYYY-MM-DD
+  close         TEXT NOT NULL,                 -- decimal string
+  source        TEXT NOT NULL CHECK (source IN ('last_trade','previous_close')),
+  recorded_at   TEXT NOT NULL,
+  PRIMARY KEY (instrument_id, date)
+);
+```
+
+Then `audit_log` is rebuilt (SQLite can't alter a `CHECK`; same pattern as `0002`, ids
+copied unchanged, the index recreated) with these extra `action` values, added once for
+all N-phases: `'mode_change'` (any mode/money change; `summary` "guided/practice →
+guided/real"), `'guided_ack'` (the N-5 acknowledgment dialog: outcome `ok`/`declined`),
+`'coach_key_set'`, `'coach_key_forgotten'`, `'paper_reset'`. Paper orders are not audited
+here (no real money; they are in `paper_orders`).
+
+New `kv` keys: `mode_state` (`{"mode":"guided","money":"practice","lastGuidedMoney":"practice","proUnlockedAt":null}`),
+`pro_check_passed_at` (RFC 3339), `daily_closes_last_run` (YYYY-MM-DD).
+
+`daily_closes` recorder (`history.rs`): instruments = holdings (real and paper),
+watchlist items, the accepted plan's core funds; once per New York trading day after
+16:15 ET (or at the next start), one chunked snapshot read; writes `last_trade.price` for
+`session.ohlv_date` (`source = 'last_trade'`) and back-fills the previous trading day from
+`session.previous_close` if missing (`source = 'previous_close'`); never overwrites a
+`last_trade` row. Pruned to 400 days.
+
+### `0004_paper.sql` (N2)
+
+```sql
+CREATE TABLE paper_accounts (
+  id            TEXT PRIMARY KEY,              -- uuid v7; one row per install
+  starting_cash TEXT NOT NULL,
+  cash          TEXT NOT NULL,
+  reset_count   INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE paper_orders (
+  id            TEXT PRIMARY KEY,              -- pp-<uuidv7> (never sent anywhere)
+  account_id    TEXT NOT NULL REFERENCES paper_accounts(id) ON DELETE CASCADE,
+  draft_json    TEXT NOT NULL,                 -- OrderDraft
+  instrument_id TEXT NOT NULL,
+  symbol        TEXT NOT NULL,
+  side          TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
+  quantity      TEXT NOT NULL,
+  order_type    TEXT NOT NULL CHECK (order_type IN ('LIMIT','MARKET')),
+  limit_price   TEXT,
+  time_in_force TEXT NOT NULL CHECK (time_in_force IN ('DAY','GOOD_TILL_CANCEL')),
+  status        TEXT NOT NULL CHECK (status IN ('open','filled','cancelled','expired','rejected')),
+  reject_reason TEXT,
+  guided_plan_id TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE INDEX idx_paper_orders_status ON paper_orders(status);
+
+CREATE TABLE paper_fills (
+  id            TEXT PRIMARY KEY,              -- uuid v7
+  order_id      TEXT NOT NULL REFERENCES paper_orders(id) ON DELETE CASCADE,
+  account_id    TEXT NOT NULL REFERENCES paper_accounts(id) ON DELETE CASCADE,
+  instrument_id TEXT NOT NULL,
+  symbol        TEXT NOT NULL,
+  side          TEXT NOT NULL CHECK (side IN ('BUY','SELL')),
+  quantity      TEXT NOT NULL,
+  price         TEXT NOT NULL,                 -- the snapshot ask (buy) / bid (sell) used
+  at            TEXT NOT NULL
+);
+CREATE INDEX idx_paper_fills_at ON paper_fills(at);
+
+-- Derived from fills, kept for speed; rebuilt from paper_fills if they disagree.
+CREATE TABLE paper_positions (
+  account_id    TEXT NOT NULL REFERENCES paper_accounts(id) ON DELETE CASCADE,
+  instrument_id TEXT NOT NULL,
+  symbol        TEXT NOT NULL,
+  quantity      TEXT NOT NULL,                 -- > 0 (practice never goes short, N-2)
+  avg_price     TEXT NOT NULL,                 -- average cost, like Position.avg_price
+  updated_at    TEXT NOT NULL,
+  PRIMARY KEY (account_id, instrument_id)
+);
+```
+
+Fills, cash and positions change in **one transaction**. Reset deletes the account's
+orders, fills and positions and sets `cash = starting_cash` in one transaction.
+
+### `0005_journal.sql` (N3)
+
+```sql
+CREATE TABLE journal_entries (
+  id               TEXT PRIMARY KEY,           -- uuid v7
+  money            TEXT NOT NULL CHECK (money IN ('practice','real')),
+  kind             TEXT NOT NULL CHECK (kind IN ('trade','note')),
+  account_id       INTEGER,                    -- real: ClearStreet account id; practice: NULL
+  instrument_id    TEXT,
+  symbol           TEXT,
+  side             TEXT CHECK (side IN ('BUY','SELL')),
+  reason           TEXT,                       -- TradeReason (IPC.md)
+  reason_note      TEXT,
+  note             TEXT,
+  facts_json       TEXT NOT NULL DEFAULT '[]', -- PretradeFact[] at the time (immutable)
+  coach_summary    TEXT,                       -- plain text of the coach check, if any
+  price_at_time    TEXT,
+  quantity         TEXT,
+  estimated_amount TEXT,
+  plan_version     INTEGER,
+  client_order_ids TEXT NOT NULL DEFAULT '[]', -- JSON array: ip-… or pp-…
+  outcome          TEXT CHECK (outcome IN ('submitted','not_sent','cancelled','filled','unknown')),
+  outcome_note     TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+CREATE INDEX idx_journal_created ON journal_entries(created_at);
+CREATE INDEX idx_journal_instrument ON journal_entries(instrument_id);
+```
+
+A trade entry is inserted at submit (after the native dialog was confirmed, before the
+request) with outcome `submitted`, then updated from the submit result / reconciliation
+(`filled` once an execution for the client id is seen). `journal_update` may change only
+`note` and `outcome_note`. Never deleted (a paper reset keeps practice entries).
+
+### `0006_coach.sql` (N4)
+
+```sql
+-- Cached coach answers (SAFETY.md C-9: nothing partial or refused is cached).
+CREATE TABLE coach_cache (
+  cache_key      TEXT PRIMARY KEY,             -- sha256(route|prompt_version|model|input_hash|as_of_date)
+  route          TEXT NOT NULL,
+  prompt_version TEXT NOT NULL,
+  model          TEXT NOT NULL,
+  input_hash     TEXT NOT NULL,                -- sha256 of the canonical request data (not the prompt text)
+  as_of_date     TEXT NOT NULL,                -- New York date the answer is for
+  answer_json    TEXT NOT NULL,                -- CoachAnswer
+  feedback       TEXT CHECK (feedback IN ('up','down')),
+  feedback_note  TEXT,
+  created_at     TEXT NOT NULL,
+  expires_at     TEXT NOT NULL
+);
+CREATE INDEX idx_coach_cache_expires ON coach_cache(expires_at);
+
+-- One row per API request (including each tool-loop round), for the spend meter.
+CREATE TABLE coach_usage (
+  id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  at                    TEXT NOT NULL,
+  month                 TEXT NOT NULL,         -- local calendar month "YYYY-MM"
+  route                 TEXT NOT NULL,
+  model                 TEXT NOT NULL,         -- response.model (the model billed)
+  request_id            TEXT,                  -- Anthropic request-id header, for support
+  input_tokens          INTEGER NOT NULL,
+  output_tokens         INTEGER NOT NULL,
+  cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
+  cost_usd              TEXT NOT NULL,         -- Decimal, computed in Rust (PLAN.md §3 price table)
+  stop_reason           TEXT NOT NULL,
+  fallback              INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_coach_usage_month ON coach_usage(month);
+```
+
+New `kv` keys: `coach_consent` (`{"version":1,"acceptedAt":"…"}` or `{"optedOut":true}`),
+`coach_settings` (`CoachSettings` JSON). The key itself: keychain only (C-1). No prompt
+or answer text is logged; `coach_usage` holds counts and cost only.
+
+### `0007_lessons.sql` (N6)
+
+```sql
+CREATE TABLE lesson_progress (
+  lesson_id     TEXT PRIMARY KEY,              -- static lesson id, e.g. "index-funds"
+  done          INTEGER NOT NULL DEFAULT 0,
+  quiz_json     TEXT,                          -- last answers
+  completed_at  TEXT,
+  updated_at    TEXT NOT NULL
+);
+```
+
+### Retention (planned)
+- `plan_versions`, `journal_entries`, `investor_profile`, `lesson_progress`: kept.
+- `coach_cache`: rows past `expires_at` deleted at startup (`db::prune`).
+- `coach_usage`: kept 24 months.
+- `daily_closes`: 400 days.
+- Paper tables: until reset.
+
+### Where the new non-SQLite data lives (planned)
+| Data | Where |
+|---|---|
+| Anthropic API key | OS keychain (service `com.investpro.app`, user `anthropic-api-key`); Linux fallback `<app_data_dir>/anthropic-key.enc` (OQ-7) |
+| Mode state | memory + `kv` `mode_state` |
+| Paper preview tokens, Guided order plans, coach proposals, coach conversations | memory only |
+| Glossary, lessons, broad-fund list, Pro knowledge check, risk questions | static files shipped with the app (`src-tauri/resources/`) |
+
 ## Rust API (`db.rs`)
 
 Implement these functions (one file, plain SQL, each with a unit test using an in-memory

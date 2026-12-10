@@ -4,12 +4,15 @@ A cross-platform desktop trading client built on **Tauri v2** (Rust core + React
 frontend) that talks to the **ClearStreet Trading API**
 (`https://api.clearstreet.com`, JWT Bearer auth, **REST only, no WebSocket**).
 
-Status: **planning**, revision 5 (spec cross-check fixes applied). No code yet.
+Status: **Phases 0–8 built** (release 0.1.2). The novice redesign (Guided mode, Practice,
+the Claude coach) was approved on 2026-12-10 and is specified (phase N0, docs only): see
+`NOVICE_REDESIGN.md`, §9 (N0–N6) and §12 (D-N1…D-N7). The planning-era text below is kept
+where it still describes the app.
 API facts come from ClearStreet's OpenAPI spec (`https://docs.clearstreet.com/openapi.yaml`,
 version `2025-10-31`), saved locally as `docs/clearstreet-openapi.yaml`. The spec is marked
 **proprietary**: keep it out of any public repo (add it to `.gitignore`).
 
-Decisions Q1–Q5 are settled; see §12.
+Decisions Q1–Q5 and D-N1…D-N7 are settled; see §12.
 Visual design spec (Claude Design canvas): https://claude.ai/artifact/Vg9sMB93gjBft5HWiocAV1
 
 Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md`
@@ -28,10 +31,12 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 | Trading scope | Orders + execution strategies (SOR/VWAP/TWAP/DMA) + option exercise instructions + **easy-to-borrow short selling only**. Hard-to-borrow shorts are blocked in-app (Q1) |
 | Real-time | **Poll-and-push** (§11). The API has no WebSocket |
 | Charts | **Free TradingView widget**, display only, using TradingView's own data (Q2). No trading from the chart |
-| Omni AI | Core feature: chat UI, polled responses, structured actions |
+| Omni AI | Core feature: chat UI, polled responses, structured actions. In Guided mode an optional second source next to the coach |
+| Coach AI (novice redesign) | Claude via the Anthropic Messages API, called only from Rust; own consent, own key in the OS keychain, monthly spend cap (D-N1). Educational and plan-relative, never "buy X" (D-N2) |
+| Modes (novice redesign) | Guided (default, with Practice paper money as the first-run default) and Pro (today's app, unchanged, unlocked on purpose) (D-N4, D-N6) |
 | Features | Full scope kept: dashboard, quotes/charts, screeners, orders, option instructions, Omni, watchlists, alerts (client-side), research |
-| Account | None yet. Build against a **mock server generated from the spec** until a key exists. No sandbox; the first real orders are tiny live orders (Q5) |
-| Team | Solo, hobby |
+| Account | The user has a funded individual ClearStreet account (D-N3). Still no sandbox: development uses the mock; real orders are placed only by the user (Q5) |
+| Team | Solo, hobby. Audience: the user and family/friends (D-N2) |
 
 ---
 
@@ -95,6 +100,34 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
   `prod` feature), used from Rust only (`check_for_update` / `install_update`, no webview
   permission). Updates come from this repo's GitHub Releases (`latest.json`), signed with
   the Tauri updater key; see `RELEASING.md`.
+- **Coach engine (novice redesign, planned N4): no new crate.** The Anthropic Messages API
+  is called with the existing `reqwest` (no official Rust SDK); requests/responses with
+  `serde`/`serde_json`; the key in the OS keychain with `keyring`; costs with
+  `rust_decimal`. Streaming (SSE) is parsed by hand from `Response::chunk()`, so no
+  reqwest feature change. Coach output is rendered by our own restricted subset renderer
+  (no Markdown library; open question OQ-2 in `NOVICE_REDESIGN.md` §9.1).
+
+**External services**
+- ClearStreet Trading API (`https://api.clearstreet.com`), JWT key, §5.
+- TradingView widget (chart window only), §4.5.
+- GitHub Releases (updater, prod build), `RELEASING.md`.
+- **Anthropic (Claude), novice redesign, planned (D-N1):** `POST
+  https://api.anthropic.com/v1/messages` (also `/v1/messages/count_tokens` and
+  `GET /v1/models` to validate the key), headers `x-api-key`, `anthropic-version:
+  2026-10-21`, `content-type: application/json`, `anthropic-beta:
+  server-side-fallback-2026-07-01` (body `fallbacks: "default"`). Base URL fixed per build,
+  never user-editable; the mock build points at the fake coach endpoint in `mock/`. The
+  user's own key; it never leaves Rust (`SAFETY.md` C-1). Data sent is listed on the
+  consent screen (`UI_SPEC.md` §10.10). Price table in Rust (`coach/spend.rs`, `Decimal`,
+  USD per 1M tokens; verify against Anthropic's pricing page before N4 ships):
+
+  | Model | Input | Output | Cache write (5 min, 1.25× input) | Cache read |
+  |---|---|---|---|---|
+  | `claude-opus-5-5` (default for every route except the four cheap ones) | 4.00 | 20.00 | 5.00 | 0.20 |
+  | `claude-sonnet-5-5` | 2.00 | 10.00 | 2.50 | 0.10 |
+  | `claude-haiku-5-5` (`explain_term`, `nl_screener`, `nl_alert`, `trade_reason_tag`; prompts ≤ 100K tokens; 0.50 / 2.50 beyond) | 0.10 | 0.50 | 0.125 | 0.01 (to verify) |
+
+  An unknown `response.model` is costed at the most expensive row and logged.
 
 **Frontend**
 - React 19 + TypeScript, Vite; `@tauri-apps/api`
@@ -184,7 +217,7 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 | Positions | `GET .../positions`, `.../positions/{instrument_id}`, `.../portfolio-history`, `.../executions`, `.../non-trade-activities` | Dashboard, P&L, fills |
 | Option instructions | `GET/POST .../positions/instructions`, `GET .../instructions/{id}` | Exercise / do-not-exercise (§6) |
 | Instruments | `GET /v1/instruments`, `.../search`, `.../{id}`, `.../events`, `.../options/contracts` | Search, option chains |
-| Market data | `GET /v1/market-data/snapshot` (≤100 ids, or a full option chain), `.../daily-summary` | Quotes |
+| Market data | `GET /v1/market-data/snapshot` (≤100 ids, or a full option chain), `.../daily-summary` (**deprecated** in the spec in favour of the snapshot's `session`; not used, NOVICE_REDESIGN §8) | Quotes |
 | Orders | `GET/POST/DELETE .../orders` (list / submit batch / **cancel all**), `POST .../orders/preview`, `GET/PATCH/DELETE .../orders/{id}` (get / **replace** / cancel) | Orders |
 | Locates (**read-only**) | `GET .../locates`, `GET .../locates/{id}` (not used in v1); `GET /v1/locates/rates`, `.../rates/{instrument_id}` | Borrow rate shown on short orders |
 | Screeners | `POST /v1/screener`, `GET /v1/screener/catalog`, saved-screeners CRUD | Screeners |
@@ -269,8 +302,14 @@ src-tauri/src/
                              #   (trading.rs = the only code that sends order-changing requests)
   orders/                    # draft, validate, short detection, reconcile (SAFETY.md)
   commands/                  # thin #[tauri::command] wrappers, one file per group
-  keyring.rs  settings.rs
+  keyring.rs  settings.rs    # as built: keystore/ (keychain.rs, file.rs, jwt.rs)
   db.rs                      # SQLite: alerts, unknown orders, instructions, audit log
+  # planned (novice redesign, N-phases; SAFETY.md §9):
+  mode.rs                    # Guided/Pro + Practice/Real state (N-8)
+  guided/                    # rules.rs (N-1…N-7), facts.rs, plan.rs, broad funds
+  paper/                     # practice ledger; read-only API only (N-9)
+  coach/                     # Anthropic client, tools.rs (read-only allow-list), spend.rs, cache
+  history.rs  learn.rs       # daily_closes recorder; glossary, lessons
 ```
 
 ---
@@ -453,6 +492,26 @@ Linux.
 Updater, code signing (macOS notarisation, Windows signing), onboarding, error UX,
 tests.
 
+**Phase 8: Plan completion** (done; `TASKS.md` P8-01…P8-08)
+Markets and Options screens, Settings completion, startup update check, Omni feedback,
+exposure tiles, 403/offline banners, doc fixes. Release 0.1.2.
+
+### Novice redesign roadmap (approved 2026-12-10)
+
+Design: `NOVICE_REDESIGN.md`. Contracts: `SAFETY.md` §9, `IPC.md` § Novice redesign,
+`DB_SCHEMA.md` 0003–0007, `UI_SPEC.md` §10, `TESTING.md` §7. Tasks: `TASKS.md` § Novice
+redesign. Each phase ships on its own; N1–N3 need no AI at all. Focused days, as above.
+
+| Phase | Scope | Done when |
+|---|---|---|
+| **N0 Spec (done in docs)** | Decisions D-N1…D-N7 recorded; §8 data gaps checked against the spec; SAFETY/IPC/DB/UI/TESTING/TASKS updated | Docs merged; TASKS.md has N-tasks |
+| **N1 Foundations (3–4 d)** | Option-chain expiry picker fix (N1-01); mode state + N-8; profile + plan storage; static glossary; Today screen with the rules-based health card; `daily_closes` recorder; Guided navigation | A new user sets a plan and sees plan health with no AI; Pro mode reachable only through N-8 |
+| **N2 Practice (3–4 d)** | `paper/` engine, ledger, fills at bid/ask, PRACTICE badge, N-9 boundary tests, mock-only | Full buy/sell cycle in practice on live (mock) quotes; zero order-endpoint calls (tested) |
+| **N3 Guided trade + rules (4–5 d)** | Dollar-based trade flow, protected limit, N-1…N-7 in Rust with every named test, pre-trade facts, journal | A Guided buy in practice and in real mode goes through the unchanged native gate; every N-test passes |
+| **N4 Coach engine (4–6 d)** | Anthropic client in Rust, consent, key storage, read-only tool registry + test, cache, spend meter/cap, fake client + mock endpoint, explain-term, company card | The coach answers grounded questions with citations on the mock; the registry test proves there is no write path |
+| **N5 Coach everywhere (4–6 d)** | Pre-trade review + 40-scenario golden set, daily brief, NL screener, NL alerts, rebalance assistant | Golden set passes on the fake; rebalance proposal → batch preview → one native confirm |
+| **N6 Learn + review (3–4 d)** | Lessons (AI-drafted, user-reviewed, static), lesson links, monthly review, thesis revisit, graduation checklist, pre-share advice-language review | First run → practice → first real trade works end to end; the pre-share checklist (UI_SPEC §10.14) is done before any build is shared |
+
 ---
 
 ## 10. Cut list (if time runs short)
@@ -497,5 +556,13 @@ alerts → expiry reminders → research statements beyond fundamentals → save
 | D2 | Preview token lifetime | 60 s, or until any edit (§4.3) |
 | D3 | Option contract display | Full padded OSI symbol everywhere; readable label only alongside (§5) |
 | D4 | Selling options to open (writing), 2026-12-09 | Blocked before preview (`option_writing`); closing sells of held contracts and option buys are fine (SAFETY.md §3) |
+| D-N1 | Second AI provider for the coach (2026-12-10) | Yes: Claude (Anthropic Messages API) called only from Rust; own consent screen listing exactly what is sent; the user's Anthropic key in the OS keychain, never leaves Rust (`SAFETY.md` C-1, `x-api-key` redacted); monthly spend cap + visible meter; Omni stays as an optional second source |
+| D-N2 | Audience (2026-12-10) | The user and family/friends: coach educational and plan-relative, never "buy X"/"you should"; disclaimers on every coach surface; the advice-language review checklist before sharing any build (`UI_SPEC.md` §10.13–§10.14) |
+| D-N3 | ClearStreet account for an individual (2026-12-10) | Answered: the user has a funded individual account |
+| D-N4 | Pro mode (2026-12-10) | Today's app unchanged, unlocked on purpose (N-8) |
+| D-N5 | Guided limits (2026-12-10) | Position limit 10% (extra acknowledgment), hard ceiling 35% (blocked), 30 s cool-off for an order over 20% of the portfolio; editable in the plan within bounds (`SAFETY.md` §9.1) |
+| D-N6 | First-run mode (2026-12-10) | Practice (paper money) |
+| D-N7 | Lessons (2026-12-10) | AI-drafted, user-reviewed, shipped as static content |
 
-Still open: get a ClearStreet account and API key before Phase 1.
+Open questions for the novice redesign (with recommended defaults): `NOVICE_REDESIGN.md`
+§9.1 (OQ-1…OQ-12).
