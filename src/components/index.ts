@@ -34,5 +34,6 @@ export {
   type OrderStatus,
   type StatusBadgeProps,
 } from "./StatusBadge";
+export { GLOSSARY_QUERY_KEY, Term, type TermProps, useGlossary } from "./Term";
 export { TextInput, type TextInputProps } from "./TextInput";
 export { Tile, type TileProps, type TileTone } from "./Tile";

@@ -51,6 +51,17 @@ describe("research wrappers", () => {
   });
 });
 
+describe("static content wrappers (N1-05)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names with no arguments", async () => {
+    invoke.mockResolvedValue([]);
+    await ipc.learnGlossary();
+    await ipc.guidedBroadFunds();
+    expect(invoke.mock.calls).toEqual([["learn_glossary"], ["guided_broad_funds"]]);
+  });
+});
+
 describe("markets wrappers", () => {
   beforeEach(() => invoke.mockReset());
 

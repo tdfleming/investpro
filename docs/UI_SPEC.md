@@ -1703,3 +1703,19 @@ enabled only). Esc closes. Static glossary first set (N1): stock, fund, index fu
 diversification, portfolio, limit order, market order, bid, ask, spread, dividend,
 earnings, P/E ratio, market value, gain/loss, unrealized, settled cash, margin, short
 selling, option, day trade, wash sale, volatility, rebalancing.
+
+As built (N1-05): `src/components/Term.tsx`, `<Term termId="pe-ratio">P/E</Term>` (text
+defaults to the glossary `term`). The glossary comes from `useGlossary()` (TanStack Query
+`['learn','glossary']`, fetched once, never stale). The term is a `tabIndex=0` span with no
+role, `underline decoration-dotted decoration-1 decoration-muted`; the popup is
+`bg-s3 border-line rounded-md p-3`, 13 px, `max-w-[320px]`, below the term. It opens on
+hover and on focus (focus moving into its buttons keeps it open) and closes on pointer
+leave, blur, or Esc (a document listener, so Esc also closes a hover popup; focus stays on
+the term). The `short` text sits in a `role="tooltip"` element that the term references
+with `aria-describedby` at all times, so screen readers read the definition as the term's
+description even while it is hidden. "Read more" shows only when the entry has a
+`lessonId` and the caller passes `onReadMore`; "Ask the coach about this" only when the
+caller passes `onAskCoach` (pass it only while the coach is enabled). An id that isn't in
+the glossary, or a glossary that hasn't loaded, renders the text plainly (no tab stop).
+The 25 terms are in `src-tauri/resources/glossary.json` (draft, awaiting the user's
+review like lessons, D-N7).

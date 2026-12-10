@@ -58,6 +58,8 @@ import type {
   Research,
   ResearchKind,
   ResearchPage,
+  BroadFund,
+  GlossaryTerm,
 } from "./types";
 
 /**
@@ -332,3 +334,10 @@ export const installUpdate = (version: string) => invoke<void>("install_update",
  * offered, or null. No network call; always null in mock builds.
  */
 export const getAvailableUpdate = () => invoke<UpdateCheck | null>("get_available_update");
+
+// commands/learn.rs (N1: glossary; static, shipped with the app, no API call)
+export const learnGlossary = () => invoke<GlossaryTerm[]>("learn_glossary");
+
+// commands/guided.rs (N1-05: broad funds only). Read-only.
+/** The shipped broad-fund list; Rust resolves instrument ids once per run (null = unknown). */
+export const guidedBroadFunds = () => invoke<BroadFund[]>("guided_broad_funds");

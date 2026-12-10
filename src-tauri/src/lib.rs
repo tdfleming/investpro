@@ -9,6 +9,7 @@ pub mod error;
 pub mod expiry;
 pub mod exposure;
 pub mod keystore;
+pub mod learn;
 pub mod logging;
 pub mod omni;
 pub mod option_chain;
@@ -411,6 +412,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         alerts,
         alert_pause,
         news_links: Arc::new(research::NewsLinks::new()),
+        broad_funds: Arc::new(learn::BroadFunds::new()),
         uses_key_file,
     });
     Ok(())
@@ -562,6 +564,8 @@ pub fn run() {
             commands::updates::check_for_update,
             commands::updates::install_update,
             commands::updates::get_available_update,
+            commands::learn::learn_glossary,
+            commands::guided::guided_broad_funds,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

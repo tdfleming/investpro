@@ -774,7 +774,8 @@ hook in `src/lib/events.ts`).
 
 ## Novice redesign: planned (N-phases)
 
-**Status: planned (N-phases). None of these commands or events exists yet.** Names,
+**Status: planned (N-phases). None of these commands or events exists yet, except those
+marked "As built" below.** Names,
 arguments and types below are the contract for the N-tasks (`TASKS.md` § Novice
 redesign); build them exactly as written, and update this section (drop "planned", add
 "As built" notes) in the same change. Rules: `SAFETY.md` §9 (N-rules, C-rules). Screens:
@@ -933,11 +934,25 @@ type GuidedPreviewInfo = {
 | `plan_accept` | `version: number` | `PlanVersion` | Draft → `accepted`; the previous accepted version → `superseded`. No dialog (no money moves). Recomputes and emits `plan-health`. |
 | `plan_health` | — | `PlanHealth` | Rules-based (Rust, no AI) for the current money (`real`: positions/balances; `practice`: paper). |
 
-### `commands/guided.rs` (N3)
+### `commands/guided.rs` (N3; `guided_broad_funds` as built in N1-05)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `guided_plan_order` | `req: GuidedOrderRequest` | `GuidedOrderPlan` | Guided mode only (else `blocked`). Fresh snapshot + instrument + positions + balances (paper in practice). Converts dollars → quantity and the protected limit (SAFETY.md §9.2), runs `guided::rules::check` and `guided::facts`. Sends nothing; previews nothing. |
 | `guided_broad_funds` | — | `{ symbol: string; instrumentId: string \| null; name: string; whatItIs: string }[]` | The shipped broad-fund list (static), ids resolved once per session. |
+
+**As built (N1-05):** `guided_broad_funds` (TS `guidedBroadFunds()`, type `BroadFund`) works
+in both modes. The list is `src-tauri/resources/broad_funds.json`, embedded at build time
+(`include_str!`) and parsed by `learn.rs` (`learn::broad_funds()`, `learn::BroadFunds`; meant
+to be reused by `plan_health` and the N-5 core exemption rather than parsed again). Each symbol is resolved with a
+read-only `GET /v1/instruments/{symbol}`, kept only when the returned `symbol` matches
+exactly. "Once per session" = once per app run: the first complete resolution is cached in
+memory (`AppState.broad_funds`). A symbol ClearStreet doesn't know (4xx) or that resolves to
+another symbol is logged (`warn`, with the symbol list) and gets `instrumentId: null`; that
+is never an error. A transport/session failure (not connected, network, 401/403, 429, 5xx)
+stops the lookups (no hammering), returns the whole list with `null` ids, and isn't cached,
+so the next call tries again. The command itself only fails with `internal` if the shipped
+file can't be parsed (unit tests parse it). The file also carries `status`/`reviewedOn` and a
+per-fund `reviewNote` for the reviewer; neither is sent to the UI.
 
 The flow after `guided_plan_order`: real money → `preview_batch([plan.draft])` →
 `submit_batch(token)`; practice → `paper_preview([plan.draft])` → `paper_submit(token)`.
@@ -1116,11 +1131,18 @@ In practice mode, `get_holdings`/`get_balances_summary` read the paper account.
 ### `commands/learn.rs` (N1 glossary, N6 lessons)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
-| `learn_glossary` | — | `{ id: string; term: string; short: string; long: string; lessonId?: string }[]` | Static, shipped (N1). |
+| `learn_glossary` | — | `{ id: string; term: string; short: string; long: string; lessonId?: string }[]` | Static, shipped (N1). As built (N1-05): see below. |
 | `learn_lessons` | — | `{ id: string; title: string; minutes: number; topic: string; done: boolean }[]` | Static content + `lesson_progress` (N6). |
 | `learn_lesson` | `id: string` | `{ id: string; title: string; body: string; quiz: { id: string; text: string; options: { id: string; text: string }[] }[] }` | `body` is restricted markdown (UI_SPEC §10.12). |
 | `learn_mark_done` | `id: string, quizAnswers?: Record<string, string>` | `{ done: boolean; wrong: string[] }` | |
 | `learn_graduation` | — | `{ items: { id: 'plan_accepted' \| 'practice_trades' \| 'rebalance_done' \| 'basics_done'; done: boolean; detail: string }[] }` | The "graduate to real money" checklist (a suggestion, never a gate). |
+
+**As built (N1-05):** `learn_glossary` (TS `learnGlossary()`, type `GlossaryTerm`) is a sync
+command with no API call. Content: `src-tauri/resources/glossary.json` (the 25 first-set
+terms of UI_SPEC §10.16), embedded at build time and parsed once by `learn::glossary()`.
+`id` is kebab-case (`"pe-ratio"`, `"gain-loss"`); file order is kept; `lessonId` is omitted
+while no lessons exist (N6 adds links). Unit tests check the 25 terms, unique ids, and the
+§10.13 banned phrases. The other `learn_*` commands are still planned (N6).
 
 ### `commands/history.rs` (N1)
 | Command | Args | Returns | Notes |

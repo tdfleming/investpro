@@ -85,6 +85,8 @@
     "allow-submit-option-instruction",
     "allow-check-for-update",
     "allow-install-update",
-    "allow-get-available-update"
+    "allow-get-available-update",
+    "allow-learn-glossary",
+    "allow-guided-broad-funds"
   ]
 }

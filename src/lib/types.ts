@@ -1238,3 +1238,30 @@ export type InstructionResult = {
   rejection?: { reason: string; description: string };
   requestId?: string;
 };
+
+// ---------------------------------------------------------------------------------------
+// Novice redesign, static content (N1-05): commands/learn.rs, commands/guided.rs
+// ---------------------------------------------------------------------------------------
+
+/** One glossary entry (IPC.md `learn_glossary`; Rust `learn::GlossaryTerm`). */
+export type GlossaryTerm = {
+  /** Stable kebab-case id, e.g. "pe-ratio". */
+  id: string;
+  /** Display name, e.g. "P/E ratio". */
+  term: string;
+  /** One or two sentences, shown in the `Term` tooltip. */
+  short: string;
+  long: string;
+  /** Linked lesson (N6), when there is one. */
+  lessonId?: string;
+};
+
+/** One row of the shipped broad-fund list (IPC.md `guided_broad_funds`). */
+export type BroadFund = {
+  symbol: string;
+  /** null when ClearStreet didn't resolve the symbol (Rust logs it). */
+  instrumentId: string | null;
+  name: string;
+  /** Shown after "Broad fund: " / "What it is: " (UI_SPEC §10.3, §10.5). */
+  whatItIs: string;
+};

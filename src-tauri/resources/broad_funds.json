@@ -1,0 +1,96 @@
+{
+  "status": "draft",
+  "reviewedOn": null,
+  "funds": [
+    {
+      "symbol": "VTI",
+      "name": "Vanguard Total Stock Market ETF",
+      "whatItIs": "Thousands of US companies, large and small, in one fund.",
+      "reviewNote": "Whole US stock market; very low fee; a common single-fund core."
+    },
+    {
+      "symbol": "ITOT",
+      "name": "iShares Core S&P Total U.S. Stock Market ETF",
+      "whatItIs": "Thousands of US companies, large and small, in one fund.",
+      "reviewNote": "iShares' whole-US-market fund; very low fee; same role as VTI."
+    },
+    {
+      "symbol": "SCHB",
+      "name": "Schwab U.S. Broad Market ETF",
+      "whatItIs": "Thousands of US companies, large and small, in one fund.",
+      "reviewNote": "Schwab's whole-US-market fund; very low fee; same role as VTI."
+    },
+    {
+      "symbol": "VOO",
+      "name": "Vanguard S&P 500 ETF",
+      "whatItIs": "About 500 of the largest US companies (the S&P 500 index).",
+      "reviewNote": "The most widely followed US index; very low fee."
+    },
+    {
+      "symbol": "IVV",
+      "name": "iShares Core S&P 500 ETF",
+      "whatItIs": "About 500 of the largest US companies (the S&P 500 index).",
+      "reviewNote": "iShares' S&P 500 fund; very low fee; same role as VOO."
+    },
+    {
+      "symbol": "SPY",
+      "name": "SPDR S&P 500 ETF Trust",
+      "whatItIs": "About 500 of the largest US companies (the S&P 500 index).",
+      "reviewNote": "Oldest S&P 500 ETF; fee a bit higher than VOO/IVV, but many people already hold it, and off the list it would count as a single company."
+    },
+    {
+      "symbol": "VT",
+      "name": "Vanguard Total World Stock ETF",
+      "whatItIs": "Thousands of companies in the US and around the world, in one fund.",
+      "reviewNote": "Whole world stock market in one fund; low fee."
+    },
+    {
+      "symbol": "VXUS",
+      "name": "Vanguard Total International Stock ETF",
+      "whatItIs": "Thousands of companies outside the US, in developed and emerging countries.",
+      "reviewNote": "All non-US stocks; low fee; the usual partner to VTI."
+    },
+    {
+      "symbol": "IXUS",
+      "name": "iShares Core MSCI Total International Stock ETF",
+      "whatItIs": "Thousands of companies outside the US, in developed and emerging countries.",
+      "reviewNote": "iShares' all-non-US fund; low fee; same role as VXUS."
+    },
+    {
+      "symbol": "VEA",
+      "name": "Vanguard FTSE Developed Markets ETF",
+      "whatItIs": "Companies in developed countries outside the US, such as Japan, the UK and Europe.",
+      "reviewNote": "Developed markets outside the US; low fee."
+    },
+    {
+      "symbol": "IEFA",
+      "name": "iShares Core MSCI EAFE ETF",
+      "whatItIs": "Companies in developed countries outside the US, such as Japan, the UK and Europe.",
+      "reviewNote": "iShares' developed-markets fund (no Canada); low fee; same role as VEA."
+    },
+    {
+      "symbol": "VWO",
+      "name": "Vanguard FTSE Emerging Markets ETF",
+      "whatItIs": "Companies in emerging countries, such as China, India, Taiwan and Brazil.",
+      "reviewNote": "Broad emerging markets; low fee; usually a small slice of a core."
+    },
+    {
+      "symbol": "IEMG",
+      "name": "iShares Core MSCI Emerging Markets ETF",
+      "whatItIs": "Companies in emerging countries, such as China, India, Taiwan and Brazil.",
+      "reviewNote": "iShares' broad emerging-markets fund; low fee; same role as VWO."
+    },
+    {
+      "symbol": "BND",
+      "name": "Vanguard Total Bond Market ETF",
+      "whatItIs": "Thousands of US bonds: government, mortgage and high-quality company bonds. Its price usually moves less than stocks, but it still moves.",
+      "reviewNote": "Whole US investment-grade bond market; very low fee. Decide whether bond funds belong in 'core'."
+    },
+    {
+      "symbol": "AGG",
+      "name": "iShares Core U.S. Aggregate Bond ETF",
+      "whatItIs": "Thousands of US bonds: government, mortgage and high-quality company bonds. Its price usually moves less than stocks, but it still moves.",
+      "reviewNote": "iShares' whole-US bond market fund; very low fee; same role as BND."
+    }
+  ]
+}
