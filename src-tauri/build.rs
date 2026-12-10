@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "list_accounts",
     "get_balances",
     "get_positions",
+    "compute_exposure",
     "get_portfolio_history",
     "get_executions",
     "list_orders",
@@ -14,9 +15,12 @@ const COMMANDS: &[&str] = &[
     "get_settings",
     "update_settings",
     "open_chart_window",
+    "open_logs_folder",
+    "get_poll_intervals",
     "get_live_trading",
     "set_live_trading",
     "get_market_status",
+    "get_economic_events",
     "get_snapshots",
     "set_quote_subscriptions",
     "search_instruments",
@@ -69,9 +73,11 @@ const COMMANDS: &[&str] = &[
     "get_news",
     "open_news_link",
     "list_option_instructions",
+    "get_option_positions",
     "submit_option_instruction",
     "check_for_update",
     "install_update",
+    "get_available_update",
 ];
 
 fn main() {

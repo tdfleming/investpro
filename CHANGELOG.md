@@ -4,7 +4,7 @@ All notable changes to InvestPro. Versions follow [Semantic Versioning](https://
 the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` is
 always the same (see `docs/RELEASING.md`).
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-09)
 
 ### Fixed
 

@@ -5,8 +5,10 @@ import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
+import { MarketsPage } from "./features/markets/MarketsPage";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
+import { OptionsPage } from "./features/options/OptionsPage";
 import { OrdersPage } from "./features/orders/OrdersPage";
 import { ResearchPage } from "./features/research/ResearchPage";
 import { ScreenerPage } from "./features/screener/ScreenerPage";
@@ -18,15 +20,6 @@ import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
 const ComponentGallery = import.meta.env.DEV
   ? lazy(() => import("./features/dev/ComponentGallery"))
   : null;
-
-function PlaceholderPage({ title }: { title: string }) {
-  return (
-    <section className="flex flex-col gap-2">
-      <h1 className="text-[22px] font-bold text-text">{title}</h1>
-      <p className="text-[14px] text-muted">Coming in a later phase.</p>
-    </section>
-  );
-}
 
 export function AppRoutes() {
   return (
@@ -49,13 +42,13 @@ export function AppRoutes() {
         <Route path="/" element={<Navigate to="/portfolio" replace />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
         <Route path="/orders" element={<OrdersPage />} />
-        <Route path="/markets" element={<PlaceholderPage title="Markets" />} />
+        <Route path="/markets" element={<MarketsPage />} />
         <Route path="/instrument/:id" element={<InstrumentPage />} />
         <Route path="/watchlists" element={<WatchlistsPage />} />
         <Route path="/watchlists/:id" element={<WatchlistsPage />} />
         <Route path="/screeners" element={<ScreenerPage />} />
         <Route path="/screeners/:id" element={<ScreenerPage />} />
-        <Route path="/options" element={<PlaceholderPage title="Options" />} />
+        <Route path="/options" element={<OptionsPage />} />
         <Route path="/options/:underlyingId" element={<ChainPage />} />
         <Route path="/research" element={<ResearchPage />} />
         <Route path="/research/:id" element={<ResearchPage />} />

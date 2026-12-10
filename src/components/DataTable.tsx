@@ -1,5 +1,8 @@
-import type { KeyboardEvent, ReactNode } from "react";
+import { useContext, type KeyboardEvent, type ReactNode } from "react";
 import { cx } from "./cx";
+import { DensityContext, effectiveDensity, type DataTableDensity } from "./density";
+
+export type { DataTableDensity };
 
 export type DataTableColumn<T> = {
   /** Stable column key (React key). */
@@ -18,15 +21,17 @@ export type DataTableColumn<T> = {
   sort?: "ascending" | "descending" | "none";
 };
 
-export type DataTableDensity = "compact" | "comfortable";
-
 export type DataTableProps<T> = {
   columns: readonly DataTableColumn<T>[];
   rows: readonly T[];
   rowKey: (row: T) => string;
   /** Makes rows clickable and keyboard-activatable (Enter / Space). */
   onRowClick?: (row: T) => void;
-  /** compact 36 px rows (default), comfortable 44 px (rows with action buttons). */
+  /**
+   * compact 36 px rows, comfortable 44 px (rows with action buttons). The user's Settings
+   * density (`DensityContext`) applies on top: "comfortable" there makes every table
+   * comfortable; a table that asks for comfortable always gets it.
+   */
   density?: DataTableDensity;
   /** Table caption, visually hidden (e.g. "Positions", UI_SPEC §9). */
   caption?: string;
@@ -48,13 +53,14 @@ export function DataTable<T>({
   rows,
   rowKey,
   onRowClick,
-  density = "compact",
+  density: requested,
   caption,
   maxHeight,
   rowLabel,
   rowClassName,
   className,
 }: DataTableProps<T>) {
+  const density = effectiveDensity(useContext(DensityContext), requested);
   const rowHeight = density === "compact" ? "h-9" : "h-11";
 
   function handleKeyDown(e: KeyboardEvent<HTMLTableRowElement>, row: T) {

@@ -3,9 +3,11 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
+import type { UpdateCheck } from "./ipc";
 import type {
   AccountBalances,
   AlertFiredEvent,
+  AppErrorKind,
   MarketDataSnapshot,
   OmniResponseEvent,
   OrderUpdate,
@@ -20,6 +22,8 @@ export type PollerHealthEvent = {
   lastOkAt?: string;
   state: "ok" | "backing_off" | "paused" | "error";
   message?: string;
+  /** `AppError.kind` of a failed run (P8-07 banners); absent on ok / paused. */
+  errorKind?: AppErrorKind;
 };
 
 export type MarketStatusEvent = {
@@ -72,6 +76,8 @@ export type TauriEventMap = {
   "preview-invalidated": PreviewInvalidatedEvent;
   /** Omni poller: the response's parts so far; `final` stops the spinner. */
   "omni-response": OmniResponseEvent;
+  /** P8-04: the quiet launch check found a newer version (prod build only). */
+  "update-available": UpdateCheck;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(

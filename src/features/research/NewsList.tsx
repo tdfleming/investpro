@@ -16,7 +16,14 @@ export function openLabel(item: NewsItem): string {
  * A headline is a real `<button>`: Rust opens the article in the system browser
  * (`open_news_link`, http/https links it returned only). The webview never navigates to it.
  */
-export function NewsList({ instrumentIds }: { instrumentIds: readonly string[] }) {
+export function NewsList({
+  instrumentIds,
+  emptyText = "No news for this instrument yet.",
+}: {
+  instrumentIds: readonly string[];
+  /** Empty-state sentence (the Markets headlines use their own, UI_SPEC §5.11). */
+  emptyText?: string;
+}) {
   const q = useNews(instrumentIds);
   const [openError, setOpenError] = useState<string | null>(null);
 
@@ -25,7 +32,7 @@ export function NewsList({ instrumentIds }: { instrumentIds: readonly string[] }
     return <ErrorState error={toAppError(q.error)} onRetry={() => void q.refetch()} />;
   }
   const items = q.data.pages.flatMap((p) => p.items);
-  if (items.length === 0) return <EmptyState text="No news for this instrument yet." />;
+  if (items.length === 0) return <EmptyState text={emptyText} />;
 
   const open = (url: string) => {
     setOpenError(null);

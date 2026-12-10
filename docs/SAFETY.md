@@ -306,7 +306,8 @@ still needs `preview_replace` → `submit_replace` (native dialog), cancel still
   `false`, error `cancelled_by_user`.
 - `set_live_trading(false)`: store `false`, emit, audit `live_off`, invalidate nothing
   (previews just can't be submitted).
-- On 401, account switch, or `forget_key`: set to `false`.
+- On 401, account switch, or `forget_key`: set to `false` (`forget_key`: as soon as the
+  user confirms, before the key is deleted, so a failed delete still leaves it off).
 - When the main window is **hidden to the tray** (tray mode, closing the window): set to
   `false` through the same force-off path (emits `live-trading-changed {on:false}`, audits
   `live_off` if it was on; `tray::on_hidden_to_tray`). Showing the window again does **not**
@@ -332,7 +333,11 @@ still needs `preview_replace` → `submit_replace` (native dialog), cancel still
   ("Turn on live trading to submit.") and sends nothing. Known gap: a **cancel** (which
   never needs live trading) started in the moment between that check and the restart is
   cut off; its outcome then shows in the order list after the restart (nothing is
-  retried).
+  retried). The quiet update check at launch (P8-04) only looks: it never downloads,
+  installs or touches live trading; an update it finds is installed only through this
+  same path (button, native dialog, live off).
+- Settings → "Replace API key…" (P8-03) turns live trading off (the user "off" path, no
+  dialog) before opening Connect; the paste itself then forces it off again as below.
 - On any API key paste (`connect_account`), even of the same key for the same account:
   set to `false` (and drop preview tokens) before the pasted key is validated (user
   decision, Phase 3). Until the pasted key is accepted or rejected, turning live trading

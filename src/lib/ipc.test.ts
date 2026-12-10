@@ -51,6 +51,20 @@ describe("research wrappers", () => {
   });
 });
 
+describe("markets wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command name and an optional params object", async () => {
+    invoke.mockResolvedValue([]);
+    await ipc.getEconomicEvents();
+    await ipc.getEconomicEvents({ days: 3 });
+    expect(invoke.mock.calls).toEqual([
+      ["get_economic_events", undefined],
+      ["get_economic_events", { params: { days: 3 } }],
+    ]);
+  });
+});
+
 describe("live trading wrappers", () => {
   beforeEach(() => invoke.mockReset());
 
@@ -62,6 +76,22 @@ describe("live trading wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(1, "get_live_trading");
     expect(invoke).toHaveBeenNthCalledWith(2, "set_live_trading", { on: true });
     expect(invoke).toHaveBeenNthCalledWith(3, "set_live_trading", { on: false });
+  });
+});
+
+describe("settings and update wrappers (P8-03, P8-04)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and pass no path to open_logs_folder", async () => {
+    invoke.mockResolvedValue(null);
+    await ipc.openLogsFolder();
+    await ipc.getPollIntervals();
+    await expect(ipc.getAvailableUpdate()).resolves.toBeNull();
+    expect(invoke.mock.calls).toEqual([
+      ["open_logs_folder"],
+      ["get_poll_intervals"],
+      ["get_available_update"],
+    ]);
   });
 });
 
@@ -92,6 +122,8 @@ describe("accounts wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(2, "get_positions");
     expect(invoke).toHaveBeenNthCalledWith(3, "get_portfolio_history", { range: "1M" });
     expect(invoke).toHaveBeenNthCalledWith(4, "get_executions", { pageToken: "tok" });
+    await ipc.computeExposure([]);
+    expect(invoke).toHaveBeenNthCalledWith(5, "compute_exposure", { positions: [] });
   });
 });
 
@@ -331,6 +363,12 @@ describe("option instruction wrappers (P6-04)", () => {
     await ipc.submitOptionInstruction(req);
     expect(invoke).toHaveBeenNthCalledWith(1, "list_option_instructions");
     expect(invoke).toHaveBeenNthCalledWith(2, "submit_option_instruction", { req });
+  });
+
+  it("getOptionPositions calls the read-only get_option_positions (P8-02)", async () => {
+    invoke.mockResolvedValue({ today: "2026-12-09", positions: [], pricesUnavailable: false });
+    await ipc.getOptionPositions();
+    expect(invoke).toHaveBeenCalledWith("get_option_positions");
   });
 
   it("rejects with a displayable AppError (src/lib/errors.ts)", async () => {

@@ -11,15 +11,28 @@ import type {
   MarketDataSnapshot,
   OrderDraft,
   PreviewResult,
+  Settings,
   ShortAnalysis,
   ValidationResult,
 } from "../../lib/types";
+import { settingsKey } from "../../lib/settings";
 import { useSessionStore } from "../shell/sessionStore";
 import { OrdersPage } from "./OrdersPage";
 import { MSG } from "./schema";
 import { PREVIEW_NOTE, VALIDATE_DEBOUNCE_MS } from "./Ticket";
 import { useTicketStore } from "./useTicketStore";
 import { unnamedControls } from "../../test/a11y";
+
+const SETTINGS: Settings = {
+  density: "compact",
+  defaultOrderType: "LIMIT",
+  defaultTif: "DAY",
+  notificationsAlerts: true,
+  notificationsExpiry: true,
+  trayMode: false,
+  omniDockWidth: 460,
+  safetyTourSeen: true,
+};
 
 type Listener = (e: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -41,6 +54,7 @@ vi.mock("../../lib/ipc", () => ({
   searchInstruments: vi.fn(() => Promise.resolve([])),
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
   listOptionInstructions: vi.fn(() => Promise.resolve({ remote: [], localRejected: [] })),
+  getSettings: vi.fn(),
 }));
 
 const validateOrder = vi.mocked(ipc.validateOrder);
@@ -156,6 +170,7 @@ beforeEach(() => {
     buying_power: "10000.00",
   } as Awaited<ReturnType<typeof ipc.getBalances>>);
   vi.mocked(ipc.getInstrument).mockResolvedValue(instrument());
+  vi.mocked(ipc.getSettings).mockResolvedValue(SETTINGS);
   validateOrder.mockImplementation((d) => Promise.resolve(okResult(d)));
   previewBatch.mockImplementation((drafts) => Promise.resolve(previewFor(drafts)));
 });
@@ -539,5 +554,88 @@ describe("Add to batch → Preview → Submit", () => {
     await userEvent.type(field("Quantity") as HTMLInputElement, "1");
     expect(submit).toBeDisabled();
     expect(screen.getByText("Preview expired. Preview again.")).toBeInTheDocument();
+  });
+});
+
+describe("Settings → Trading defaults (P8-03)", () => {
+  function renderWith(client = createQueryClient()) {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <OrdersPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("a new ticket starts with the saved default order type and TIF", () => {
+    const client = createQueryClient();
+    client.setQueryData(settingsKey, {
+      ...SETTINGS,
+      defaultOrderType: "MARKET",
+      defaultTif: "GOOD_TILL_CANCEL",
+    });
+    renderWith(client);
+    expect((field("Order type") as HTMLSelectElement).value).toBe("MARKET");
+    expect((field("Time in force") as HTMLSelectElement).value).toBe("GOOD_TILL_CANCEL");
+    expect(field("Limit price")).toBeNull();
+  });
+
+  it("defaults that load late apply to fields the user hasn't changed", async () => {
+    let resolve: (s: Settings) => void = () => {};
+    vi.mocked(ipc.getSettings).mockReturnValue(new Promise((r) => (resolve = r)));
+    renderWith();
+    expect((field("Order type") as HTMLSelectElement).value).toBe("LIMIT");
+    await selectOption("Time in force", "Fill or kill");
+    await act(async () => {
+      resolve({ ...SETTINGS, defaultOrderType: "STOP", defaultTif: "GOOD_TILL_CANCEL" });
+    });
+    await waitFor(() => expect((field("Order type") as HTMLSelectElement).value).toBe("STOP"));
+    expect((field("Time in force") as HTMLSelectElement).value).toBe("FILL_OR_KILL");
+  });
+
+  it("late defaults never override a prefill or strip its limit price", async () => {
+    let resolve: (s: Settings) => void = () => {};
+    vi.mocked(ipc.getSettings).mockReturnValue(new Promise((r) => (resolve = r)));
+    useTicketStore
+      .getState()
+      .openTicket({ symbol: "XLE", instrumentId: XLE_ID, limitPrice: "89.40" });
+    renderWith();
+    await waitFor(() =>
+      expect((field("Limit price") as HTMLInputElement | null)?.value).toBe("89.40"),
+    );
+    await act(async () => {
+      resolve({ ...SETTINGS, defaultOrderType: "MARKET", defaultTif: "GOOD_TILL_CANCEL" });
+    });
+    await act(async () => {});
+    expect((field("Order type") as HTMLSelectElement).value).toBe("LIMIT");
+    expect((field("Limit price") as HTMLInputElement).value).toBe("89.40");
+  });
+
+  it("late defaults keep Limit while a typed limit price is on screen", async () => {
+    let resolve: (s: Settings) => void = () => {};
+    vi.mocked(ipc.getSettings).mockReturnValue(new Promise((r) => (resolve = r)));
+    renderWith();
+    await userEvent.type(field("Limit price") as HTMLInputElement, "90");
+    await act(async () => {
+      resolve({ ...SETTINGS, defaultOrderType: "MARKET", defaultTif: "GOOD_TILL_CANCEL" });
+    });
+    // TIF was untouched, so the saved default applies once settings arrive.
+    await waitFor(() =>
+      expect((field("Time in force") as HTMLSelectElement).value).toBe("GOOD_TILL_CANCEL"),
+    );
+    expect((field("Order type") as HTMLSelectElement).value).toBe("LIMIT");
+    expect((field("Limit price") as HTMLInputElement).value).toBe("90");
+  });
+
+  it("a prefilled price keeps Limit when the default type has no limit price", () => {
+    const client = createQueryClient();
+    client.setQueryData(settingsKey, { ...SETTINGS, defaultOrderType: "MARKET" });
+    useTicketStore
+      .getState()
+      .openTicket({ symbol: "XLE", instrumentId: XLE_ID, limitPrice: "89.40" });
+    renderWith(client);
+    expect((field("Order type") as HTMLSelectElement).value).toBe("LIMIT");
+    expect((field("Limit price") as HTMLInputElement).value).toBe("89.40");
   });
 });

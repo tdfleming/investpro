@@ -1,7 +1,9 @@
 // Settings → Updates (UI_SPEC §5.10, task P7-01): current version and a manual "Check for
 // updates". Installing goes through Rust's install guard (nothing being sent, native
 // confirm, live trading off) and restarts the app. Nothing here checks or installs by
-// itself.
+// itself. P8-04: an update the quiet launch check found (`offered`) is shown as if checked,
+// so the status-bar notice leads straight to it; installing it still needs the button and
+// the native confirm.
 import { useState } from "react";
 import { Button } from "../../components";
 import { checkForUpdate, installUpdate, type UpdateCheck } from "../../lib/ipc";
@@ -29,7 +31,14 @@ type Status =
   | { kind: "checked"; result: UpdateCheck }
   | { kind: "installing"; result: UpdateCheck };
 
-export function UpdateSettings() {
+export type UpdateSettingsProps = {
+  /** The update the last check (launch check or manual) offered, if any (P8-04). */
+  offered?: UpdateCheck | null;
+  /** Called with every manual check result, so the status-bar notice follows it. */
+  onChecked?: (result: UpdateCheck) => void;
+};
+
+export function UpdateSettings({ offered, onChecked }: UpdateSettingsProps = {}) {
   const buildInfo = useSessionStore((s) => s.buildInfo);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +49,9 @@ export function UpdateSettings() {
     setNote(null);
     setStatus({ kind: "checking" });
     try {
-      setStatus({ kind: "checked", result: await checkForUpdate() });
+      const result = await checkForUpdate();
+      setStatus({ kind: "checked", result });
+      onChecked?.(result);
     } catch (e) {
       setError(toAppError(e).message);
       setStatus({ kind: "idle" });
@@ -64,7 +75,12 @@ export function UpdateSettings() {
   };
 
   const isMock = buildInfo?.build === "mock";
-  const result = status.kind === "checked" || status.kind === "installing" ? status.result : null;
+  const result =
+    status.kind === "checked" || status.kind === "installing"
+      ? status.result
+      : status.kind === "idle" && offered?.available
+        ? offered
+        : null;
   const busy = status.kind === "checking" || status.kind === "installing";
 
   return (

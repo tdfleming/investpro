@@ -128,6 +128,10 @@ struct State {
     borrow_rates: Vec<(String, Value)>,
     /// When set, snapshot and borrow-rate GETs fail with this error.
     market_facts_error: Option<AppError>,
+    /// Served by `GET /v1/calendars/economic-events` (P8-01), unfiltered.
+    economic_events: Vec<Value>,
+    /// When set, `GET /v1/calendars/economic-events` fails with this error.
+    economic_events_error: Option<AppError>,
 }
 
 /// Runs right before a guarded request would leave the "client" (before its precheck).
@@ -269,6 +273,8 @@ impl FakeApi {
                 calls: vec![],
                 borrow_rates: vec![],
                 market_facts_error: None,
+                economic_events: vec![],
+                economic_events_error: None,
             }),
             before_guarded_send: None,
             during_preview: None,
@@ -404,6 +410,16 @@ impl FakeApi {
     /// Snapshot and borrow-rate GETs fail with `e`.
     pub fn fail_market_facts(self, e: AppError) -> Self {
         self.st().market_facts_error = Some(e);
+        self
+    }
+    /// Events `GET /v1/calendars/economic-events` returns (as given; filters ignored).
+    pub fn with_economic_events(self, events: Vec<Value>) -> Self {
+        self.st().economic_events = events;
+        self
+    }
+    /// `GET /v1/calendars/economic-events` fails with `e`.
+    pub fn economic_events_error(self, e: AppError) -> Self {
+        self.st().economic_events_error = Some(e);
         self
     }
     pub fn set_open_orders(&self, orders: Vec<Value>) {
@@ -883,6 +899,13 @@ impl ClearStreetApi for FakeApi {
                     Some((_, rate)) => Ok(env(rate.clone(), 200)),
                     None => Err(AppError::api("No rate cached").with_http_status(404)),
                 }
+            }
+            ["v1", "calendars", "economic-events"] => {
+                let st = self.st();
+                if let Some(e) = &st.economic_events_error {
+                    return Err(e.clone());
+                }
+                Ok(env(Value::Array(st.economic_events.clone()), 200))
             }
             _ => panic!("FakeApi: unexpected GET {path}"),
         }

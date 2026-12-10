@@ -38,6 +38,7 @@ import { errorTone } from "../../lib/errors";
 import { balancesKey } from "../../lib/events";
 import { fmtQty } from "../../lib/format";
 import { getBalances, getInstrument, previewBatch, validateOrder } from "../../lib/ipc";
+import { settingsKey, useSettings } from "../../lib/settings";
 import {
   toAppError,
   type AppError,
@@ -45,6 +46,7 @@ import {
   type InstrumentCore,
   type OrderDraft,
   type OrderType,
+  type Settings,
   type Side,
   type Strategy,
   type Tif,
@@ -127,20 +129,44 @@ function newDraftId(): string {
   return crypto.randomUUID();
 }
 
-export function emptyTicket(keep: Partial<TicketValues> = {}): TicketValues {
+/** Settings → Trading defaults a new ticket starts with (UI_SPEC §5.10, task P8-03). */
+export type TicketDefaults = { orderType: OrderType; timeInForce: Tif };
+
+/** UI_SPEC §5.4 defaults (Limit, Day), used until settings are loaded. */
+export const BUILT_IN_DEFAULTS: TicketDefaults = { orderType: "LIMIT", timeInForce: "DAY" };
+
+/**
+ * The user's default order type and TIF, if they are values the ticket offers (else the
+ * built-in ones). They only pre-fill the form: every draft is still validated by Rust.
+ */
+export function ticketDefaults(settings: Settings | undefined): TicketDefaults {
+  if (!settings) return BUILT_IN_DEFAULTS;
+  const orderType = ORDER_TYPES.some((o) => o.value === settings.defaultOrderType)
+    ? settings.defaultOrderType
+    : BUILT_IN_DEFAULTS.orderType;
+  const timeInForce = TIFS.some((t) => t.value === settings.defaultTif)
+    ? settings.defaultTif
+    : BUILT_IN_DEFAULTS.timeInForce;
+  return { orderType, timeInForce };
+}
+
+export function emptyTicket(
+  keep: Partial<TicketValues> = {},
+  defaults: TicketDefaults = BUILT_IN_DEFAULTS,
+): TicketValues {
   return {
     draftId: keep.draftId ?? newDraftId(),
     symbol: "",
     instrumentId: undefined,
     side: "BUY",
     quantity: "",
-    orderType: "LIMIT",
+    orderType: defaults.orderType,
     limitPrice: "",
     stopPrice: "",
     trailingOffset: "",
     trailingOffsetType: "PRICE",
     limitOffset: "",
-    timeInForce: "DAY",
+    timeInForce: defaults.timeInForce,
     expiresAt: "",
     strategy: "SOR",
     dmaDestination: "",
@@ -274,10 +300,33 @@ export function Ticket() {
   const session = useSessionStore((s) => s.session);
   const accountId = session?.state === "connected" ? session.selectedAccountId : undefined;
 
+  // Settings → Trading defaults (P8-03). Usually already cached by the time the ticket
+  // mounts; if they arrive later, they are applied once to fields the user hasn't touched.
+  // A prefill or a post-add reset counts as applying them (`defaultsApplied`), and a late
+  // default never moves the ticket off a limit-price type while a limit price is entered,
+  // so a price on screen is never hidden or stripped.
+  const settings = useSettings();
+  const defaults = ticketDefaults(settings.data);
   const form = useForm<TicketValues, unknown, OrderDraft>({
-    defaultValues: emptyTicket(),
+    defaultValues: emptyTicket({}, defaults),
     resolver: zodTicketResolver(queryClient),
   });
+  const defaultsApplied = useRef(settings.data !== undefined);
+  useEffect(() => {
+    if (defaultsApplied.current || !settings.data) return;
+    defaultsApplied.current = true;
+    const late = ticketDefaults(settings.data);
+    const keepsPrice =
+      usesLimitPrice(form.getValues("orderType")) &&
+      form.getValues("limitPrice") !== "" &&
+      !usesLimitPrice(late.orderType);
+    if (!form.getFieldState("orderType").isDirty && !keepsPrice) {
+      form.setValue("orderType", late.orderType);
+    }
+    if (!form.getFieldState("timeInForce").isDirty) {
+      form.setValue("timeInForce", late.timeInForce);
+    }
+  }, [settings.data, form]);
   const watched = useWatch({ control: form.control });
   const values: TicketValues = { ...emptyTicket({ draftId: "" }), ...watched };
 
@@ -312,13 +361,23 @@ export function Ticket() {
     if (request.instrument && request.instrumentId) {
       queryClient.setQueryData(instrumentKey(request.instrumentId), request.instrument);
     }
+    // A prefilled price needs a type that uses it (like taking a quote): keep the default
+    // type if it does, else Limit.
+    const d = ticketDefaults(queryClient.getQueryData<Settings>(settingsKey));
+    const orderType = request.limitPrice && !usesLimitPrice(d.orderType) ? "LIMIT" : d.orderType;
+    // The prefill chose the type; settings that load later must not override it.
+    defaultsApplied.current = true;
     form.reset(
-      emptyTicket({
-        symbol: request.symbol,
-        instrumentId: request.instrumentId,
-        side: request.side ?? "BUY",
-        limitPrice: request.limitPrice ?? "",
-      }),
+      emptyTicket(
+        {
+          symbol: request.symbol,
+          instrumentId: request.instrumentId,
+          side: request.side ?? "BUY",
+          limitPrice: request.limitPrice ?? "",
+          orderType,
+        },
+        d,
+      ),
     );
     consumePrefill();
     // P7-05: the screen that asked (instrument page B/S, chain price) is gone, so focus fell
@@ -388,6 +447,8 @@ export function Ticket() {
   }
 
   function resetAfterAdd() {
+    // The kept type/TIF are the user's; settings that load later must not override them.
+    defaultsApplied.current = true;
     form.reset(
       emptyTicket({
         symbol: values.symbol,

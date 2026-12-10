@@ -186,10 +186,17 @@ string-based formatter, or ask before adding a library).
   `--loss` disconnected/401), host name, per-poller "last updated", key expiry. When a
   poller is older than 3× its interval, its text turns `--live` and reads "Quotes stale
   · 41s".
+  **As built (P8-04)**: when an update is available (prod build; the quiet launch check or
+  a manual check found a newer version), a small link "Update available" (12 px,
+  `--accent-text`, 500) sits at the right, before the key expiry; `aria-label`
+  "Update available: InvestPro {version}. Open Settings, Updates." It goes to
+  `/settings#updates` (§5.10). It never installs anything. Mock build: never shown.
 
-Routes: `/portfolio` (default), `/orders`, `/markets`, `/instrument/:id`, `/watchlists`,
-`/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options/:underlyingId`, `/research/:id`,
-`/alerts`, `/settings`, `/connect`, `/connect/passphrase`, `/unlock`.
+Routes: `/portfolio` (default), `/orders`, `/markets` (§5.11), `/instrument/:id`,
+`/watchlists`, `/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options` (§5.12),
+`/options/:underlyingId`, `/research`, `/research/:id`, `/alerts`, `/settings`, `/connect`,
+`/connect/passphrase`, `/unlock`. `/research` (no id) shows the Research search. Unknown
+paths redirect to `/portfolio`.
 
 ---
 
@@ -213,6 +220,10 @@ visible).
   not editable".
 - Errors: 401 → "That key was rejected. Check it hasn't expired or been revoked."
   Network → "Couldn't reach ClearStreet. Check your connection and try again."
+- **As built (P8-03)**: when opened while a key is connected (Settings → "Replace API
+  key…", the key-expiry banner), a link-styled button "Keep the current key" under
+  "Connect" goes back (to Settings when it came from there, else `/portfolio`) without
+  pasting anything. Live trading stays off.
 
 ### 5.1b Choose a passphrase (Linux fallback only, after Connect)
 - Shown when `connect_account` returns `needs_passphrase`. Title "Protect your key".
@@ -254,6 +265,26 @@ visible).
   `position-update`, `market-data`, `order-update`.
 - Empty positions: "No positions yet. Search for a symbol to place your first order."
 
+**Exposure (P8-06).** A section "Exposure" (section title 15/600) under the four tiles,
+before the history chart, with four more tiles in the same grid:
+- GROSS EXPOSURE = long + short, sub-line "Long + short".
+- NET EXPOSURE = long − short (negative when net short, shown `−$…`; neutral colour, it
+  isn't a gain or loss), sub-line "Long − short".
+- LONG EXPOSURE = sum of the market value of long positions, sub-line "Market value of long
+  positions".
+- SHORT EXPOSURE = sum of the absolute market value of short positions, shown as a positive
+  amount, sub-line "Market value of short positions".
+
+Definitions (Rust, `src-tauri/src/exposure.rs`, `rust_decimal`): each position counts with
+`|market_value|`; it is short when its `quantity` is negative, long otherwise. ClearStreet's
+`market_value` is already quantity × price × the contract multiplier for options (spec
+example: 10 calls at 2.70 → "2700.00"), so options are counted at their full dollar value
+and the multiplier is not applied twice. Positions with `instrument_type` CASH or quantity 0
+are left out. An empty portfolio shows $0.00 in all four. Values are not delta-adjusted.
+Data: `compute_exposure` on the loaded positions (recomputed on every `position-update`);
+loading = four skeleton tiles; a compute error = `ErrorState` with "Retry"; when the
+positions themselves fail, the section is hidden (the Positions card shows the error).
+
 ### 5.4 Orders (`/orders`): canvas "Orders"
 Left: **Order ticket** panel. Right: **Batch preview** card, then **Order lists** card.
 
@@ -261,7 +292,8 @@ Order ticket fields, in order:
 1. Symbol (search-as-you-type). Under it a quote strip from ClearStreet snapshot:
    `Bid 89.11 × 300   Ask 89.13 × 500   ClearStreet · 2s`.
 2. Side: two-button segmented control Buy / Sell. Selected Buy: `--gain-soft` bg,
-   `--gain` text. Selected Sell: `#3A1D16` bg, `--loss-text`.
+   `--gain` text. Selected Sell: `--loss-soft` bg, `--loss-text` (the `Segmented` `loss`
+   tone; this replaced a raw `#3A1D16` from the canvas, P8-08).
 3. Quantity (decimal string; integer only for options).
 4. Order type: Limit (default), Market, Stop, Stop limit, Trailing stop, Trailing stop
    limit.
@@ -661,6 +693,22 @@ Not drawn on the canvas; build them from the same components:
 - `poller-health` for `omni` in a non-ok state shows its message in `--live` under the
   header ("Omni is having trouble. Retrying…" when it has none).
 
+**Answer feedback (P8-05)** — `src/features/omni/Feedback.tsx`. Under each **completed**
+assistant message (history: role `ASSISTANT` with outcome `completed`; live: a final
+`succeeded` response once the `omni-response` event carries `outputMessageId`) a row:
+"Was this helpful?" (12 px `--muted`) + two icon buttons (32 px, thumb icons,
+`aria-label` "Helpful" / "Not helpful", `aria-pressed` on the chosen one). Errored,
+cancelled, steered or still-running answers get no row. Choosing a thumb sends nothing;
+it opens, under the row, a textarea "Comment (optional)" (2 rows, max 2,000 characters)
+and buttons "Send feedback" (secondary, sm; "Sending…" while busy) and "Cancel" (ghost,
+sm; clears the choice). "Send feedback" calls `omni_feedback` (`up` / `down`, the comment
+only if not blank) once. Success: the form closes, both thumbs are disabled with the
+chosen one still pressed, and "Thanks for the feedback" (12 px `--muted`, `role="status"`)
+follows them. A message keeps that state for the rest of the run (also if it is shown
+again, e.g. reopening the thread). Failure: Rust's message (+ "Request ID: {id}" in mono
+when there is one) in `--loss-text` (`role="alert"`) under the buttons; nothing is marked
+as sent, so the user can try again.
+
 ### 5.9 Chart window (separate Tauri window)
 - Title "Chart: {SYMBOL}". Contains only the TradingView Advanced Chart widget and a
   footer "Chart data: TradingView. May differ from ClearStreet prices."
@@ -677,11 +725,50 @@ folder").
 **As built (P7-03)**: a "Safety" card first, with a "Show safety tour" button that
 re-opens the safety tour (§6.4).
 
-**As built (P7-01)**: an "Updates" card after Omni (part of "About"; logs folder still to
-come). Text `InvestPro {version} ({build} build)` (from `get_build_info`). Mock build: the
-muted line "Updates are only available in release builds." and no button. Prod build: a
-`Check for updates` button (label `Checking…` while it runs; nothing is checked
-automatically). Results in a `role="status"` area: "You're on the latest version.", or
+**As built (P8-03)**: card order Safety, Account, Trading, Polling, Notifications, Omni,
+Updates, About. There is no "More settings arrive in a later phase." line any more.
+- **Account**: a definition list "Connected account" (`Margin · ••••9816`, the same label
+  as the top-bar picker, §4), "Host" (host in mono + muted "Mock build" / "Production"),
+  "Key expires" (`YYYY-MM-DD (in N days)`, only when the JWT has `exp`). Not connected
+  (e.g. 401): "Not connected." Two secondary buttons, "Replace API key…" and "Disconnect",
+  both described by the muted hint "Replacing or disconnecting the key turns live trading
+  off. Disconnect deletes the saved key from this computer after you confirm." "Replace
+  API key…" turns live trading off (`set_live_trading(false)`, no dialog) and opens
+  `/connect` (§5.1; pasting there is the usual replace: `connect_account` forces live
+  trading off again). If turning it off fails, the error shows (`role="alert"`) and it
+  stays on Settings. "Disconnect" calls `forget_key`: Rust's native "Disconnect
+  ClearStreet?" dialog (Linux file: "Delete the encrypted key file?"); confirming deletes
+  the key, live trading goes off, the query cache is cleared and the app goes to
+  `/connect`; the safe button changes nothing and shows nothing. The key is never shown.
+- **Trading**: "Row density" segmented control (Compact / Comfortable, 40 px) with the hint
+  "Comfortable makes every table's rows taller."; selects "Default order type" and
+  "Default time in force" (the ticket's own option lists and labels, §5.4) described by
+  "New order tickets start with these. Every order is still checked before it can be
+  previewed." Each change saves at once (`update_settings`; errors in `role="alert"`).
+  Density is provided by the shell to every `DataTable` (§7). The ticket starts new orders
+  with the defaults (after "Add to batch" it keeps the current type/TIF, as before); a
+  prefill with a price from another screen uses Limit when the default type has no limit
+  price.
+- **Polling**: read-only rows from `get_poll_intervals` (Rust's constants): "Quotes 3 s
+  while the market is open, 60 s when it's closed", "Portfolio 10 s … 5 min …", "Orders 2 s
+  while you have open orders; otherwise 30 s", "Omni 1 s while an answer is coming in,
+  slowing to 5 s; otherwise 60 s", "Market clock 60 s", then the muted note "Set by
+  InvestPro. Not editable."
+- **About**: "Version {version}" and "Build Mock build · {host}" / "Production · {host}",
+  then a secondary "Open logs folder" button (`open_logs_folder`; Rust picks the folder)
+  described by "Log files from the last 7 days. They help with troubleshooting and never
+  include your API key." A failure shows "Couldn't open the logs folder." (`role="alert"`).
+
+**As built (P7-01)**: an "Updates" card after Omni (`id="updates"`, focusable with
+`tabIndex=-1`). Text `InvestPro {version} ({build} build)` (from `get_build_info`). Mock
+build: the muted line "Updates are only available in release builds." and no button. Prod
+build: a `Check for updates` button (label `Checking…` while it runs). **P8-04:** the
+prod build also checks once, quietly, at launch; if that found a newer version
+(`get_available_update` / `update-available`), the card already shows "InvestPro
+{version} is available." with the Install button, without pressing Check. Opening
+`/settings#updates` (the status-bar notice, §4) scrolls to and focuses this card. A manual
+check result replaces the launch result (and hides the status-bar notice when it finds
+nothing). Results in a `role="status"` area: "You're on the latest version.", or
 "InvestPro {version} is available." with the date (`YYYY-MM-DD`, muted) and the release
 notes as plain pre-wrapped text, then an `Install and restart…` button described by the
 hint "Installing turns live trading off and restarts InvestPro. It waits until no order
@@ -716,6 +803,96 @@ snapshot; at most once per contract, account and New York day (kv
 without a price leaves the day open, so the next poll retries without repeating the
 contracts already notified).
 
+### 5.11 Markets (`/markets`, task P8-01)
+Read-only overview; nothing on it can place or change an order. Header "Markets" (page
+title), then four cards in a grid (two columns when the window is ≥ 1280 px wide, one
+below), in
+this order: Market hours, Index ETFs, Economic calendar, Top headlines. Each card has its
+own loading / empty / error state (§5); a failure in one never hides the others.
+
+1. **Market hours** — data: `get_market_status` (the top bar's `["market-status"]` query)
+   + the `market-status` event.
+   - Status line (15/600, `role="status"`): the same dot and text as the top bar (§4):
+     "Market open · closes 16:00 ET", "Pre-market", "After hours", "Overnight",
+     "Market closed · opens Mon 09:30 ET". Follows `market-status` events; when the
+     open/session state differs from the loaded schedule, the schedule is fetched again.
+   - Two blocks side by side: "Today · Thu, Dec 10" (+ a `neutral` badge "Early close" /
+     "Holiday" / "Weekend" when the day type says so) and "Next trading day · Fri, Dec 11"
+     (date of the next regular session, else its first session). Each lists the sessions
+     that exist, in order Overnight, Pre-market, Regular, After hours, as
+     "09:30–16:00 ET" (mono, 24 h, New York time; maintenance windows are not shown).
+     No sessions: "No trading today." / "Not announced yet."
+   - Loading: skeleton lines (`aria-label` "Loading market hours"). Error: ErrorState.
+2. **Index ETFs** — fixed tiles `SPY`, `QQQ`, `DIA`, `IWM` (list `aria-label` "Index ETF
+   quotes"). Each symbol is looked up once with `get_instrument` (shared
+   `["instrument", symbol]` cache) and its UUID subscribed with
+   `set_quote_subscriptions("markets", ids)`; leaving the page sends `[]` for `markets`.
+   - Tile (`--bg` on the card, `--r-md`, min 180 px): symbol (mono 13/600) and the
+     instrument name (`--muted`, truncated) on one line; last trade price (mono 22/600,
+     `fmtPrice`); session change and % as `Change` (price format, percent from the API,
+     sign + arrow, e.g. "▼ −3.10 (−0.52%)"). The whole tile is a link to
+     `/instrument/:id` named "{SYMBOL}: open the instrument page".
+   - Loading (lookup or first quote pending): skeleton value + change, `aria-busy` on the
+     tile. A failed lookup: that tile reads "Quote unavailable." and the card shows an
+     ErrorState above the tiles (Retry re-runs the failed lookups). No empty state (fixed
+     list).
+   - Card header: `LastUpdated` "Quotes · 2s ago" from the newest tile quote (amber when
+     stale, §4).
+3. **Economic calendar** — `get_economic_events()` (US, today and the next 7 days, New York
+   time; refreshed when older than 10 minutes). Table (caption, visually hidden: "US
+   economic events, New York time"; max 420 px tall, scrolls, sticky header) with one row
+   group per New York day, headed by the day ("Fri, Dec 11", `--s2` row). Columns: TIME
+   (ET) ("08:30", mono, `<time>`), EVENT (row header), IMPACT (badge "High" `info`,
+   "Medium" / "Low" `outline`; none / unknown → "—"), ACTUAL, ESTIMATE, PREVIOUS
+   (right-aligned mono). Figures are shown exactly as ClearStreet sends them with their
+   unit: "0.30%", "215K", "4.10M", "52.1 Points"; a leading minus is shown as "−"; no
+   value → "—" (an event before its print has no ACTUAL). Never parsed to a number.
+   - Loading: skeleton rows (`aria-label` "Loading economic calendar"). Empty: "No US
+     economic events in the next 7 days." Error: ErrorState.
+4. **Top headlines** — the News list of §5.6 (same component, same link rules: a headline
+   is a `<button>` and Rust opens it via `open_news_link`, http(s) links it returned only;
+   unsafe links show as plain text) with `get_news` **without** an instrument filter
+   (general market news, 20 per page, "Load more"). Empty: "No headlines right now."
+
+### 5.12 Options (`/options`, task P8-02)
+Side nav "Options". Read-only landing for options; `src/features/options/OptionsPage.tsx`.
+Data: `get_option_positions` (re-read every 60 s while open, and on "Refresh") and
+`list_option_instructions`. Expiry, call/put, strike and the moneyness flags all come from
+Rust (the expiry-reminder rule, §5.10 / P6-05); the UI never parses the OSI symbol for them.
+Page title "Options", then, top to bottom:
+
+1. **Card "Find an underlying"**: "Search for a stock or ETF to open its option chain." +
+   the symbol search (label "Search underlyings for options", no ⌘K). Choosing a result
+   opens `/options/:underlyingId` (the chain, §5.6).
+2. **Card "Expiring in the next 7 days"** (header action "Refresh"): held contracts (long
+   or short) expiring today through 7 New York calendar days ahead. Muted note: "ITM: the
+   underlying is past the strike. Near the money: within 2% of the strike. The same rule as
+   the expiry-day reminders." Table (comfortable rows): CONTRACT (exact OSI, `font-num`,
+   `white-space: pre`, + "Instruction…" for long contracts, §5.7), EXPIRES ("Dec 11, 2026"
+   with "Today" / "Tomorrow" / "In n days" under it), TYPE (Call / Put), STRIKE, QTY (short
+   in `--live`), UNDERLYING (the price used), MONEYNESS (badge "ITM" `info`, "Near the
+   money" `outline`; a row Rust couldn't price (`unpriced`) gets badge "No price — check
+   yourself" `neutral`; a priced row far from the money "—"). Short contracts are flagged
+   too (assignment risk) but get no instruction button. Empty: "None of your option
+   contracts expire in the next 7 days." If any upcoming row couldn't be priced (the
+   snapshot request failed, or just some underlyings): loss callout "Couldn't get
+   underlying prices." / "ITM and near-the-money flags aren't shown, so check these
+   contracts yourself. Refresh to try again." (rows still shown; unpriced rows carry the
+   "No price — check yourself" badge, never "—").
+3. **Card "Option positions"**: every held option contract, soonest expiry first. Columns
+   CONTRACT (as above), TYPE, EXPIRY (date + "Expired" once past), STRIKE, QTY, AVG COST,
+   LAST, MKT VALUE, DAY P&L, UNREALISED (signed, arrow, as §5.3). Row click (Enter/Space)
+   → the underlying's chain `/options/:underlyingId` (row label "{OSI}, open option
+   chain"); without an underlying id → `/instrument/:id`. Empty ("no option positions"):
+   "No option positions. Search for an underlying above to see its option chain." (the
+   search card is the action).
+4. **"Option instructions"** list, the same card as on the Orders page (§5.7).
+
+Loading: skeleton rows in both position cards. Error: ErrorState (message, request ID,
+Retry) in both. Nothing on this screen sends an order or an instruction: "Instruction…"
+opens the existing dialog, and only `submit_option_instruction` (Rust gate + native
+confirm) can send.
+
 ---
 
 ## 6. Global states and banners
@@ -739,13 +916,23 @@ contracts already notified).
 | Offline / network errors | live | "Can't reach ClearStreet. Retrying…" | — |
 | Mock build | accent-soft, not dismissible | "Mock build: no real orders, sample data." | — |
 
-As built (P7-04 review): the 401, key-expiry, rate-limit (from the `rate-limited` event,
-`role="status"`, dismissible) and mock banners exist (`features/shell/Banners.tsx`). The
-**403 and offline banners are not built**: a 403 shows as the `forbidden` error where the
-action was started (text in §6.5; the brackets are left out when ClearStreet gave no
-reason), and network trouble shows as the `network` error there plus the amber connection
-dot in the status bar (`poller-health`). Whether to add those two global banners is an
-open question.
+As built (P7-04 review, P8-07): all six banners exist (`features/shell/Banners.tsx`), in
+the order 401, 403, offline, key expiry, rate limit, mock. The 401, key-expiry,
+rate-limit (from the `rate-limited` event, `role="status"`, dismissible) and mock banners
+are as in the table.
+- **403 and offline** are driven by `poller-health` (its `errorKind`, IPC.md § Events)
+  from the quotes, portfolio, orders and clock pollers (Omni has its own notice, §5.8),
+  and only while the session is `connected`. Each poller's latest event counts: a
+  `forbidden` failure shows the 403 banner with Rust's message (the §6.5 sentence, with
+  ClearStreet's reason in brackets when it gave one; loss colours, `role="alert"`); a
+  `network` failure shows "Can't reach ClearStreet. Retrying…" (live colours,
+  `role="status"`). Both clear by themselves as soon as those pollers' next runs succeed
+  (or the pollers pause). Both are dismissible ("Dismiss", aria-labels "Dismiss permission
+  notice" / "Dismiss connection notice"); a dismissed banner stays hidden until its
+  condition clears, so the next outage (or a different 403 message) shows it again.
+- 5xx (`server`) and 429 failures don't show these (429 has its own banner). A 403 or
+  network error from a user action is still shown where the action was started (§6.5);
+  the global banners only reflect the background pollers.
 
 ### 6.3 Native dialog copy (Rust, `tauri-plugin-dialog`)
 Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
@@ -815,7 +1002,7 @@ that is still live or unresolved (ClearStreet lists it with a status other than
 `REJECTED` / `CANCELLED`, e.g. `SENT` or `ACCEPTED`, or a local `UNKNOWN` row), a
 paragraph is added before the footer line: `You already sent an instruction for this
 contract today ({STATUS}). Check Option instructions before sending another.` It never
-blocks. In the main-window dialog (§5.7) "Review and send…" starts at most one send at a
+blocks. In the main-window dialog (§5.7) "Review instruction…" starts at most one send at a
 time (a synchronous guard, so a double click can't start two); Rust also refuses a
 second concurrent instruction for the account with `blocked` "An instruction is already
 being sent."
@@ -957,7 +1144,7 @@ Library test for its states.
 | `Money`, `Price`, `Qty` | `value: string` | wrap the formatters, mono |
 | `Callout` | `tone: 'live'\|'loss'\|'info'; title?` | triangle / circle icon |
 | `Card` | `title?, actions?` | `--s1`, border, `--r-md` |
-| `DataTable<T>` | `columns, rows, rowKey, onRowClick?, density` | sticky header, zebra, right-aligned numeric, horizontal scroll box |
+| `DataTable<T>` | `columns, rows, rowKey, onRowClick?, density` | sticky header, zebra, right-aligned numeric, horizontal scroll box; the Settings density (`DensityContext`, P8-03) makes it comfortable too |
 | `Tile` | `label, value, sub?, tone?` | dashboard tiles |
 | `Skeleton` | `w, h` | `--s2` pulse (disable with `prefers-reduced-motion`) |
 | `EmptyState` | `text, action?` | |

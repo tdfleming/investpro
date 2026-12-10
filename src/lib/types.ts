@@ -430,6 +430,12 @@ export type Execution = {
 
 export type ExecutionPage = { items: Execution[]; nextPageToken?: string };
 
+/**
+ * Result of `compute_exposure` (IPC.md, P8-06): decimal strings computed in Rust. `short` is
+ * a positive amount; `net` = long − short (negative when net short).
+ */
+export type Exposure = { long: string; short: string; gross: string; net: string };
+
 export type MarketSessionType = "overnight" | "pre_market" | "regular" | "after_hours" | "other";
 
 export type SessionSchedule = {
@@ -462,6 +468,30 @@ export type MarketHoursDetail = {
   today_sessions: TradingSessions;
   next_sessions: TradingSessions;
 };
+
+export type EconomicEventImpact = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "OTHER";
+
+/**
+ * API `EconomicEvent` (GET /v1/calendars/economic-events, P8-01), passed through unchanged.
+ * The figures are display-only provider text (e.g. "0.30", "215"): show them as given with
+ * `unit`, never parse them. `null` = no data.
+ */
+export type EconomicEvent = {
+  timestamp: string;
+  name: string;
+  country: string;
+  currency: string | null;
+  impact: EconomicEventImpact | null;
+  unit: string | null;
+  actual: string | null;
+  estimate: string | null;
+  previous: string | null;
+  change: string | null;
+  change_percentage: string | null;
+};
+
+/** `get_economic_events` params: days after today (New York) to include, 1–30, default 7. */
+export type EconomicEventsParams = { days?: number };
 
 /** Mirrors Rust `MarketDataSnapshot` (GET /v1/market-data/snapshot). Prices are strings. */
 export type MarketDataSnapshot = {
@@ -842,6 +872,8 @@ export type OmniResponseEvent = {
   parts: ResponseContentPart[];
   final: boolean;
   continuedInResponseId?: string;
+  /** The response's assistant message once ClearStreet reports it (`omni_feedback` target). */
+  outputMessageId?: string;
   /**
    * Not in IPC.md: read if Rust ever adds it. Without it, a `failed` response is treated
    * as interrupted ("Omni was interrupted. Send your message again.").
@@ -1157,6 +1189,38 @@ export type LocalInstruction = {
 export type InstructionList = {
   remote: PositionInstruction[];
   localRejected: LocalInstruction[];
+};
+
+/** Mirrors Rust `expiry::Moneyness`: ITM, or within 2 % of the strike (expiry-reminder rule). */
+export type Moneyness = "ITM" | "NEAR";
+
+/** Mirrors Rust `expiry::OptionPositionRow` (`get_option_positions`). */
+export type OptionPositionRow = {
+  /** The position as ClearStreet returned it; `symbol` is the exact OSI symbol. */
+  position: Position;
+  /** YYYY-MM-DD, read from the OSI symbol; null when the symbol isn't OSI. */
+  expiry: string | null;
+  optionType: "CALL" | "PUT" | null;
+  strike: string | null;
+  /** New York calendar days to expiry (negative once expired). */
+  daysToExpiry: number | null;
+  /** Expires today or within 7 days. */
+  upcoming: boolean;
+  underlyingPrice: string | null;
+  /** Upcoming rows only; null = far from the money, not upcoming, or no price. */
+  moneyness: Moneyness | null;
+  /** Upcoming row whose underlying couldn't be priced: moneyness unknown, not far OTM. */
+  unpriced: boolean;
+};
+
+/** Mirrors Rust `expiry::OptionPositions`. */
+export type OptionPositions = {
+  /** New York date (YYYY-MM-DD) the rows were computed for. */
+  today: string;
+  /** Soonest expiry first. */
+  positions: OptionPositionRow[];
+  /** Underlying prices couldn't be fetched, so no row has a moneyness flag. */
+  pricesUnavailable: boolean;
 };
 
 export type InstructionRequest = {

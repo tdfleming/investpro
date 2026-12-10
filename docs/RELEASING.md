@@ -77,10 +77,13 @@ signing (not done yet, see below).
    to api.clearstreet.com, not the mock), so only check that the app starts, shows the
    right version in Settings → Updates, and connects. Place no orders for this check.
 6. Edit the release notes if you like, then **Publish release**. From then on, older
-   installs see the update when the user presses "Check for updates".
+   installs see the update the next time they start (one quiet check at launch shows
+   "Update available" in the status bar, P8-04) or when the user presses "Check for
+   updates".
 
-The app never checks or installs by itself. Installing asks in a native dialog, turns
-live trading off, waits until no order change is being sent, then restarts.
+The app never installs by itself. Its only automatic step is that one quiet check at
+launch (errors and offline are ignored). Installing asks in a native dialog, turns live
+trading off, waits until no order change is being sent, then restarts.
 
 ## Unsigned builds (no OS code signing yet)
 

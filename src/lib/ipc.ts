@@ -2,14 +2,18 @@
 // directly; they import from here.
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { toAppError } from "./errors";
+import type { PollerKind } from "./events";
 import type {
   Account,
   AccountBalances,
   AlertRule,
   AlertRuleInput,
   CancelAllResult,
+  EconomicEvent,
+  EconomicEventsParams,
   EntitlementAgreement,
   ExecutionPage,
+  Exposure,
   HistoryRange,
   MarketDataSnapshot,
   Instrument,
@@ -25,6 +29,7 @@ import type {
   OmniThread,
   ShownAgreement,
   OptionChain,
+  OptionPositions,
   Order,
   OrderDraft,
   OrderListFilter,
@@ -80,6 +85,19 @@ export const updateSettings = (patch: SettingsPatch) =>
 /** Opens (or retargets) the isolated chart window. Options open their underlying. */
 export const openChartWindow = (symbol: string, exchange: string, interval?: string) =>
   invoke<void>("open_chart_window", { symbol, exchange, interval });
+/** Opens the app's logs folder in the file manager. Rust picks the folder (P8-03). */
+export const openLogsFolder = () => invoke<void>("open_logs_folder");
+/** One poller's intervals in ms, from the constants Rust polls with (P8-03). */
+export type PollInterval = {
+  poller: PollerKind;
+  openMs: number;
+  closedMs: number;
+  /** Faster pace while there is something to follow (open orders, an Omni answer). */
+  busyMs?: number;
+  /** Omni: the busy pace backs off up to this. */
+  busyMaxMs?: number;
+};
+export const getPollIntervals = () => invoke<PollInterval[]>("get_poll_intervals");
 
 // commands/live.rs
 export const getLiveTrading = () => invoke<boolean>("get_live_trading");
@@ -162,6 +180,9 @@ export const selectAccount = (accountId: number) =>
 export const listAccounts = () => invoke<Account[]>("list_accounts");
 export const getBalances = () => invoke<AccountBalances>("get_balances");
 export const getPositions = () => invoke<Position[]>("get_positions");
+/** Exposure of positions already loaded (no API call; the maths is Decimal in Rust). */
+export const computeExposure = (positions: Position[]) =>
+  invoke<Exposure>("compute_exposure", { positions });
 export const getPortfolioHistory = (range: HistoryRange) =>
   invoke<PortfolioHistorySegment[]>("get_portfolio_history", { range });
 export const getExecutions = (pageToken?: string) =>
@@ -169,6 +190,9 @@ export const getExecutions = (pageToken?: string) =>
 
 // commands/market.rs
 export const getMarketStatus = () => invoke<MarketHoursDetail>("get_market_status");
+/** US economic calendar, sorted by time: today and the next 7 days (New York) by default. */
+export const getEconomicEvents = (params?: EconomicEventsParams) =>
+  invoke<EconomicEvent[]>("get_economic_events", params ? { params } : undefined);
 export const getSnapshots = (instrumentIds: string[]) =>
   invoke<MarketDataSnapshot[]>("get_snapshots", { instrumentIds });
 /** No API call: tells the quote poller what `owner` has on screen. `[]` removes it. */
@@ -275,6 +299,8 @@ export const openNewsLink = (url: string) => invoke<void>("open_news_link", { ur
 // commands/instructions.rs (option exercise instructions; SAFETY.md §5)
 /** ClearStreet's instructions plus local REJECTED / UNKNOWN rows. Read-only. */
 export const listOptionInstructions = () => invoke<InstructionList>("list_option_instructions");
+/** Held option positions + ITM / near flags for expiries within 7 days. Read-only (P8-02). */
+export const getOptionPositions = () => invoke<OptionPositions>("get_option_positions");
 /**
  * Rust checks live trading and the held position, raises the native confirm and sends one
  * instruction (never retried). The safe button rejects with `cancelled_by_user`.
@@ -301,3 +327,8 @@ export const checkForUpdate = () => invoke<UpdateCheck>("check_for_update");
  * off, installs and restarts the app.
  */
 export const installUpdate = (version: string) => invoke<void>("install_update", { version });
+/**
+ * The newer version the last check (the quiet launch check, P8-04, or `checkForUpdate`)
+ * offered, or null. No network call; always null in mock builds.
+ */
+export const getAvailableUpdate = () => invoke<UpdateCheck | null>("get_available_update");

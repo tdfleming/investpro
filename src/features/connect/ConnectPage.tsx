@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import logoUrl from "../../assets/logo.svg";
 import { parseJwtExpiryDate } from "../../lib/format";
 import { connectAccount, setKeyFilePassphrase } from "../../lib/ipc";
@@ -41,10 +41,18 @@ function BuildFooter() {
   );
 }
 
+export const KEEP_CURRENT_KEY = "Keep the current key";
+
 /** `/connect` — paste and validate a ClearStreet API key (UI_SPEC §5.1). */
 export function ConnectPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const session = useSessionStore((s) => s.session);
   const setSession = useSessionStore((s) => s.setSession);
+  // Replacing a key while connected (Settings → "Replace API key…", key-expiry banner):
+  // offer a way back without pasting. Live trading stays off (it was turned off first).
+  const from: unknown = (location.state as { from?: unknown } | null)?.from;
+  const backTo = typeof from === "string" && from.startsWith("/") ? from : "/portfolio";
   const [apiKey, setApiKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
@@ -135,6 +143,16 @@ export function ConnectPage() {
             >
               {submitting ? "Connecting…" : "Connect"}
             </button>
+            {session?.state === "connected" && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => navigate(backTo)}
+                className="self-center text-[13px] font-medium text-accent-text hover:underline disabled:opacity-60"
+              >
+                {KEEP_CURRENT_KEY}
+              </button>
+            )}
           </form>
 
           <BuildFooter />

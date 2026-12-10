@@ -20,6 +20,21 @@ pub async fn get_market_status(state: State<'_, AppState>) -> Result<MarketHours
     Ok(detail)
 }
 
+/// `get_economic_events(params?)` (docs/IPC.md, P8-01): US economic calendar, today and
+/// the next 7 days (New York) by default. Read-only.
+#[tauri::command]
+pub async fn get_economic_events(
+    params: Option<crate::economic_calendar::EconomicEventsParams>,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::clearstreet::models::EconomicEvent>, AppError> {
+    crate::economic_calendar::fetch_economic_events(
+        state.api.as_ref(),
+        &params.unwrap_or_default(),
+        chrono::Utc::now(),
+    )
+    .await
+}
+
 /// `get_snapshots` (docs/IPC.md): one-off snapshots, chunked at 100 ids per API call.
 #[tauri::command]
 pub async fn get_snapshots(

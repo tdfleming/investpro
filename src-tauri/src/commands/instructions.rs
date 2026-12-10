@@ -1,10 +1,13 @@
 //! `commands/instructions.rs` group (docs/IPC.md). Thin wrappers: the gate, the request
 //! and the outcome handling live in `crate::safety::instruction` (SAFETY.md §5).
+//! `get_option_positions` (read-only, Options screen) wraps `crate::expiry::option_positions`.
 
+use chrono::Utc;
 use tauri::State;
 
 use crate::commands::live::selected_account as selected_account_info;
 use crate::error::AppError;
+use crate::expiry::{self, OptionPositions};
 use crate::safety::instruction::{
     self, InstructionDeps, InstructionList, InstructionRequest, InstructionResult,
 };
@@ -21,6 +24,18 @@ pub async fn list_option_instructions(
         .selected_account_id()
         .ok_or_else(AppError::not_connected)?;
     instruction::list_option_instructions(state.api.as_ref(), &state.db, account_id).await
+}
+
+/// The selected account's option positions with expiry, call/put and strike read from the
+/// OSI symbol, and ITM / near-the-money flags for contracts expiring within 7 days (the
+/// expiry-reminder rule). Read-only (TASKS.md P8-02).
+#[tauri::command]
+pub async fn get_option_positions(state: State<'_, AppState>) -> Result<OptionPositions, AppError> {
+    let account_id = state
+        .session
+        .selected_account_id()
+        .ok_or_else(AppError::not_connected)?;
+    expiry::option_positions(state.api.as_ref(), account_id, Utc::now()).await
 }
 
 /// Gate: live trading on → validation against fresh positions → native dialog → one

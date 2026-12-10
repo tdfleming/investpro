@@ -166,7 +166,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `connect_account` | `key: string` | `SessionState` | Validates with `GET /v1/accounts` (401/403 → `validation` "That key was rejected…"). Keychain: saves and returns `connected`. Linux fallback: returns `needs_passphrase`; the key is held in memory until `set_key_file_passphrase`. Never echoes the key. |
 | `set_key_file_passphrase` | `passphrase: string` | `SessionState` | Linux fallback only; min 10 chars (`validation` with `details.passphrase`). Encrypts the pending key to the file and returns `connected`. |
 | `unlock_key_file` | `passphrase: string` | `SessionState` | Errors: `validation` "Wrong passphrase…" with `details.triesLeft`, `blocked` with `details.retryInSeconds`. |
-| `forget_key` | — | `SessionState` | Raises native confirm ("Disconnect ClearStreet?" / Linux: "Delete the encrypted key file?"); safe button → `cancelled_by_user`. Deletes keychain entry / file, stops pollers. |
+| `forget_key` | — | `SessionState` | Raises native confirm ("Disconnect ClearStreet?" / Linux: "Delete the encrypted key file?"); safe button → `cancelled_by_user` (nothing changes). On confirm, turns live trading off **before** deleting (a failed delete still leaves it off), then deletes keychain entry / file, stops pollers, clears Omni's polls and stored answers. |
 | `select_account` | `accountId: number` | `SessionState` | Restarts account pollers and saves `selectedAccountId` to settings; the next launch opens on it (falls back to the first account if the key no longer has it). |
 
 ### `commands/accounts.rs`
@@ -175,6 +175,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `list_accounts` | — | `Account[]` | `GET /v1/accounts` |
 | `get_balances` | — | `AccountBalances` | `GET /v1/accounts/{id}/balances` |
 | `get_positions` | — | `Position[]` (all pages) | `GET …/positions` |
+| `compute_exposure` | `positions: Position[]` (as returned by `get_positions` / `position-update`) | `{ long: string; short: string; gross: string; net: string }` | None. P8-06: Decimal maths in Rust (`exposure.rs`); definitions in UI_SPEC §5.3. `short` is a positive amount, `net` = long − short. |
 | `get_portfolio_history` | `range: '1D'\|'1W'\|'1M'\|'YTD'` | `PortfolioHistorySegment[]` | `GET …/portfolio-history?start_date&end_date` |
 | `get_executions` | `pageToken?: string` | `{ items: Execution[]; nextPageToken?: string }` | `GET …/executions` |
 
@@ -187,8 +188,23 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `get_option_expiries` | `underlyingId: string` | `string[]` (dates) | `GET /v1/instruments/options/contracts` (distinct `expiry`) |
 | `get_option_chain` | `underlyingId: string, expiry: string` | `{ contracts: OptionsContract[]; snapshots: MarketDataSnapshot[] }` | contracts + snapshot with `underlying_instrument_id`+`expiry` |
 | `get_market_status` | — | `MarketHoursDetail` | `GET /v1/calendars/market-hours` |
+| `get_economic_events` | `params?: { days?: number }` | `EconomicEvent[]` | `GET /v1/calendars/economic-events` (read-only, P8-01; details below the table) |
 | `get_borrow_rate` | `instrumentId: string` | `string \| null` | `GET /v1/locates/rates/{id}`. Returns a **percent** string: the spec gives `rate` as a fraction ("0.037012" = 3.7012 %), so Rust multiplies by 100 (Decimal, normalised → "3.7012"). `null` on 404 (no cached rate). |
 | `set_quote_subscriptions` | `owner: string, instrumentIds: string[]` | `void` | No API call. Tells the quote poller what is on screen. `owner` is a stable key per view (e.g. `"watchlist:<id>"`, `"ticket"`). Empty list removes the owner. Owner `"alerts"` is reserved: the alerts engine sets it from Rust. While the main window is hidden in tray mode only `"alerts"` is polled (see `trayMode`). |
+
+`get_economic_events` (as built, P8-01; service `src-tauri/src/economic_calendar.rs`):
+- Sends `country=US`, `timestamp.gte` = 00:00 New York today and `timestamp.lt` = 00:00
+  New York on the day after today + `days` (RFC 3339 UTC; so today and the next `days`
+  calendar days), `page_size=500`. `days` defaults to 7; outside 1–30 → `validation` with
+  `details.days` ("Choose between 1 and 30 days."), nothing sent. One page only (≤ 500
+  events), sorted by `timestamp` (stable).
+- `EconomicEvent` = the API object unchanged (snake_case): `timestamp` (ISO UTC), `name`,
+  `country`, `currency | null`, `impact: 'NONE'|'LOW'|'MEDIUM'|'HIGH'|'OTHER' | null`
+  (unknown values → `"OTHER"`), `unit: string | null` (free text: `%`, `K`, `M`, `B`, `T`,
+  `Points`, …), and `actual`, `estimate`, `previous`, `change`, `change_percentage`:
+  `string | null`. Those figures are provider text kept exactly as sent (not `Decimal`:
+  they are display-only and never used in money logic; a non-numeric value must not fail
+  the whole list). The UI never parses them.
 
 ### `commands/orders.rs` (Gate for everything that changes orders)
 | Command | Args | Returns | Notes |
@@ -215,6 +231,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `list_option_instructions` | — | `{ remote: PositionInstruction[]; localRejected: LocalInstruction[] }` | Merge of `GET …/positions/instructions` and SQLite rejections. |
+| `get_option_positions` | — | `OptionPositions` | Read-only (task P8-02, Options screen). `GET …/positions` (all pages) for the selected account; if a held contract expires within 7 days, one `GET /v1/market-data/snapshot` for those underlyings. See below. |
 | `submit_option_instruction` | `req: { instrumentId: string; osiSymbol: string; instructionType: 'EXERCISE'\|'DO_NOT_EXERCISE'\|'CONTRARY_EXERCISE'; quantity: string }` | `{ status: 'accepted'\|'rejected'\|'unknown'; clientInstructionId: string; instruction?: PositionInstruction; rejection?: { reason: string; description: string }; requestId?: string }` | Gate: live on → native dialog → `POST …/positions/instructions` with `client_instruction_id = "ipi-<uuidv7>"`. Records every result in SQLite. |
 
 **As built (P6-04).** `clientInstructionId` and `requestId` are additions to the result
@@ -263,6 +280,40 @@ returns ClearStreet's list unchanged in `remote` (`PositionInstruction`, snake_c
 fields) and, in `localRejected`, the selected account's local `REJECTED` / `UNKNOWN`
 rows that ClearStreet's list does not show; an `UNKNOWN` row that does appear remotely is
 settled to the remote status and dropped from `localRejected`.
+
+**`get_option_positions` (P8-02).** Service `expiry::option_positions`; uses the same OSI
+parser and moneyness rule as the expiry reminders (P6-05), so the UI never re-implements
+them. Never touches an order or an instruction. `not_connected` without a selected account.
+
+```ts
+type OptionPositions = {
+  today: string;               // New York date (YYYY-MM-DD) the rows were computed for
+  positions: OptionPositionRow[]; // soonest expiry first, then symbol; non-OSI symbols last
+  pricesUnavailable: boolean;  // the snapshot request failed: no row is flagged
+};
+type OptionPositionRow = {
+  position: Position;          // API object unchanged (snake_case); OSI symbol exact
+  expiry: string | null;       // from the OSI symbol; null if the symbol isn't OSI
+  optionType: 'CALL' | 'PUT' | null;
+  strike: string | null;       // Decimal string, e.g. "245.000"
+  daysToExpiry: number | null; // New York calendar days; negative once expired
+  upcoming: boolean;           // 0 ≤ daysToExpiry ≤ 7
+  underlyingPrice: string | null; // upcoming rows only: last trade, else quote midpoint
+  moneyness: 'ITM' | 'NEAR' | null; // upcoming rows only: call u > k / put u < k → ITM;
+                                    // else |u − k| ≤ 2 % × k → NEAR; else / no price → null
+  unpriced: boolean;           // upcoming row whose underlying couldn't be priced (no
+                               // underlying id, no last/mid, missing, or request failed):
+                               // moneyness unknown, not "far OTM". false when not upcoming
+};
+```
+
+Rows are positions with a non-zero quantity whose `instrument_type` is OPTION or whose
+symbol parses as OSI (so an unrecognised type never hides a contract), long **and** short (shorts are
+flagged too; only long rows can be instructed). A failed snapshot doesn't fail the
+command: `pricesUnavailable: true`, every `moneyness` is `null` and every upcoming row is
+`unpriced`. An underlying without a last trade or midpoint, an underlying missing from the
+response, or a row without an `underlying_instrument_id` leaves just those rows unflagged
+and `unpriced: true`.
 
 ### `commands/watchlists.rs`
 `list_watchlists() → WatchlistEntry[]`, `get_watchlist(id) → WatchlistDetail`,
@@ -360,7 +411,8 @@ As built (P6-01, P6-02):
   errors propagate as usual.
 - **`get_news`:** `page_size=20` on the first page; `instrumentIds` (≤ 50, each a UUID)
   are sent comma-joined as `instrument_ids` on every page (the UI resends them with
-  `pageToken`). `NewsItem` = the API's `NewsItem` (snake_case: `instruments`,
+  `pageToken`). No `instrumentIds` (or `[]`) sends no filter: general market news (the
+  Markets screen's Top headlines, P8-01). `NewsItem` = the API's `NewsItem` (snake_case: `instruments`,
   `news_type` (`NEWS`|`PRESS_RELEASE`|`OTHER`), `published_at`, `publisher`, `site`,
   `text`, `title`) **minus `image_url`** (the CSP blocks remote images) and with
   **`url: string | null`**: Rust keeps it only when it is an `http`/`https` URL with a
@@ -547,7 +599,27 @@ type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt,
 ### `commands/app.rs`
 `get_settings() → Settings`, `update_settings(patch: Partial<Settings>) → Settings`,
 `open_chart_window(symbol: string, exchange: string, interval?: string) → void`,
-`open_logs_folder() → void`, `get_build_info() → { version: string; build: 'mock'|'prod'; host: string }`.
+`open_logs_folder() → void`, `get_build_info() → { version: string; build: 'mock'|'prod'; host: string }`,
+`get_poll_intervals() → PollInterval[]`.
+
+`open_logs_folder` (as built, P8-03): takes no arguments; Rust opens its own log directory
+(`app_log_dir`, where `logging.rs` writes the daily files), creating it if missing, with
+`tauri-plugin-opener` from Rust. The webview gets no opener permission, only
+`allow-open-logs-folder`, so it can't open any other path. Failure: `internal` "Couldn't
+open the logs folder."
+
+`get_poll_intervals` (P8-03) feeds the read-only Settings → Polling card from the same
+constants the pollers run on (`pollers/intervals.rs`), so the UI keeps no copy of them:
+
+```ts
+type PollInterval = {
+  poller: 'quotes' | 'portfolio' | 'orders' | 'omni' | 'clock';
+  openMs: number;      // while the market is open
+  closedMs: number;    // while it is closed
+  busyMs?: number;     // orders: while orders are open; omni: while an answer is coming in
+  busyMaxMs?: number;  // omni: the busy pace backs off up to this
+};
+```
 
 ```ts
 type Settings = {
@@ -564,6 +636,13 @@ type Settings = {
 };
 ```
 `liveTrading` is deliberately **not** in Settings.
+
+`density`, `defaultOrderType`, `defaultTif` (as built, P8-03; edited in Settings →
+Trading): `density` is read by every `DataTable` ("comfortable" makes all rows 44 px;
+tables with row actions are comfortable anyway). The two defaults only pre-fill a new
+order ticket (a prefilled price from another screen switches a type without a limit
+price to `LIMIT`); every draft still goes through `validate_order` / `preview_batch`, and
+Rust is authoritative. `update_settings` rejects `OTHER` / unknown values (`validation`).
 
 `safetyTourSeen` (P7-03) only decides whether the safety tour (UI_SPEC §6.4) opens by
 itself once the session is `connected`; the UI sets it to `true` when the tour is
@@ -596,7 +675,8 @@ no icon; closing behaves as before. `update_settings` creates or removes the ico
 once.
 
 ### `commands/updates.rs` (task P7-01; prod build only)
-`check_for_update() → UpdateCheck`, `install_update(version: string) → void`.
+`check_for_update() → UpdateCheck`, `install_update(version: string) → void`,
+`get_available_update() → UpdateCheck | null` (P8-04).
 
 ```ts
 type UpdateCheck = {
@@ -619,9 +699,20 @@ type UpdateCheck = {
 - A prod build whose `pubkey` is still the placeholder `REPLACE_WITH_UPDATER_PUBKEY`
   rejects `check_for_update` with `blocked` "Updates aren't set up in this build.
   Download new versions from GitHub Releases."
-- Nothing checks or installs by itself: both are started by the user (Settings →
-  Updates). A failed check is `network` "Couldn't check for updates. Check your
+- Nothing installs by itself: installs are started by the user (Settings → Updates). A
+  failed `check_for_update` is `network` "Couldn't check for updates. Check your
   connection and try again."
+- **Launch check (P8-04, prod build only):** once per launch, in the background, Rust
+  runs the same check (`updater::startup_check`; skipped while the pubkey is the
+  placeholder). Any error (offline, GitHub down, bad `latest.json`) is only logged
+  (`tracing`, info level) and nothing is shown. A newer version is remembered exactly like
+  a manual check's (so `install_update(version)` accepts it) and emitted to the main
+  window as `update-available`. It never downloads or installs. Mock/dev builds never
+  check.
+- `get_available_update()`: the newer version the last check (launch or manual) offered,
+  or `null` (no update, no check yet, the last check found nothing, or mock/dev build). No
+  network call, never errors. The UI reads it once at start (the event may fire before
+  the webview listens) and keeps it in the query cache with the event.
 - `install_update(version)` installs only the version the last `check_for_update`
   offered (else `blocked` "Check for updates first."); a second call while one runs is
   `blocked` "The update is already being installed." Steps (`updater::install`):
@@ -653,13 +744,14 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `market-data` | `{ at: string; snapshots: MarketDataSnapshot[] }` | quote poller | `queryClient.setQueryData(['snapshot', id], …)` per snapshot. |
 | `position-update` | `{ at: string; balances: AccountBalances; positions: Position[] }` | portfolio poller | Update `['balances']`, `['positions']`. |
 | `order-update` | `{ at: string; accountId: number; open: Order[]; recentExecutions: Execution[]; unknown: { clientOrderId: string; state: 'checking'\|'found'\|'not_found' }[] }` | orders poller (2 s while orders are open, else 30 s); reconciliation (on every unknown-order state change, for the selected account). Both build the same payload. `unknown` lists the account's `checking` and `not_found` rows and rows `found` in the last 5 min; `dismissed`/`resubmitted` rows are never listed. | Update `['orders','open',accountId]`, `['executions','today',accountId]` (fills since New York midnight), `['orders','unknown',accountId]`; announce status changes in the live region; invalidate `['orders','all',accountId]` when the open set changed. `accountId` keys the cache even when `open` is empty. |
-| `omni-response` | `{ accountId: number; responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string; error?: { code: string; message: string } }` | Omni poller | Render parts; when `final` stop spinner. If `error` is present (only on a `final` event), show `error.message` (already a user-facing sentence). |
+| `omni-response` | `{ accountId: number; responseId: string; threadId: string; status: ResponseStatus; parts: ResponseContentPart[]; final: boolean; continuedInResponseId?: string; error?: { code: string; message: string }; outputMessageId?: string }` | Omni poller | Render parts; when `final` stop spinner. If `error` is present (only on a `final` event), show `error.message` (already a user-facing sentence). `outputMessageId` (P8-05) = the response's `output_message_id` once ClearStreet reports it; the dock uses it as the `omni_feedback` target of a `succeeded` answer. |
 | `market-status` | `{ at: string; isOpen: boolean; session: 'overnight'\|'pre_market'\|'regular'\|'after_hours'\|null; nextChange?: string }` | clock poller | Top-bar status; poll pacing. |
 | `live-trading-changed` | `{ on: boolean }` | live.rs | Toggle appearance. |
-| `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string }` | every poller | Status bar. |
+| `poller-health` | `{ poller: 'quotes'\|'portfolio'\|'orders'\|'omni'\|'clock'; lastOkAt?: string; state: 'ok'\|'backing_off'\|'paused'\|'error'; message?: string; errorKind?: AppError['kind'] }` | every poller | Status bar. `errorKind` (P8-07) is the failed run's `AppError.kind` (only on a failure); `forbidden` / `network` drive the 403 / offline banners (UI_SPEC §6.2). |
 | `rate-limited` | `{ until: string }` | client | Banner. |
 | `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine (main window only; after `last_fired_at` is written) | Highlight row, live region, refetch `["alerts"]`. (OS notification is sent from Rust.) |
 | `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+| `update-available` | `UpdateCheck` (`available: true`) | launch update check (P8-04; prod build only; main window) | Set `['update','available']`; the status bar shows "Update available" (UI_SPEC §4). Never installs. |
 
 `omni-response` details (as built, Phase 4): emitted to the `main` window only.
 `accountId` is the account the response was sent for; the UI ignores events for any other
@@ -685,7 +777,7 @@ hook in `src/lib/events.ts`).
 `src-tauri/capabilities/main.json` (window label `main`): core defaults, `dialog` is
 **not** granted to the webview (dialogs are raised from Rust only), `notification`
 not granted to the webview either, nor `opener` (news links are opened from Rust by
-`open_news_link`, P6-02), nor `updater` (prod build; used from Rust by
+`open_news_link`, P6-02, and the logs folder by `open_logs_folder`, P8-03), nor `updater` (prod build; used from Rust by
 `check_for_update` / `install_update`, P7-01; there is no `process` plugin), plus `allow-<command>` for every command above.
 As built (P5-04): "core defaults" is the list of `core:default`'s sets **minus
 `core:tray:default`** (`core:path`, `event`, `window`, `webview`, `app`, `image`,

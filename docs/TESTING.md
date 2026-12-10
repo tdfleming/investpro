@@ -46,7 +46,7 @@ pub trait ConfirmDialog: Send + Sync {
     fn confirm(&self, title: &str, message: &str, safe_label: &str, confirm_label: &str) -> bool;
 }
 
-// src-tauri/src/clock.rs
+// src-tauri/src/pollers/clock.rs
 pub trait Clock: Send + Sync { fn now(&self) -> DateTime<Utc>; }
 ```
 
@@ -161,6 +161,11 @@ Prism can't remember orders or simulate timeouts, so a tiny Node server (built-i
   stateful (seeded with "Over $10B") until reset. Done-when check: run the saved screener,
   "Send to watchlist…" → Core adds GME and skips AAPL, XLE, TSLA. See `mock/README.md`.
 
+- **Markets** (`mock/markets.mjs`, P8-01): index ETFs SPY/QQQ/DIA/IWM (instrument by id or
+  symbol + snapshot; not in lists, search or the screener universe), US economic events
+  from today to 7 days ahead (`GET /v1/calendars/economic-events`, filters honoured) and
+  general headlines (`GET /v1/news` without `instrument_ids`). See `mock/README.md`.
+
 Write a short `mock/README.md` listing the control endpoints with `curl` examples.
 
 ## 5. Frontend tests
@@ -232,6 +237,19 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    delete the kv rows `last_expiry_reminder_date:{account_id}` and
    `expiry_reminded:{account_id}` from the app DB, or wait a day. Switching to another
    account that holds an expiring contract the same day reminds for it too.
+12. (Phase 8, Options screen P8-02) Side nav → Options: "Option positions" lists the seeded
+   `TSLA  270115C00250000` (two spaces kept) with an "Instruction…" button; "Expiring in
+   the next 7 days" says none expire. `curl -X POST localhost:4011/__mock/expiring-option
+   -d '{"strike":"245.00","type":"CALL","quantity":"1"}'` (and `"250.00"`, `"300.00"`;
+   add `"expiry":"YYYY-MM-DD"` up to 7 days ahead to test later days), press Refresh →
+   245 flagged "ITM", 250 "Near the money", 300 "—". Searching "TSLA" in "Find an
+   underlying" opens `/options/<TSLA id>`. Nothing on the screen sends anything except
+   through the instruction dialog's native confirm.
+13. (Phase 8, Markets screen P8-01) Markets → market hours show the status line and today's / next
+   sessions in ET; four ETF tiles (SPY 601.25 ▲, QQQ 527.80 ▼, DIA, IWM unchanged) fill in
+   within one quote poll; the economic calendar lists ten events grouped by day; Top
+   headlines lists six items ("Dow industrials hold near record" has no button); a
+   headline button opens `https://example.com/markets/…` in the system browser.
 
 **Prod catalog check (user, once, before relying on screeners)**: check the real prod
 screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the
