@@ -1383,10 +1383,10 @@ Today, top to bottom (each card has its own four states, §5):
    - key_expiring: "Your ClearStreet key expires in {n} days."
    - history_short: "InvestPro has only {n} days of prices for {Name}, so some numbers
      aren't shown yet."
-   As built (N1-04, Rust only; the card isn't built yet): the figures behind each `{x}`
+   As built (N1-04, Rust; the card is built in N1-09, below): the figures behind each `{x}`
    are drift `{now}` = `nowPct`, `{target}` = `targetPct`, plus `bucket` (`core` |
-   `companies`; the drift string above only names single companies, so a core-drift
-   string is still to be written, open question for the Today task); position_over_limit `{w}` =
+   `companies`; the drift string above only names single companies; N1-09 added the
+   core sentence, see "As built (N1-09)" below); position_over_limit `{w}` =
    `weightPct`, `{limit}` = `limitPct`; cash_low / cash_high `nowPct` / `targetPct`;
    big_move `{pct}` = `changePct` (signed percent, e.g. "-6"); unknown_order `count`;
    key_expiring `{n}` = `days`; history_short `{n}` = `days`. `{Name}` isn't in the
@@ -1408,6 +1408,35 @@ Today, top to bottom (each card has its own four states, §5):
    Empty: "You don't own anything yet. Find ideas in Discover." + "Open Discover".
 5. **Finish your plan** card (only when no plan is accepted): "Finish your plan so Guided
    mode can check your trades." + "Finish my plan".
+
+**As built (N1-09)**: `src/features/today/` (`TodayPage`, `HealthCard` + `MixBar`,
+`AttentionCard`, `HoldingsCard`, `PlanCards`, phrasing in `copy.ts`), replacing the `/today`
+placeholder. Health and the attention list read `plan_health` (query key
+`['plan','health']`, refetched once a minute while Today is open because `plan-health` only
+fires on a status/reason change; the Shell's `usePlanHealthUpdates` writes every
+`plan-health` into the cache and refetches on `mode-changed`). Core drift (no sentence
+above) reads "Broad funds are {now}% of your portfolio. Your plan says {target}%."
+`key_expiring` / `history_short` say "1 day" for one. Percent figures are shown as Rust
+sends them ("14.2"), with U+2212 for negatives; big_move is signed ("+7%", "−6.1%").
+earnings_soon expects `figures.date` (YYYY-MM-DD → "Jan 5, 2027") once Rust produces it.
+`{Name}` = "Name (TICKER)": the broad-fund list name, else `get_instrument` `name`, else the
+ticker. Card states: loading skeletons; error = `ErrorState` (a failed refetch keeps the last
+check visible above it); stale = `LastUpdated` "Checked · …" on the health and attention
+cards (stale after 3 minutes) and "Holdings · …" (portfolio poller interval) on the
+holdings card; empty = "No plan yet" (health), "Nothing needs your attention right now."
+(attention, invented: no sentence above), the holdings empty state above. Each reason in
+the list has "Review" (`aria-label` "Review: {sentence}") → `/instrument/:id`
+(position_over_limit, big_move, earnings_soon, history_short), `/holdings` (drift, cash),
+`/settings` (key_expiring); `unknown_order` has none (Orders is a Pro screen).
+"Rebalance…" (N5) and "Open lesson" (N6) aren't built. The mix bar has a "Now" row and a
+"Your plan" row (only with an accepted plan), each a labelled `role="img"` bar plus visible
+percent text. Holdings: CASH rows hidden; SHARE OF PORTFOLIO = `market_value / equity`
+(one decimal); "over limit" for a `COMMON_STOCK` that isn't a core fund above the plan's
+`positionLimitPct` (10 without a plan), the same rule as Rust. With practice money the
+holdings card shows the empty state and reads no real positions (no paper engine until
+N2). The brief card shows only the "Set up the coach" state and the disclaimer (neutral
+colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" uses
+`plan_get` and links to `/plan`.
 
 ### 10.4 Discover (`/discover`)
 

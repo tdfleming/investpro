@@ -12,6 +12,7 @@ import type {
   ModeState,
   OmniResponseEvent,
   OrderUpdate,
+  PlanHealth,
   Position,
   SessionState,
 } from "./types";
@@ -66,6 +67,9 @@ export const unknownOrdersKey = (accountId: number | undefined) =>
 export const fillsTodayKey = (accountId: number | undefined) =>
   ["executions", "today", accountId] as const;
 
+/** Query key for the rules-based plan health (IPC.md `plan_health`, `plan-health`). */
+export const planHealthKey = ["plan", "health"] as const;
+
 export type TauriEventMap = {
   "session-changed": SessionState;
   "live-trading-changed": { on: boolean };
@@ -85,6 +89,11 @@ export type TauriEventMap = {
   "update-available": UpdateCheck;
   /** N1-03: any Guided/Pro or Practice/Real change (main window only). */
   "mode-changed": ModeState;
+  /**
+   * N1-04: plan health, only when `status` or `reasons` changed (portfolio poller, real
+   * money) and after `plan_accept`. Refetch `plan_health` for fresher figures.
+   */
+  "plan-health": PlanHealth;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(
@@ -148,5 +157,20 @@ export function useMarketDataUpdates(): void {
     for (const snapshot of payload.snapshots) {
       queryClient.setQueryData(snapshotKey(snapshot.instrument_id), snapshot, options);
     }
+  });
+}
+
+/**
+ * Mount once (in the Shell): writes every `plan-health` into the `['plan', 'health']` query
+ * cache (IPC.md). A `mode-changed` (Practice/Real or Guided/Pro) changes which money the
+ * health is for, so it marks the cached value stale and refetches it.
+ */
+export function usePlanHealthUpdates(): void {
+  const queryClient = useQueryClient();
+  useTauriEvent("plan-health", (payload) => {
+    queryClient.setQueryData(planHealthKey, payload);
+  });
+  useTauriEvent("mode-changed", () => {
+    void queryClient.invalidateQueries({ queryKey: planHealthKey });
   });
 }
