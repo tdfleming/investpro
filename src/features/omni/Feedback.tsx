@@ -170,9 +170,7 @@ export function Feedback({ messageId }: { messageId: string }) {
           {error && (
             <p role="alert" className="text-[12px] text-loss-text">
               {error.message}
-              {error.requestId && (
-                <span className="font-num"> Request ID: {error.requestId}</span>
-              )}
+              {error.requestId && <span className="font-num"> Request ID: {error.requestId}</span>}
             </p>
           )}
         </form>

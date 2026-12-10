@@ -34,9 +34,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("../../lib/ipc", () => ({
   getBalances: vi.fn(),
   getPositions: vi.fn(),
-  computeExposure: vi.fn(() =>
-    Promise.resolve({ gross: "0", net: "0", long: "0", short: "0" }),
-  ),
+  computeExposure: vi.fn(() => Promise.resolve({ gross: "0", net: "0", long: "0", short: "0" })),
   getPortfolioHistory: vi.fn(),
   getExecutions: vi.fn(),
   listWatchlists: vi.fn(() => Promise.resolve([])),
@@ -459,7 +457,10 @@ describe("exposure tiles (P8-06)", () => {
     const user = userEvent.setup();
     vi.mocked(ipc.getPositions).mockResolvedValue([STOCK]);
     vi.mocked(ipc.computeExposure)
-      .mockRejectedValueOnce({ kind: "internal", message: "Something went wrong inside InvestPro. This is a bug; please report it." })
+      .mockRejectedValueOnce({
+        kind: "internal",
+        message: "Something went wrong inside InvestPro. This is a bug; please report it.",
+      })
       .mockResolvedValue({ gross: "1", net: "1", long: "1", short: "0" });
     renderPage();
     const section = await screen.findByRole("region", { name: "Exposure" });

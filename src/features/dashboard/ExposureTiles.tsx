@@ -52,8 +52,7 @@ export function ExposureTiles({
     queryFn: () => computeExposure(positions ?? []),
     enabled: accountId !== undefined && positions !== undefined,
     // Keep showing the last figures while a refresh recomputes, but never another account's.
-    placeholderData: (prev, prevQuery) =>
-      prevQuery?.queryKey[1] === accountId ? prev : undefined,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === accountId ? prev : undefined),
     gcTime: 60_000,
   });
 
