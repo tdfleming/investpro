@@ -11,17 +11,20 @@
 //!   connected) is caught up at the next start. Weekends are skipped locally; holidays via
 //!   `GET /v1/calendars/market-hours?date=…` (`status.day_type`), cached per date.
 //! - **What.** Holdings of the selected account (stocks and funds; options and cash are
-//!   left out), every watchlist item, and the extra ids from [`ExtraInstruments`] (the
-//!   accepted plan's core funds from the broad-fund list and practice holdings, once those
-//!   exist). One chunked snapshot read (≤ 100 ids per request).
+//!   left out), every watchlist item, and the extra ids from [`ExtraInstruments`]: the
+//!   broad-fund ("core fund") ids that resolved, read from the `BroadFunds` cache
+//!   ([`broad_fund_extra_ids`], no lookups of its own); practice holdings join in N2.
+//!   One chunked snapshot read (≤ 100 ids per request).
 //! - **How a snapshot becomes rows** ([`closes_from_snapshots`]):
 //!   - `last_trade.price` is written for `session.ohlv_date` (`source = 'last_trade'`) only
 //!     when the run happens on that New York date at or after 16:15. A catch-up run on a
 //!     later day never writes a `last_trade` row (the last trade then belongs to another
 //!     session).
 //!   - `session.previous_close` back-fills the trading day before `ohlv_date`
-//!     (`source = 'previous_close'`). `db::upsert_daily_closes` never replaces a
-//!     `last_trade` row.
+//!     (`source = 'previous_close'`). The official close wins: `db::upsert_daily_closes`
+//!     lets a `previous_close` row replace that day's `last_trade` row (an after-hours
+//!     print recorded after 16:15 is corrected), never the reverse (user decision
+//!     2026-12-10).
 //!   - A snapshot without `ohlv_date` (an index) or with a price ≤ 0 adds nothing.
 //! - **Failures.** If the calendar, a watchlist or the snapshot read fails, nothing is
 //!   marked done and the next portfolio poll retries, at most once every [`RETRY_AFTER`].
@@ -43,6 +46,7 @@ use crate::commands::accounts::new_york_local;
 use crate::commands::watchlists::{fetch_watchlist, fetch_watchlists};
 use crate::db::{self, CloseSource, DailyClose, Db};
 use crate::error::AppError;
+use crate::learn::BroadFunds;
 use crate::pollers::clock::fetch_market_hours_on;
 use crate::pollers::quotes::fetch_snapshots;
 
@@ -66,6 +70,14 @@ pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 /// Instrument ids to record besides holdings and watchlists (core funds, practice
 /// holdings). Non-UUID entries are ignored.
 pub type ExtraInstruments = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// Extra ids = the broad-fund ("core fund") instrument ids that resolved, from the
+/// [`BroadFunds`] cache only ([`BroadFunds::resolved_ids`]): it never starts a lookup of
+/// its own, so it adds no API calls. Empty until something (plan health, the broad-fund
+/// command) has resolved the list this run. Practice holdings join in N2.
+pub fn broad_fund_extra_ids(funds: Arc<BroadFunds>) -> ExtraInstruments {
+    Arc::new(move || funds.resolved_ids())
+}
 
 // ---------------------------------------------------------------------------------------
 // Trading calendar
@@ -799,7 +811,8 @@ mod tests {
             r.recorder.run_if_due(&[pos(AAPL, "1")]).await.expect("run"),
             None
         );
-        // 21:20 UTC = 16:20 EST: Monday is recorded, Friday back-filled only if missing.
+        // 21:20 UTC = 16:20 EST: Monday is recorded, Friday's close comes from Monday's
+        // previous_close (the official close wins over Friday's last trade).
         r.clock.set("2026-11-02T21:20:00Z");
         let rep = r.recorder.run_if_due(&[pos(AAPL, "1")]).await.expect("run");
         assert_eq!(rep.map(|x| x.day), Some(day(2026, 11, 2)));
@@ -807,8 +820,7 @@ mod tests {
             closes(&r.db, AAPL),
             vec![
                 (day(2026, 10, 29), dec!(99), CloseSource::PreviousClose),
-                // Friday's last_trade row is kept (not replaced by Monday's previous_close).
-                (day(2026, 10, 30), dec!(100), CloseSource::LastTrade),
+                (day(2026, 10, 30), dec!(100), CloseSource::PreviousClose),
                 (day(2026, 11, 2), dec!(101), CloseSource::LastTrade),
             ]
         );
@@ -838,7 +850,8 @@ mod tests {
                 .contains(&"2026-11-26".to_string())
         );
 
-        // Friday after 16:15: previous_close belongs to Wednesday, not the holiday.
+        // Friday after 16:15: previous_close belongs to Wednesday, not the holiday, and
+        // the official close replaces Wednesday's (after-hours) last trade.
         r.api.snap(SPY, day(2026, 11, 27), "585", "580.50");
         r.clock.set("2026-11-27T21:30:00Z");
         let rep = r.recorder.run_if_due(&[]).await.expect("run").expect("due");
@@ -847,7 +860,7 @@ mod tests {
             closes(&r.db, SPY),
             vec![
                 (day(2026, 11, 24), dec!(579), CloseSource::PreviousClose),
-                (day(2026, 11, 25), dec!(580), CloseSource::LastTrade),
+                (day(2026, 11, 25), dec!(580.50), CloseSource::PreviousClose),
                 (day(2026, 11, 27), dec!(585), CloseSource::LastTrade),
             ]
         );
@@ -927,6 +940,40 @@ mod tests {
         assert_eq!(r.api.snapshot_chunks(), vec![100, 100, 50]);
         assert_eq!(rep.written, 500);
         assert_read_only(&r.api);
+    }
+
+    #[tokio::test]
+    async fn broad_fund_extra_ids_are_the_resolved_core_funds_from_the_cache() {
+        use crate::testing::fake_api::FakeApi;
+
+        let shipped = crate::learn::broad_funds().expect("broad funds");
+        assert!(shipped.len() >= 2);
+        let fund_id = |i: usize| format!("10000000-0000-4000-8000-{i:012}");
+        // Every fund resolves except the second (unknown at ClearStreet → null id).
+        let mut lookups = FakeApi::new();
+        for (i, f) in shipped.iter().enumerate() {
+            if i != 1 {
+                lookups = lookups.with_instrument(instrument(&f.symbol, &fund_id(i)));
+            }
+        }
+        let funds = Arc::new(BroadFunds::new());
+        let extra = broad_fund_extra_ids(funds.clone());
+        assert!(extra().is_empty(), "nothing resolved yet: no forced lookup");
+        assert!(lookups.calls().is_empty());
+        funds.list(&lookups).await.expect("resolve");
+
+        let api = Arc::new(HistoryApi::default());
+        for i in 0..shipped.len() {
+            api.snap(&fund_id(i), day(2026, 12, 9), "10", "9");
+        }
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let clock = FakeClock::at("2026-12-09T21:20:00Z");
+        let recorder = DailyCloseRecorder::new(api.clone(), db.clone(), extra, clock.clock());
+        let rep = recorder.run_if_due(&[]).await.expect("run").expect("due");
+        assert_eq!(rep.instruments, shipped.len() - 1, "null ids skipped");
+        assert_eq!(closes(&db, &fund_id(0)).len(), 2, "last trade + back-fill");
+        assert!(closes(&db, &fund_id(1)).is_empty());
+        assert_read_only(&api);
     }
 
     #[tokio::test]

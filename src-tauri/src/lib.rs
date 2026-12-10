@@ -352,23 +352,34 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     ));
 
+    // Broad-fund list with ids resolved once per run (plan health, `guided_broad_funds`).
+    let broad_funds = Arc::new(learn::BroadFunds::new());
     // Daily closes recorder (N1-06): once per trading day after 16:15 New York time (or
     // at the next start), one chunked snapshot read into `daily_closes`. Fed by the
-    // portfolio poller (only while connected). Read-only. Extra ids (the plan's core funds
-    // from the broad-fund list, practice holdings) plug in here once those exist.
+    // portfolio poller (only while connected). Read-only. Extra ids: the broad-fund ids
+    // that resolved, from the cache only (no lookups of its own); practice holdings join
+    // in N2.
     let closes = Arc::new(history::DailyCloseRecorder::new(
         api.clone(),
         db.clone(),
-        Arc::new(Vec::new),
+        history::broad_fund_extra_ids(broad_funds.clone()),
         Arc::new(chrono::Utc::now),
     ));
-    // Plan health (N1-04): rules-based, read-only; `plan-health` only when it changes.
-    let broad_funds = Arc::new(learn::BroadFunds::new());
+    // Plan health (N1-04): rules-based, read-only; `plan-health` only when it changes,
+    // after `plan_accept` and after every mode change. The current money comes from the
+    // mode service (single source of truth). Weak: the mode service holds this service
+    // through its after-change hook; if it is gone, practice (the restrictive default).
     let (expiry_session, selected_session) = (session.clone(), session.clone());
+    let money_mode = Arc::downgrade(&mode);
     let plan_health = Arc::new(guided::health::HealthService::new(
         db.clone(),
         api.clone(),
         broad_funds.clone(),
+        Arc::new(move || {
+            money_mode
+                .upgrade()
+                .map_or(mode::Money::Practice, |m| m.current().1)
+        }),
         Arc::new(move || expiry_session.key_expires_at()),
         Arc::new(move || selected_session.selected_account_id()),
     ));
@@ -378,6 +389,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tracing::warn!(error = %e, "couldn't emit plan-health");
         }
     });
+    // Mode change → plan health for the new money, emitted after `mode-changed`.
+    let (mode_health, mode_health_emit) = (plan_health.clone(), health_emit.clone());
+    mode.set_after_change(Arc::new(move |_state| {
+        let (health, emit) = (mode_health.clone(), mode_health_emit.clone());
+        Box::pin(async move {
+            if let Some(h) = health.after_mode_change(chrono::Utc::now()).await {
+                emit(&h);
+            }
+        })
+    }));
 
     let portfolio_session = session.clone();
     let portfolio_alerts = alerts.clone();

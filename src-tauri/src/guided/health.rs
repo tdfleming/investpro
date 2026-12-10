@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Duration, Utc};
 use rust_decimal::{Decimal, RoundingStrategy};
 use rust_decimal_macros::dec;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{AccountBalances, Position, SecurityType};
@@ -42,13 +42,9 @@ const DEFAULT_HARD_CEILING_PCT: Decimal = dec!(35);
 // Types (IPC.md)
 // ---------------------------------------------------------------------------------------
 
-/// IPC.md `Money`: which account plan health describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Money {
-    Practice,
-    Real,
-}
+/// IPC.md `Money`: which account plan health describes. One shared type, owned by the
+/// mode service (`mode.rs`), which is also the source of truth for the current value.
+pub use crate::mode::Money;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -468,35 +464,6 @@ impl HealthMonitor {
 // Gathering inputs
 // ---------------------------------------------------------------------------------------
 
-/// `kv` key written by the mode commands (DB_SCHEMA.md 0003).
-const MODE_STATE_KEY: &str = "mode_state";
-
-#[derive(Deserialize)]
-struct StoredMode {
-    #[serde(default)]
-    mode: Option<String>,
-    #[serde(default)]
-    money: Option<String>,
-}
-
-/// The current money from `kv` `mode_state`. Pro mode is always real; no stored state
-/// is the first-run default, Guided + practice (D-N6).
-pub fn current_money(db: &Db) -> Result<Money, AppError> {
-    let Some(raw) = db::kv_get(db, MODE_STATE_KEY)? else {
-        return Ok(Money::Practice);
-    };
-    match serde_json::from_str::<StoredMode>(&raw) {
-        Ok(m) if m.mode.as_deref() == Some("pro") || m.money.as_deref() == Some("real") => {
-            Ok(Money::Real)
-        }
-        Ok(_) => Ok(Money::Practice),
-        Err(e) => {
-            tracing::warn!(error = %e, "unreadable mode_state; plan health treats it as practice");
-            Ok(Money::Practice)
-        }
-    }
-}
-
 /// Local closes per instrument over the recorder's retention window.
 fn history_counts(
     db: &Db,
@@ -547,6 +514,9 @@ where
 }
 
 pub type KeyExpiry = Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
+/// The current money from the mode service (`ModeService::current`), the single source
+/// of truth: it owns `kv` `mode_state`, which plan health never reads itself.
+pub type CurrentMoney = Arc<dyn Fn() -> Money + Send + Sync>;
 pub type SelectedAccount = Arc<dyn Fn() -> Option<i64> + Send + Sync>;
 
 /// Gathers inputs and computes plan health for the command, `plan_accept` and the
@@ -555,6 +525,7 @@ pub struct HealthService {
     db: Arc<Db>,
     api: Arc<dyn ClearStreetApi>,
     broad_funds: Arc<BroadFunds>,
+    money: CurrentMoney,
     key_expiry: KeyExpiry,
     selected: SelectedAccount,
     monitor: HealthMonitor,
@@ -565,6 +536,7 @@ impl HealthService {
         db: Arc<Db>,
         api: Arc<dyn ClearStreetApi>,
         broad_funds: Arc<BroadFunds>,
+        money: CurrentMoney,
         key_expiry: KeyExpiry,
         selected: SelectedAccount,
     ) -> Self {
@@ -572,6 +544,7 @@ impl HealthService {
             db,
             api,
             broad_funds,
+            money,
             key_expiry,
             selected,
             monitor: HealthMonitor::new(),
@@ -579,9 +552,10 @@ impl HealthService {
     }
 
     async fn local(&self) -> Result<LocalFacts, AppError> {
-        blocking(&self.db, |db| {
+        let money = (self.money)();
+        blocking(&self.db, move |db| {
             Ok(LocalFacts {
-                money: current_money(db)?,
+                money,
                 plan: plan::accepted_plan(db)?,
             })
         })
@@ -660,6 +634,21 @@ impl HealthService {
         let h = self.current(now).await?;
         self.monitor.observe(&h);
         Ok(h)
+    }
+
+    /// After a committed mode change (mode service hook, after `mode-changed`): plan health
+    /// for the new money, to emit as `plan-health` (always: the money in the payload
+    /// changed, or the UI needs a fresh value after the switch). Recorded like
+    /// [`Self::recompute`], so the next poll doesn't re-emit it. A failure is logged and
+    /// gives `None`; the mode change itself has already happened.
+    pub async fn after_mode_change(&self, now: DateTime<Utc>) -> Option<PlanHealth> {
+        match self.recompute(now).await {
+            Ok(h) => Some(h),
+            Err(e) => {
+                tracing::warn!(kind = ?e.kind, error = %e.message, "plan health after a mode change failed");
+                None
+            }
+        }
     }
 
     /// After a portfolio poll of `account_id`: the new health when money is real and it
@@ -1155,41 +1144,58 @@ mod tests {
         assert!(m.observe(&practice));
     }
 
-    #[test]
-    fn current_money_reads_mode_state() {
-        let store = Db::open_in_memory().expect("db");
-        assert_eq!(
-            current_money(&store).expect("money"),
-            Money::Practice,
-            "first run"
+    #[tokio::test]
+    async fn money_comes_from_the_mode_service_not_kv() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::testing::fake_api::FakeApi;
+
+        let store = Arc::new(Db::open_in_memory().expect("db"));
+        // A stale/contradicting `kv` row must be ignored: the injected money wins.
+        db::kv_set(&store, "mode_state", r#"{"mode":"pro","money":"real"}"#).expect("kv");
+        let api = Arc::new(FakeApi::new());
+        let real = Arc::new(AtomicBool::new(false));
+        let r = real.clone();
+        let service = HealthService::new(
+            store.clone(),
+            api.clone(),
+            Arc::new(BroadFunds::new()),
+            Arc::new(move || {
+                if r.load(Ordering::SeqCst) {
+                    Money::Real
+                } else {
+                    Money::Practice
+                }
+            }),
+            Arc::new(|| None),
+            Arc::new(|| Some(1)),
         );
-        db::kv_set(
-            &store,
-            MODE_STATE_KEY,
-            r#"{"mode":"guided","money":"real"}"#,
-        )
-        .expect("kv");
-        assert_eq!(current_money(&store).expect("money"), Money::Real);
-        db::kv_set(
-            &store,
-            MODE_STATE_KEY,
-            r#"{"mode":"pro","money":"practice"}"#,
-        )
-        .expect("kv");
+        // Practice, no paper engine yet: no plan → no_plan; accepted plan → unknown.
+        let h = service.current(now()).await.expect("health");
+        assert_eq!((h.money, h.status), (Money::Practice, HealthStatus::NoPlan));
+        let draft = plan::save_draft(&store, &plan("60", "30", "10"), now()).expect("draft");
+        plan::accept(&store, draft.version, now()).expect("accept");
+        let h = service.current(now()).await.expect("health");
         assert_eq!(
-            current_money(&store).expect("money"),
-            Money::Real,
-            "pro is always real"
+            (h.money, h.status),
+            (Money::Practice, HealthStatus::Unknown)
         );
-        db::kv_set(
-            &store,
-            MODE_STATE_KEY,
-            r#"{"mode":"guided","money":"practice"}"#,
-        )
-        .expect("kv");
-        assert_eq!(current_money(&store).expect("money"), Money::Practice);
-        db::kv_set(&store, MODE_STATE_KEY, "garbage").expect("kv");
-        assert_eq!(current_money(&store).expect("money"), Money::Practice);
+        assert!(h.mix.is_none());
+        assert!(
+            api.calls().is_empty(),
+            "practice reads nothing from ClearStreet"
+        );
+        // The mode service says real: the portfolio is read (and the hook result is kept).
+        real.store(true, Ordering::SeqCst);
+        let h = service.after_mode_change(now()).await.expect("health");
+        assert_eq!(h.money, Money::Real);
+        assert!(!api.calls().is_empty());
+        assert!(
+            api.calls()
+                .iter()
+                .all(|c| c.method == reqwest::Method::GET && !c.guarded),
+            "read-only"
+        );
     }
 
     #[test]

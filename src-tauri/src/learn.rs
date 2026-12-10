@@ -226,6 +226,24 @@ impl BroadFunds {
         }
         Ok(list)
     }
+
+    /// The instrument ids that resolved, from the cached list only (never a lookup, so no
+    /// extra API calls): empty until a complete [`Self::list`] run, or while one is in
+    /// progress. Funds whose id stayed `null` are skipped. Feeds the daily-close recorder's
+    /// extra ids (N1-06).
+    pub fn resolved_ids(&self) -> Vec<String> {
+        match self.resolved.try_lock() {
+            Ok(slot) => slot
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|e| e.instrument_id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -470,6 +488,41 @@ mod tests {
         assert!(v.get("instrumentId").is_some());
         assert!(v.get("whatItIs").is_some());
         assert!(v.get("reviewNote").is_none());
+    }
+
+    #[tokio::test]
+    async fn resolved_ids_come_from_the_cache_only_and_skip_nulls() {
+        let shipped = broad_funds().expect("broad funds load");
+        assert!(shipped.len() >= 2, "test needs two funds");
+        // The first fund resolves, the second is unknown at ClearStreet (stays null).
+        let mut api = FakeApi::new();
+        for (i, f) in shipped.iter().enumerate() {
+            if i != 1 {
+                api = api.with_instrument(instrument(&f.symbol, &format!("id-{i}")));
+            }
+        }
+        let cache = BroadFunds::new();
+        assert!(cache.resolved_ids().is_empty(), "nothing cached yet");
+        assert!(
+            api.calls().is_empty(),
+            "resolved_ids never looks anything up"
+        );
+        let list = cache.list(&api).await.expect("list");
+        assert_eq!(list[1].instrument_id, None);
+        let calls = api.calls().len();
+        let ids = cache.resolved_ids();
+        assert_eq!(ids.len(), shipped.len() - 1);
+        assert_eq!(ids[0], "id-0");
+        assert!(!ids.contains(&"id-1".to_string()));
+        assert_eq!(api.calls().len(), calls, "no extra calls");
+    }
+
+    #[tokio::test]
+    async fn resolved_ids_are_empty_after_an_incomplete_run() {
+        let api = FakeApi::new().instrument_error(AppError::not_connected());
+        let cache = BroadFunds::new();
+        let _ = cache.list(&api).await.expect("list");
+        assert!(cache.resolved_ids().is_empty());
     }
 
     #[tokio::test]

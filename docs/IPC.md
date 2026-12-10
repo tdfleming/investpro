@@ -932,7 +932,10 @@ safe button writes `audit_log` `dialog_declined`. Side-effect order on a change:
 trading forced off (`live-trading-changed {on:false}` + `live_off` only if it was on),
 preview tokens dropped (`preview-invalidated {reason:'mode_changed'}`) and the replace
 token dropped, `kv` `mode_state` saved, `audit_log` `mode_change` (`summary`
-"guided/practice → guided/real"), then `mode-changed` (main window only). The Pro check
+"guided/practice → guided/real"), then `mode-changed` (main window only), then (as built
+in the N1 integration) plan health is recomputed for the new money and `plan-health` is
+emitted, every committed change (not on a no-op request); a failed recompute is only
+logged. The Pro check
 questions are embedded from `src-tauri/resources/pro_check.json` (with answers, which
 are never sent to the UI); `mode_pro_check_submit` lists unanswered questions in `wrong`
 too.
@@ -989,8 +992,10 @@ are stored sorted.
   first-person summary (restricted markdown) built from the goals, horizon and mix; it adds
   a "Before I add more" note when there are no emergency savings or there is
   high-interest debt.
-- `plan_health`: the current money comes from `kv` `mode_state` (`mode: 'pro'` or
-  `money: 'real'` → real; anything else or no row → practice, the D-N6 first-run default).
+- `plan_health`: the current money comes from the mode service (`ModeService::current`
+  in `mode.rs`, the single source of truth, which persists `kv` `mode_state`; first run =
+  practice, D-N6). As changed in the N1 integration: `guided/health.rs` no longer reads
+  `kv` `mode_state` itself and uses the shared `mode::Money` type.
   **Practice has no paper engine until N2**, so practice holdings are unknown
   (`mix: null`, status `unknown`, or `no_plan` without an accepted plan). Real money reads
   balances and positions for the selected account (read-only GETs); a failed read gives
@@ -1238,14 +1243,17 @@ calendar days, today included), oldest first; `close` is the stored decimal stri
 kept). `instrumentId` must be a UUID; a bad `instrumentId` or `days` outside 1–400 is
 `validation` with `details` keyed `instrumentId` / `days`. TS wrapper `getDailyCloses`
 (type `DailyCloseRow`). No event: the recorder runs in the background (DB_SCHEMA.md
-§ 0003 recorder notes).
+§ 0003 recorder notes). A day's `source` can change from `last_trade` to
+`previous_close` once the next trading day's run records the official close, which
+replaces the last trade (previous_close replaces last_trade (user default 2026-12-10));
+never the reverse.
 
 ### Events (planned)
 
 | Event | Payload | Emitted by | UI reaction |
 |---|---|---|---|
 | `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
-| `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept` | `setQueryData(['plan','health'])`. |
+| `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept`, and after every committed mode change (after `mode-changed`; payload `money` is the new money; as built N1 integration) | `setQueryData(['plan','health'])`. |
 | `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). |
 | `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 

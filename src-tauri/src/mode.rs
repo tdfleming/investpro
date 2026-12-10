@@ -11,14 +11,19 @@
 //! - Every change: live trading is forced off (S-3 force-off path), every preview and
 //!   replace token is dropped (`preview-invalidated {reason:'mode_changed'}`), the new
 //!   state is persisted, an `audit_log` row (`mode_change`) is written, then
-//!   `mode-changed` is emitted. The safety side effects run first, so even a failed save
-//!   leaves live trading off and no token usable.
+//!   `mode-changed` is emitted, then plan health is recomputed for the new money and
+//!   `plan-health` emitted ([`ModeService::set_after_change`]). The safety side effects
+//!   run first, so even a failed save leaves live trading off and no token usable.
+//! - This service is the single source of truth for the current money: plan health
+//!   (`guided/health.rs`) reads [`ModeService::current`], never `kv` `mode_state`.
 //! - Asking for a change that is already in effect changes nothing (no dialog, no side
 //!   effects) and returns the current state.
 //! - Only these commands change the mode: no coach output, tool or event can (N-8).
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -172,6 +177,12 @@ impl Persisted {
 /// Emits `mode-changed`. Must not call back into [`ModeService`].
 pub type ModeEmitter = Arc<dyn Fn(&ModeState) + Send + Sync>;
 
+/// Runs after every committed change, after `mode-changed`: recomputes plan health and
+/// emits `plan-health` (IPC.md). It may read [`ModeService::current`] but must not change
+/// the mode (a commit is still in progress while it runs).
+pub type ModeChangedHook =
+    Arc<dyn Fn(ModeState) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// Exact copy of the "Turn on Pro mode" dialog (UI_SPEC §10.11).
 pub fn pro_dialog_copy() -> DialogCopy {
     DialogCopy {
@@ -214,6 +225,9 @@ pub struct ModeService {
     previews: Arc<PreviewStore>,
     replaces: Arc<ReplaceStore>,
     emit: ModeEmitter,
+    /// Set once at startup (plan health is built after the mode service, because it
+    /// reads the current money from it).
+    after_change: OnceLock<ModeChangedHook>,
 }
 
 /// Clears `asking` when the dialog flow ends, however it ends.
@@ -250,7 +264,15 @@ impl ModeService {
             previews,
             replaces,
             emit,
+            after_change: OnceLock::new(),
         })
+    }
+
+    /// Installs the after-change hook (plan health). Only the first call takes effect.
+    pub fn set_after_change(&self, hook: ModeChangedHook) {
+        if self.after_change.set(hook).is_err() {
+            tracing::warn!("mode after-change hook already set; ignored");
+        }
     }
 
     /// A few plain fields: recover from poisoning rather than wedge the mode.
@@ -344,7 +366,9 @@ impl ModeService {
     }
 
     /// Applies `next` (caller holds `changing`): live trading off, tokens dropped, saved,
-    /// committed, audited, emitted — in that order (SAFETY.md §9.1).
+    /// committed, audited, `mode-changed` emitted — in that order (SAFETY.md §9.1) — then
+    /// the after-change hook (plan health recomputed, `plan-health` emitted). The hook
+    /// runs under `changing`, so `plan-health` events follow mode changes in order.
     async fn commit(
         &self,
         next: Persisted,
@@ -376,6 +400,9 @@ impl ModeService {
 
         let state = Self::state_of(next, self.blockers().await?);
         (self.emit)(&state);
+        if let Some(hook) = self.after_change.get() {
+            hook(state.clone()).await;
+        }
         Ok(state)
     }
 
@@ -611,7 +638,7 @@ mod tests {
         live: Arc<LiveTrading>,
         previews: Arc<PreviewStore>,
         replaces: Arc<ReplaceStore>,
-        mode: ModeService,
+        mode: Arc<ModeService>,
         log: Arc<Log>,
         invalidated: Arc<Mutex<Vec<PreviewInvalidated>>>,
         modes: Arc<Mutex<Vec<ModeState>>>,
@@ -638,17 +665,19 @@ mod tests {
         let replaces = Arc::new(ReplaceStore::new());
         let modes = Arc::new(Mutex::new(vec![]));
         let m = modes.clone();
-        let mode = ModeService::load(
-            db.clone(),
-            live.clone(),
-            previews.clone(),
-            replaces.clone(),
-            Arc::new(move |s: &ModeState| {
-                l4.push(format!("mode-changed:{:?}/{:?}", s.mode, s.money));
-                m.lock().expect("lock").push(s.clone());
-            }),
-        )
-        .expect("load");
+        let mode = Arc::new(
+            ModeService::load(
+                db.clone(),
+                live.clone(),
+                previews.clone(),
+                replaces.clone(),
+                Arc::new(move |s: &ModeState| {
+                    l4.push(format!("mode-changed:{:?}/{:?}", s.mode, s.money));
+                    m.lock().expect("lock").push(s.clone());
+                }),
+            )
+            .expect("load"),
+        );
         H {
             db,
             live,
@@ -962,6 +991,133 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    /// Wires plan health to the mode service the way `lib.rs` does: money read from
+    /// [`ModeService::current`], recomputed and "emitted" by the after-change hook.
+    fn with_plan_health(h: &H) -> Arc<crate::testing::fake_api::FakeApi> {
+        use crate::guided::health::HealthService;
+        let api = Arc::new(crate::testing::fake_api::FakeApi::new());
+        let money_mode = Arc::downgrade(&h.mode);
+        let health = Arc::new(HealthService::new(
+            h.db.clone(),
+            api.clone(),
+            Arc::new(crate::learn::BroadFunds::new()),
+            Arc::new(move || {
+                money_mode
+                    .upgrade()
+                    .map_or(Money::Practice, |m| m.current().1)
+            }),
+            Arc::new(|| None),
+            // No selected account: real money can't read a portfolio → `unknown`.
+            Arc::new(|| None),
+        ));
+        let log = h.log.clone();
+        h.mode.set_after_change(Arc::new(move |_state| {
+            let (health, log) = (health.clone(), log.clone());
+            Box::pin(async move {
+                if let Some(p) = health.after_mode_change(Utc::now()).await {
+                    let v = serde_json::to_value(&p).expect("json");
+                    log.push(format!("plan-health:{}/{}", v["money"], v["status"]));
+                }
+            })
+        }));
+        api
+    }
+
+    fn accept_valid_plan(db: &Db) {
+        use crate::guided::plan::{
+            self, GuidedLimits, PlanInput, PlanInputSource, ReviewEvery, TargetMix,
+        };
+        let input = PlanInput {
+            title: "My plan".into(),
+            summary: String::new(),
+            target_mix: TargetMix {
+                core_pct: "60".into(),
+                companies_pct: "30".into(),
+                cash_pct: "10".into(),
+            },
+            limits: GuidedLimits::default(),
+            review_every: ReviewEvery::Quarter,
+            wont_do: vec![],
+            source: PlanInputSource::User,
+        };
+        let draft = plan::save_draft(db, &input, Utc::now()).expect("draft");
+        plan::accept(db, draft.version, Utc::now()).expect("accept");
+    }
+
+    #[tokio::test]
+    async fn mode_change_recomputes_plan_health_after_mode_changed() {
+        let h = harness();
+        let api = with_plan_health(&h);
+        turn_on(&h.live).await;
+        let start = h.log.all().len();
+
+        // No plan: Practice → Real gives `no_plan` for real money, after mode-changed and
+        // after every N-8 safety side effect.
+        h.mode
+            .set_money(Money::Real, dialog([true]), Some(MARGIN))
+            .await
+            .expect("real");
+        assert_eq!(
+            h.log.all()[start..].to_vec(),
+            vec![
+                "live-trading-changed:false".to_string(),
+                "audit:live_off".to_string(),
+                "mode-changed:Guided/Real".to_string(),
+                "plan-health:\"real\"/\"no_plan\"".to_string(),
+            ]
+        );
+
+        // With an accepted plan: Pro (real, portfolio unreadable → unknown), then back to
+        // Guided Practice (no paper engine yet → unknown).
+        accept_valid_plan(&h.db);
+        pass_check(&h.db);
+        h.mode
+            .set_money(Money::Practice, dialog([]), None)
+            .await
+            .expect("practice");
+        let start = h.log.all().len();
+        h.mode.set_pro(dialog([true]), None).await.expect("pro");
+        h.mode.set_guided(None).await.expect("guided");
+        h.mode
+            .set_money(Money::Real, dialog([true]), Some(MARGIN))
+            .await
+            .expect("real");
+        h.mode
+            .set_money(Money::Practice, dialog([]), None)
+            .await
+            .expect("practice");
+        let events: Vec<String> = h.log.all()[start..]
+            .iter()
+            .filter(|e| e.starts_with("mode-changed") || e.starts_with("plan-health"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            events,
+            [
+                "mode-changed:Pro/Real",
+                "plan-health:\"real\"/\"unknown\"",
+                // set_guided returns to the last Guided money (practice).
+                "mode-changed:Guided/Practice",
+                "plan-health:\"practice\"/\"unknown\"",
+                "mode-changed:Guided/Real",
+                "plan-health:\"real\"/\"unknown\"",
+                "mode-changed:Guided/Practice",
+                "plan-health:\"practice\"/\"unknown\"",
+            ]
+            .map(String::from)
+        );
+
+        // A request already in effect changes nothing: no plan-health either.
+        let before = h.log.all().len();
+        h.mode
+            .set_money(Money::Practice, dialog([]), None)
+            .await
+            .expect("no-op");
+        assert_eq!(h.log.all().len(), before);
+        // Read-only and no account selected: nothing was asked of ClearStreet.
+        assert!(api.calls().is_empty());
     }
 
     #[tokio::test]

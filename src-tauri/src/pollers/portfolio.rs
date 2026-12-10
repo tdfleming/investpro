@@ -377,7 +377,7 @@ mod tests {
 
     mod plan_health {
         use super::*;
-        use crate::db::{self, Db};
+        use crate::db::Db;
         use crate::guided::health::{HealthStatus, Money};
         use crate::guided::plan::{
             self, GuidedLimits, PlanInput, PlanInputSource, ReviewEvery, TargetMix,
@@ -385,11 +385,13 @@ mod tests {
         use crate::learn::BroadFunds;
         use crate::testing::fake_api::FakeApi;
 
-        fn service(store: Arc<Db>, selected: i64) -> HealthService {
+        /// `money` stands in for the mode service (`ModeService::current`).
+        fn service(store: Arc<Db>, selected: i64, money: Arc<Mutex<Money>>) -> HealthService {
             HealthService::new(
                 store,
                 Arc::new(FakeApi::new()),
                 Arc::new(BroadFunds::new()),
+                Arc::new(move || *money.lock().expect("lock")),
                 Arc::new(|| None),
                 Arc::new(move || Some(selected)),
             )
@@ -437,8 +439,7 @@ mod tests {
         #[tokio::test]
         async fn emits_plan_health_only_when_it_changes() {
             let store = Arc::new(Db::open_in_memory().expect("db"));
-            db::kv_set(&store, "mode_state", r#"{"mode":"guided","money":"real"}"#).expect("kv");
-            let svc = service(store.clone(), 19816);
+            let svc = service(store.clone(), 19816, Arc::new(Mutex::new(Money::Real)));
             let (emit, seen) = recorder();
 
             plan_health_after_poll(&svc, &update(19816), &emit).await;
@@ -464,13 +465,14 @@ mod tests {
         #[tokio::test]
         async fn no_emit_for_practice_money_or_a_stale_account() {
             let store = Arc::new(Db::open_in_memory().expect("db"));
-            let svc = service(store.clone(), 19816);
+            let money = Arc::new(Mutex::new(Money::Practice));
+            let svc = service(store.clone(), 19816, money.clone());
             let (emit, seen) = recorder();
-            // No mode_state yet: the first-run default is practice.
+            // Practice (the first-run default): the paper engine emits, not the poller.
             plan_health_after_poll(&svc, &update(19816), &emit).await;
             assert!(seen.lock().expect("lock").is_empty());
 
-            db::kv_set(&store, "mode_state", r#"{"mode":"pro","money":"real"}"#).expect("kv");
+            *money.lock().expect("lock") = Money::Real;
             plan_health_after_poll(&svc, &update(22070), &emit).await;
             assert!(
                 seen.lock().expect("lock").is_empty(),
