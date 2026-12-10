@@ -69,7 +69,9 @@ Create `src/styles/tokens.css` with exactly these variables, and import it once 
 }
 ```
 
-Planned (novice redesign, N2/N4): `--practice*` and `--coach*`, defined in §10.1.
+Novice redesign tokens, defined in §10.1: `--practice*` (as built, N2-03: in `tokens.css`
+and the `@theme`, `bg-practice-soft` / `text-practice` / `border-practice-line` …) and
+`--coach*` (planned, N4).
 
 Fonts: bundled from the `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
 packages (variable fonts, all weights), imported once in `src/main.tsx`. Vite copies the woff2
@@ -86,6 +88,8 @@ default palette anywhere (`bg-blue-500` etc. is a review failure).
 - Amber (`--live*`) is only for: live trading on, an order that opens a short, unknown
   order outcome, stale data, key expiring soon.
 - Red `--danger` is only the **Cancel all** button. Errors use `--loss*`.
+- Violet (`--practice*`, §10.1) only means **practice money**; teal (`--coach*`, planned)
+  only marks **coach** content. Neither is used for gain/loss, live trading or errors.
 - Gain/loss is never colour alone: always a sign (`+`/`−`, use U+2212 minus) and, in
   tables and tiles, an arrow (▲/▼ or the triangle icons).
 - Text contrast is at least 4.5:1 against its background. Use `--muted` (not darker) for
@@ -1278,8 +1282,18 @@ live trading or errors. Amber stays reserved (§1).
   in the top bar right of the market status, mode chip first, then the REAL MONEY chip
   (left of the live toggle). The mode chip opens `/settings#mode` (the Mode card gets
   focus). Both render nothing until `mode_get` has answered, so the Pro top bar is 0.1.2
-  plus the "Pro" chip. The PRACTICE badge, practice frame and hiding the live toggle in
-  practice are N2-03.
+  plus the "Pro" chip.
+- **As built (N2-03, shell part)**: the `--practice*` tokens (`--coach*` not yet; N4) with
+  the contrast rows above in `src/styles/contrast.test.ts` (which also checks the listed
+  ratios). `src/components/PracticeBadge.tsx` (`role="img"` with the `aria-label`, so screen
+  readers hear the label, not "PRACTICE"; 24 px tall like the REAL MONEY chip). In the top
+  bar, `PracticeChip` (`ModeChips.tsx`) shows the badge where the REAL MONEY chip would be,
+  and the live toggle is not rendered, while `mode == 'guided' && money == 'practice'`
+  (`useGuidedPractice`); before `mode_get` answers the top bar is unchanged (live toggle
+  shown). The practice frame is `ContentFrame` (`ModeChips.tsx`): the shell's `<main>` gets
+  `border-t-2 border-practice-line` (below the global banners). Not built yet: the badge in
+  Guided page headers, trade steps, paper results and practice notification titles (their
+  screens come later).
 
 ### 10.2 First run: welcome, About you, My plan, mode
 
@@ -1347,7 +1361,7 @@ plan is accepted (that is the "nag").
 `AboutYouStep`, `aboutSchema.ts`, `welcomeCopy.ts`, `firstRun.ts`) and `src/features/plan/*`
 (`PlanPage`, `PlanEditor`, `PlanVersions`, `planSchema.ts`, `planCopy.ts`, `queries.ts`,
 `usePlanStart.ts`). Step 4 is N2-03: until then accepting the plan (or saving it as a draft)
-on step 3 ends the flow on `/today`; "Step {n} of 4" is shown as written.
+on step 3 ended the flow on `/today`. Step 4 is now built (N2-03, below).
 - **When it opens**: `useFirstRunRedirect` (mounted in `Shell`) runs once per app run, in
   Guided mode with a `connected` session: `profile_get` → `null` sends the user to
   `/welcome` (a failed read doesn't). The safety tour waits while that check is pending or
@@ -1378,6 +1392,19 @@ on step 3 ends the flow on `/today`; "Step {n} of 4" is shown as written.
   need attention."; "Answer the questions"; plan history card "Plan history" with columns
   VERSION ("Version {n}") / TITLE / STATUS (DRAFT, IN USE, REPLACED) / SAVED / ACCEPTED and
   the empty line "No saved plans yet.".
+
+**As built (N2-03), step 4:** `src/features/welcome/MoneyStep.tsx`. Accepting the plan or
+saving it as a draft on step 3 opens step 4 ("Step 4 of 4", no "Skip for now"); the title
+gets focus. The two choice cards are radios in a `<fieldset>` named by the title (each
+radio's name is the card title, its description the card text); Practice is pre-selected.
+"Finish": Practice with practice money calls nothing and goes to `/today`; Practice while
+money is real calls `mode_set_money('practice')` (no dialog); Real calls
+`mode_set_money('real')` (Rust's "Use real money?" dialog) and applies the returned state,
+then `/today`. The dialog's safe button (`cancelled_by_user`) leaves the user on step 4
+with nothing shown; other errors show Rust's message under the cards. Finish is disabled
+while the call is pending. "Skip for now" on steps 2–3 skips step 4 too (money stays as
+Rust has it: practice on a new install). **Not built yet** (waits for the paper commands,
+N2-02): "Choose your practice amount" and `paper_create_account`.
 
 ### 10.3 Navigation and Today (`/today`, Guided default route)
 

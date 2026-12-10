@@ -40,6 +40,13 @@
   --live-line: #5a4618;
   --danger: #c93035; /* Cancel all button ONLY */
 
+  /* practice money (Guided mode, UI_SPEC §10.1, §10.7): badge, banner, frame, dialogs.
+     Violet only ever means practice money: never gain/loss, live trading or errors. */
+  --practice: #b79cff; /* badge text, borders, icons */
+  --practice-text: #dcd0ff; /* body text inside practice callouts */
+  --practice-soft: #211a38; /* badge / banner background */
+  --practice-line: #6a56b0; /* practice borders, practice frame */
+
   --focus: var(--accent-text);
 
   /* type */

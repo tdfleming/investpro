@@ -22,6 +22,12 @@ export { isStale, LastUpdated, type LastUpdatedProps } from "./LastUpdated";
 export { LiveRegion } from "./LiveRegion";
 export { Money, type MoneyProps } from "./Money";
 export { NumberInput, type NumberInputProps } from "./NumberInput";
+export {
+  PRACTICE_BADGE_LABEL,
+  PRACTICE_BADGE_TEXT,
+  PracticeBadge,
+  type PracticeBadgeProps,
+} from "./PracticeBadge";
 export { Price, type PriceProps } from "./Price";
 export { Qty, type QtyProps } from "./Qty";
 export { Segmented, type SegmentedOption, type SegmentedProps } from "./Segmented";
