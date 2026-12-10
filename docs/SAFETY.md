@@ -416,7 +416,8 @@ two such orders. Simulated timeout against the stateful mock.
 
 ## 9. Novice redesign: Guided mode (N-rules) and the coach (C-rules)
 
-**Status: planned (N-phases).** Nothing in this section is built yet; tasks are in
+**Status: planned (N-phases).** Nothing in this section is built yet except the §9.1
+plan bounds and broad-fund matching used by plan health (as built in N1-04, noted below); tasks are in
 `TASKS.md` § Novice redesign and the rationale in `NOVICE_REDESIGN.md`. When built, it is
 enforced in Rust like §1–§8. **Every S-rule still applies to every real-money order in
 every mode**: Guided mode adds blocks and pauses on top of the existing gate; it never
@@ -447,6 +448,16 @@ as the S-tests.
 | Cool-off length | 30 s | fixed |
 | `targetMix` (`corePct` broad funds / `companiesPct` / `cashPct`) | from the plan | each 0–100, sum exactly 100 |
 | `driftBandPct`: drift from the target mix before plan health says "off" | 5 | 2–15 |
+
+As built (N1-04): `guided::plan::validate_plan` enforces every bound above on
+`plan_save_draft` (inclusive; `Decimal`, no floats; `hardCeilingPct` ≥ the submitted
+`positionLimitPct`), and the mix must add up to exactly 100. A bad value is `validation`
+with `details` keyed by the field (`limits.hardCeilingPct`, `targetMix.corePct`, …, and
+`targetMix` for the sum); nothing is stored. The bounds are constants in `guided/plan.rs`
+(`POSITION_LIMIT_MIN` … `DRIFT_BAND_MAX`) and `GuidedLimits::default()` holds the D-N5
+defaults, for the N-rules (N3) to reuse. Plan health (`guided/health.rs`) uses
+`driftBandPct` as described in IPC.md `plan_health` and the core-fund match below
+(`guided::health::is_core`: exact symbol **and** resolved instrument id).
 
 "Portfolio value" below = `AccountBalances.equity` (real) or paper equity (practice). If
 it is missing, zero or negative, every BUY is blocked with `guided_portfolio_unknown`

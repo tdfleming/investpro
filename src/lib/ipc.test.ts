@@ -62,6 +62,55 @@ describe("static content wrappers (N1-05)", () => {
   });
 });
 
+describe("profile and plan wrappers (N1-04)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue(null);
+    const profile = {
+      goals: ["retirement" as const],
+      horizonYears: 15,
+      experience: "some" as const,
+      drop20Reaction: "hold" as const,
+      riskAnswers: { priority: "balance" },
+      hasEmergencyFund: true,
+      hasHighInterestDebt: false,
+    };
+    const plan = {
+      title: "My plan",
+      summary: "",
+      targetMix: { corePct: "70", companiesPct: "20", cashPct: "10" },
+      limits: {
+        positionLimitPct: "10",
+        hardCeilingPct: "35",
+        coolOffOverPct: "20",
+        driftBandPct: "5",
+      },
+      reviewEvery: "quarter" as const,
+      wontDo: [],
+      source: "user" as const,
+    };
+    await ipc.profileGet();
+    await ipc.profileSave(profile);
+    await ipc.planGet();
+    await ipc.planListVersions();
+    await ipc.planTemplate();
+    await ipc.planSaveDraft(plan);
+    await ipc.planAccept(3);
+    await ipc.planHealth();
+    expect(invoke.mock.calls).toEqual([
+      ["profile_get"],
+      ["profile_save", { profile }],
+      ["plan_get"],
+      ["plan_list_versions"],
+      ["plan_template"],
+      ["plan_save_draft", { plan }],
+      ["plan_accept", { version: 3 }],
+      ["plan_health"],
+    ]);
+  });
+});
+
 describe("markets wrappers", () => {
   beforeEach(() => invoke.mockReset());
 

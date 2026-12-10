@@ -8,6 +8,7 @@ pub mod economic_calendar;
 pub mod error;
 pub mod expiry;
 pub mod exposure;
+pub mod guided;
 pub mod keystore;
 pub mod learn;
 pub mod logging;
@@ -334,9 +335,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     ));
 
+    // Plan health (N1-04): rules-based, read-only; `plan-health` only when it changes.
+    let broad_funds = Arc::new(learn::BroadFunds::new());
+    let (expiry_session, selected_session) = (session.clone(), session.clone());
+    let plan_health = Arc::new(guided::health::HealthService::new(
+        db.clone(),
+        api.clone(),
+        broad_funds.clone(),
+        Arc::new(move || expiry_session.key_expires_at()),
+        Arc::new(move || selected_session.selected_account_id()),
+    ));
+    let health_handle = handle.clone();
+    let health_emit: pollers::portfolio::PlanHealthEmitter = Arc::new(move |health| {
+        if let Err(e) = health_handle.emit("plan-health", health) {
+            tracing::warn!(error = %e, "couldn't emit plan-health");
+        }
+    });
+
     let portfolio_session = session.clone();
     let portfolio_alerts = alerts.clone();
     let portfolio_pause = alert_pause.clone();
+    let portfolio_health = plan_health.clone();
     pollers::portfolio::register_portfolio_poller(
         &pollers,
         api.clone(),
@@ -348,6 +367,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }
+            let (health, emit, update) = (
+                portfolio_health.clone(),
+                health_emit.clone(),
+                update.clone(),
+            );
+            tauri::async_runtime::spawn(async move {
+                pollers::portfolio::plan_health_after_poll(&health, &update, &emit).await;
+            });
         }),
     );
 
@@ -412,7 +439,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         alerts,
         alert_pause,
         news_links: Arc::new(research::NewsLinks::new()),
-        broad_funds: Arc::new(learn::BroadFunds::new()),
+        broad_funds,
+        plan_health,
         uses_key_file,
     });
     Ok(())
@@ -566,6 +594,14 @@ pub fn run() {
             commands::updates::get_available_update,
             commands::learn::learn_glossary,
             commands::guided::guided_broad_funds,
+            commands::profile::profile_get,
+            commands::profile::profile_save,
+            commands::plan::plan_get,
+            commands::plan::plan_list_versions,
+            commands::plan::plan_template,
+            commands::plan::plan_save_draft,
+            commands::plan::plan_accept,
+            commands::plan::plan_health,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

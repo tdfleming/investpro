@@ -87,6 +87,14 @@
     "allow-install-update",
     "allow-get-available-update",
     "allow-learn-glossary",
-    "allow-guided-broad-funds"
+    "allow-guided-broad-funds",
+    "allow-profile-get",
+    "allow-profile-save",
+    "allow-plan-get",
+    "allow-plan-list-versions",
+    "allow-plan-template",
+    "allow-plan-save-draft",
+    "allow-plan-accept",
+    "allow-plan-health"
   ]
 }

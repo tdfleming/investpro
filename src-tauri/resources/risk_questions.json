@@ -1,0 +1,31 @@
+{
+  "status": "draft",
+  "reviewedOn": null,
+  "questions": [
+    {
+      "id": "priority",
+      "text": "Which matters more to you?",
+      "options": [
+        { "id": "avoid_losses", "text": "Avoiding losses", "points": 0 },
+        { "id": "balance", "text": "A balance", "points": 50 },
+        { "id": "growth", "text": "Bigger growth, even with bigger drops", "points": 100 }
+      ]
+    }
+  ],
+  "drop20Reaction": {
+    "sell_all": 0,
+    "sell_some": 30,
+    "hold": 70,
+    "buy_more": 100
+  },
+  "experience": {
+    "none": 20,
+    "some": 50,
+    "experienced": 80
+  },
+  "horizon": [
+    { "maxYears": 2, "points": 0 },
+    { "maxYears": 10, "points": 50 },
+    { "maxYears": 50, "points": 100 }
+  ]
+}

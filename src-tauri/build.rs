@@ -80,6 +80,14 @@ const COMMANDS: &[&str] = &[
     "get_available_update",
     "learn_glossary",
     "guided_broad_funds",
+    "profile_get",
+    "profile_save",
+    "plan_get",
+    "plan_list_versions",
+    "plan_template",
+    "plan_save_draft",
+    "plan_accept",
+    "plan_health",
 ];
 
 fn main() {

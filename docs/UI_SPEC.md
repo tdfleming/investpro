@@ -1320,6 +1320,15 @@ plan is accepted (that is the "nag").
    draft". Template mix (Rust `plan_template`, by `riskScore` and horizon): horizon < 3
    years → core 30 / companies 0 / cash 70; score < 35 → 60/10/30; 35–65 → 70/20/10;
    > 65 → 80/15/5.
+   As built (N1-04, Rust only; no screen yet): `plan_template` follows this table
+   (`guided::plan::template_mix`, 35 and 65 inclusive in the middle band; "< 3 years" =
+   `horizonYears < 3`, so the "Less than 3 years" choice (2) gets 30/0/70). The About you
+   "Which matters more to you?" answer is sent as `riskAnswers.priority` =
+   `avoid_losses` | `balance` | `growth` (IPC.md `profile_save` as-built note). Rust's
+   field errors use these `details` keys, for showing next to each input: `goals`,
+   `horizonYears`, `riskAnswers.priority`; `title`, `summary`, `targetMix` (the "These
+   must add up to 100%." message), `targetMix.corePct` / `.companiesPct` / `.cashPct`,
+   `limits.positionLimitPct` / `.hardCeilingPct` / `.coolOffOverPct` / `.driftBandPct`.
 4. **Practice or real?** — title "Start with practice money?". Two choice cards:
    "Practice (recommended)" — "Trade with pretend money and live prices. Nothing is sent to
    ClearStreet. Switch to real money any time." and "Real money" — "Trades use your
@@ -1353,6 +1362,16 @@ Today, top to bottom (each card has its own four states, §5):
    - key_expiring: "Your ClearStreet key expires in {n} days."
    - history_short: "InvestPro has only {n} days of prices for {Name}, so some numbers
      aren't shown yet."
+   As built (N1-04, Rust only; the card isn't built yet): the figures behind each `{x}`
+   are drift `{now}` = `nowPct`, `{target}` = `targetPct`, plus `bucket` (`core` |
+   `companies`; the drift string above only names single companies, so a core-drift
+   string is still to be written, open question for the Today task); position_over_limit `{w}` =
+   `weightPct`, `{limit}` = `limitPct`; cash_low / cash_high `nowPct` / `targetPct`;
+   big_move `{pct}` = `changePct` (signed percent, e.g. "-6"); unknown_order `count`;
+   key_expiring `{n}` = `days`; history_short `{n}` = `days`. `{Name}` isn't in the
+   reason: look it up from `instrumentId` / `symbol`. earnings_soon isn't produced yet
+   (IPC.md `plan_health` as-built note). history_short can appear once per holding while
+   the closes recorder is new; it is `info` and sorts last.
    A mix bar shows current vs target (three segments, labelled; never colour alone).
 2. **Today's brief** (coach) — when enabled: "Get today's brief" (secondary) →
    `coach_daily_brief`; cached answer shown with "Prepared {time} · from your holdings,
