@@ -48,6 +48,8 @@ pub struct AppState {
     pub news_links: Arc<crate::research::NewsLinks>,
     /// Shipped broad-fund list, instrument ids resolved once per run (N1-05).
     pub broad_funds: Arc<crate::learn::BroadFunds>,
+    /// Guided/Pro and Practice/Real (SAFETY.md §9.1, N-8).
+    pub mode: Arc<crate::mode::ModeService>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

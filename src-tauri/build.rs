@@ -81,6 +81,12 @@ const COMMANDS: &[&str] = &[
     "get_available_update",
     "learn_glossary",
     "guided_broad_funds",
+    "mode_get",
+    "mode_set_pro",
+    "mode_set_guided",
+    "mode_set_money",
+    "mode_pro_check_questions",
+    "mode_pro_check_submit",
 ];
 
 fn main() {

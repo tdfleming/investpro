@@ -1265,3 +1265,34 @@ export type BroadFund = {
   /** Shown after "Broad fund: " / "What it is: " (UI_SPEC §10.3, §10.5). */
   whatItIs: string;
 };
+
+// --- Novice redesign: mode (IPC.md § Novice redesign, commands/mode.rs; N1-03) ---
+
+export type Mode = "guided" | "pro";
+export type Money = "practice" | "real";
+
+/** IPC.md `ModeState`; also the `mode-changed` payload. */
+export type ModeState = {
+  mode: Mode;
+  /** Always "real" when `mode` is "pro". */
+  money: Money;
+  /** RFC 3339, last successful `mode_set_pro`. */
+  proUnlockedAt?: string;
+  /** Plan accepted && Pro check passed. */
+  canTurnOnPro: boolean;
+  proBlockers: ("plan_not_accepted" | "check_not_passed")[];
+};
+
+export type ProCheckQuestion = {
+  id: string;
+  text: string;
+  options: { id: string; text: string }[];
+};
+
+export type ProCheckQuestions = { questions: ProCheckQuestion[] };
+
+export type ProCheckResult = {
+  passed: boolean;
+  /** Ids of the questions that need another look. */
+  wrong: string[];
+};

@@ -1,0 +1,54 @@
+{
+  "questions": [
+    {
+      "id": "limit_order",
+      "text": "A limit order to buy at $50…",
+      "options": [
+        { "id": "a", "text": "buys right away at whatever the price is." },
+        { "id": "b", "text": "fills at $50 or less, or not at all." },
+        { "id": "c", "text": "buys at exactly $50, even if the price drops lower." }
+      ],
+      "answer": "b"
+    },
+    {
+      "id": "short_selling",
+      "text": "Selling short means…",
+      "options": [
+        { "id": "a", "text": "selling shares you own, for a short time." },
+        { "id": "b", "text": "selling only part of what you own." },
+        { "id": "c", "text": "selling borrowed shares and buying them back later. If the price rises, there is no limit to how much you can lose." }
+      ],
+      "answer": "c"
+    },
+    {
+      "id": "margin",
+      "text": "Buying on margin means…",
+      "options": [
+        { "id": "a", "text": "buying with money borrowed from your broker. You can lose more than you put in." },
+        { "id": "b", "text": "buying only with cash that has already settled." },
+        { "id": "c", "text": "buying at a discount to the market price." }
+      ],
+      "answer": "a"
+    },
+    {
+      "id": "stop_order",
+      "text": "A stop order…",
+      "options": [
+        { "id": "a", "text": "stops the price from falling below the stop price." },
+        { "id": "b", "text": "becomes an order to buy or sell once the price reaches the stop price, and may fill at a worse price." },
+        { "id": "c", "text": "cancels all your open orders at the stop price." }
+      ],
+      "answer": "b"
+    },
+    {
+      "id": "option_expiry",
+      "text": "An option can expire…",
+      "options": [
+        { "id": "a", "text": "only when it has made money." },
+        { "id": "b", "text": "never; options last until you sell them." },
+        { "id": "c", "text": "worthless, so you can lose everything you paid for it." }
+      ],
+      "answer": "c"
+    }
+  ]
+}

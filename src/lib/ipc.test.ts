@@ -412,3 +412,33 @@ describe("option instruction wrappers (P6-04)", () => {
     });
   });
 });
+
+describe("mode wrappers (N1-03)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue({});
+    await ipc.modeGet();
+    await ipc.modeSetPro();
+    await ipc.modeSetGuided();
+    await ipc.modeSetMoney("real");
+    await ipc.modeProCheckQuestions();
+    await ipc.modeProCheckSubmit({ limit_order: "b" });
+    expect(invoke.mock.calls).toEqual([
+      ["mode_get"],
+      ["mode_set_pro"],
+      ["mode_set_guided"],
+      ["mode_set_money", { money: "real" }],
+      ["mode_pro_check_questions"],
+      ["mode_pro_check_submit", { answers: { limit_order: "b" } }],
+    ]);
+  });
+
+  it("passes the dialog's cancelled_by_user through as an AppError", async () => {
+    invoke.mockRejectedValueOnce({
+      kind: "cancelled_by_user",
+      message: "Cancelled. Nothing was sent.",
+    });
+    await expect(ipc.modeSetPro()).rejects.toMatchObject({ kind: "cancelled_by_user" });
+  });
+});

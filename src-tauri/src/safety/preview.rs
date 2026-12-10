@@ -10,7 +10,8 @@
 //! Tokens are single-use and expire 60 s after the preview (a timer emits
 //! `preview-invalidated {reason:'expired'}`), when a newer preview replaces them
 //! (`reason:'edited'`), and on any session change away from the account (account switch,
-//! 401, key removed or replaced; `reason:'expired'`). Expiry uses `tokio::time`, so tests
+//! 401, key removed or replaced; `reason:'expired'`), and on every Guided/Pro or
+//! Practice/Real change (`reason:'mode_changed'`, `mode.rs`, SAFETY.md §9.1). Expiry uses `tokio::time`, so tests
 //! drive it with a paused clock. A preview still in flight when the tokens are dropped is
 //! not stored ("Session changed. Preview again.", via the store's generation counter), and
 //! no preview starts while a pasted key is being validated.
@@ -162,6 +163,8 @@ pub struct PreviewResult {
 pub enum InvalidationReason {
     Expired,
     Edited,
+    /// A Guided/Pro or Practice/Real change (SAFETY.md §9.1, `mode.rs`).
+    ModeChanged,
 }
 
 /// Payload of `preview-invalidated` (IPC.md § Events).

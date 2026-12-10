@@ -12,6 +12,7 @@ pub mod history;
 pub mod keystore;
 pub mod learn;
 pub mod logging;
+pub mod mode;
 pub mod omni;
 pub mod option_chain;
 pub mod orders;
@@ -125,6 +126,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     })));
 
     let replaces = Arc::new(ReplaceStore::new());
+
+    // Guided/Pro and Practice/Real (SAFETY.md §9.1, N-8): persisted in `kv`; first run is
+    // Guided + Practice. Every change forces live trading off and drops every token.
+    let mode_handle = handle.clone();
+    let mode = Arc::new(mode::ModeService::load(
+        db.clone(),
+        live.clone(),
+        previews.clone(),
+        replaces.clone(),
+        Arc::new(move |state| {
+            if let Err(e) = mode_handle.emit_to("main", "mode-changed", state) {
+                tracing::warn!(error = %e, "couldn't emit mode-changed");
+            }
+        }),
+    )?);
 
     // Omni response poller (P4-02): polls responses started by `omni_send`. Its events go
     // to the main window only (the chart window has no use for them). It is scoped to the
@@ -426,6 +442,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         alert_pause,
         news_links: Arc::new(research::NewsLinks::new()),
         broad_funds: Arc::new(learn::BroadFunds::new()),
+        mode,
         uses_key_file,
     });
     Ok(())
@@ -580,6 +597,12 @@ pub fn run() {
             commands::updates::get_available_update,
             commands::learn::learn_glossary,
             commands::guided::guided_broad_funds,
+            commands::mode::mode_get,
+            commands::mode::mode_set_pro,
+            commands::mode::mode_set_guided,
+            commands::mode::mode_set_money,
+            commands::mode::mode_pro_check_questions,
+            commands::mode::mode_pro_check_submit,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

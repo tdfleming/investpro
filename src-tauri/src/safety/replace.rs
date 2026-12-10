@@ -302,6 +302,13 @@ impl ReplaceStore {
         }
     }
 
+    /// Drops the token, if any (a Guided/Pro or Practice/Real change, SAFETY.md §9.1).
+    /// The token is also tied to the [`PreviewStore`] generation, which the same change
+    /// bumps, so this is belt and braces.
+    pub fn clear(&self) {
+        self.lock().slot = None;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lock().slot.is_none()
     }
