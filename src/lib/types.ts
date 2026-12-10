@@ -1209,6 +1209,8 @@ export type OptionPositionRow = {
   underlyingPrice: string | null;
   /** Upcoming rows only; null = far from the money, not upcoming, or no price. */
   moneyness: Moneyness | null;
+  /** Upcoming row whose underlying couldn't be priced: moneyness unknown, not far OTM. */
+  unpriced: boolean;
 };
 
 /** Mirrors Rust `expiry::OptionPositions`. */

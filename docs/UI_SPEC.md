@@ -871,11 +871,14 @@ Page title "Options", then, top to bottom:
    `white-space: pre`, + "Instruction…" for long contracts, §5.7), EXPIRES ("Dec 11, 2026"
    with "Today" / "Tomorrow" / "In n days" under it), TYPE (Call / Put), STRIKE, QTY (short
    in `--live`), UNDERLYING (the price used), MONEYNESS (badge "ITM" `info`, "Near the
-   money" `outline`, else "—"). Short contracts are flagged too (assignment risk) but get
-   no instruction button. Empty: "None of your option contracts expire in the next 7
-   days." If the underlyings couldn't be priced: loss callout "Couldn't get underlying
-   prices." / "ITM and near-the-money flags aren't shown, so check these contracts
-   yourself. Refresh to try again." (rows still shown, flags "—").
+   money" `outline`; a row Rust couldn't price (`unpriced`) gets badge "No price — check
+   yourself" `neutral`; a priced row far from the money "—"). Short contracts are flagged
+   too (assignment risk) but get no instruction button. Empty: "None of your option
+   contracts expire in the next 7 days." If any upcoming row couldn't be priced (the
+   snapshot request failed, or just some underlyings): loss callout "Couldn't get
+   underlying prices." / "ITM and near-the-money flags aren't shown, so check these
+   contracts yourself. Refresh to try again." (rows still shown; unpriced rows carry the
+   "No price — check yourself" badge, never "—").
 3. **Card "Option positions"**: every held option contract, soonest expiry first. Columns
    CONTRACT (as above), TYPE, EXPIRY (date + "Expired" once past), STRIKE, QTY, AVG COST,
    LAST, MKT VALUE, DAY P&L, UNREALISED (signed, arrow, as §5.3). Row click (Enter/Space)

@@ -45,6 +45,8 @@ export const UPCOMING_EMPTY_TEXT = "None of your option contracts expire in the 
 export const PRICES_UNAVAILABLE_TITLE = "Couldn't get underlying prices.";
 export const PRICES_UNAVAILABLE_TEXT =
   "ITM and near-the-money flags aren't shown, so check these contracts yourself. Refresh to try again.";
+/** Moneyness badge for an upcoming row Rust couldn't price (never "—", which means far OTM). */
+export const UNPRICED_LABEL = "No price — check yourself";
 export const POSITIONS_TITLE = "Option positions";
 export const NO_OPTION_POSITIONS_TEXT =
   "No option positions. Search for an underlying above to see its option chain.";
@@ -116,7 +118,10 @@ function priceOrDash(value: string | null | undefined) {
   return value ? <Price value={value} /> : <span className="text-muted">{DASH}</span>;
 }
 
-function MoneynessCell({ value }: { value: Moneyness | null }) {
+function MoneynessCell({ row }: { row: OptionPositionRow }) {
+  // Unpriced ≠ out of the money: say so instead of showing the far-OTM dash.
+  if (row.unpriced) return <Badge tone="neutral">{UNPRICED_LABEL}</Badge>;
+  const value = row.moneyness;
   if (!value) return <span className="text-muted">{DASH}</span>;
   return <Badge tone={value === "ITM" ? "info" : "outline"}>{MONEYNESS_LABEL[value]}</Badge>;
 }
@@ -150,7 +155,7 @@ function upcomingColumns(
       numeric: true,
       cell: (r) => priceOrDash(r.underlyingPrice),
     },
-    { key: "flag", header: "Moneyness", cell: (r) => <MoneynessCell value={r.moneyness} /> },
+    { key: "flag", header: "Moneyness", cell: (r) => <MoneynessCell row={r} /> },
   ];
 }
 
@@ -271,9 +276,10 @@ export function OptionsPage() {
   } else {
     const all = q.data.positions;
     const upcoming = all.filter((r) => r.upcoming);
+    const anyUnpriced = q.data.pricesUnavailable || upcoming.some((r) => r.unpriced);
     upcomingBody = (
       <div className="flex flex-col">
-        {q.data.pricesUnavailable && upcoming.length > 0 && (
+        {anyUnpriced && upcoming.length > 0 && (
           <div className="p-4 pb-0">
             <Callout tone="loss" title={PRICES_UNAVAILABLE_TITLE}>
               {PRICES_UNAVAILABLE_TEXT}

@@ -16,6 +16,7 @@ import {
   POSITIONS_TITLE,
   PRICES_UNAVAILABLE_TITLE,
   SEARCH_LABEL,
+  UNPRICED_LABEL,
   UPCOMING_EMPTY_TEXT,
   UPCOMING_TITLE,
 } from "./OptionsPage";
@@ -70,6 +71,7 @@ function row(p: Position, r: Partial<Omit<OptionPositionRow, "position">> = {}):
     upcoming: false,
     underlyingPrice: null,
     moneyness: null,
+    unpriced: false,
     ...r,
   };
 }
@@ -255,10 +257,59 @@ describe("OptionsPage", () => {
       Promise.resolve({
         ...DATA,
         pricesUnavailable: true,
-        positions: DATA.positions.map((r) => ({ ...r, moneyness: null, underlyingPrice: null })),
+        positions: DATA.positions.map((r) => ({
+          ...r,
+          moneyness: null,
+          underlyingPrice: null,
+          unpriced: r.upcoming,
+        })),
       });
     renderPage();
     expect(await screen.findByText(PRICES_UNAVAILABLE_TITLE)).toBeInTheDocument();
+    const table = within(card(UPCOMING_TITLE)).getByRole("table");
+    expect(within(table).getAllByText(UNPRICED_LABEL)).toHaveLength(2);
+  });
+
+  it("an unpriced row gets its own badge and the callout; a priced far-OTM row shows —", async () => {
+    const FAR_OTM = "TSLA  261211C00400000";
+    const NO_UNDERLYING = "TSLA  261211C00240000";
+    handlers.get_option_positions = () =>
+      Promise.resolve({
+        today: "2026-12-09",
+        pricesUnavailable: false,
+        positions: [
+          row(position("c400", FAR_OTM, "1", true), {
+            expiry: "2026-12-11",
+            optionType: "CALL",
+            strike: "400.000",
+            daysToExpiry: 2,
+            upcoming: true,
+            underlyingPrice: "247.50",
+          }),
+          row(
+            { ...position("c240", NO_UNDERLYING, "1", true), underlying_instrument_id: null },
+            {
+              expiry: "2026-12-11",
+              optionType: "CALL",
+              strike: "240.000",
+              daysToExpiry: 2,
+              upcoming: true,
+              unpriced: true,
+            },
+          ),
+        ],
+      });
+    renderPage();
+    expect(await screen.findByText(PRICES_UNAVAILABLE_TITLE)).toBeInTheDocument();
+    const rows = within(within(card(UPCOMING_TITLE)).getByRole("table")).getAllByRole("row");
+    const rowFor = (osi: string) => {
+      const r = rows.find((tr) => tr.textContent?.includes(osi));
+      if (!r) throw new Error(`no row for ${osi}`);
+      return r;
+    };
+    expect(within(rowFor(NO_UNDERLYING)).getByText(UNPRICED_LABEL)).toBeInTheDocument();
+    expect(within(rowFor(FAR_OTM)).queryByText(UNPRICED_LABEL)).toBeNull();
+    expect(within(rowFor(FAR_OTM)).getAllByText("—").length).toBeGreaterThan(0);
   });
 
   it("error: message, request ID and Retry", async () => {

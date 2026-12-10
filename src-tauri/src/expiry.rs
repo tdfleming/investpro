@@ -250,8 +250,12 @@ pub struct OptionPositionRow {
     #[serde(with = "rust_decimal::serde::str_option")]
     pub underlying_price: Option<Decimal>,
     /// [`moneyness`] of an upcoming row with a priced underlying; `None` = far out of the
-    /// money, not upcoming, or no price.
+    /// money, not upcoming, or no price (see `unpriced`).
     pub moneyness: Option<Moneyness>,
+    /// An upcoming row whose underlying couldn't be priced (no underlying id, no usable
+    /// last/mid in the snapshot, missing from the response, or the request failed). Its
+    /// `moneyness` is unknown, not "far out of the money". Always `false` when not upcoming.
+    pub unpriced: bool,
 }
 
 /// Return type of `get_option_positions`.
@@ -276,6 +280,7 @@ pub fn option_rows(positions: &[Position], today: NaiveDate) -> Vec<OptionPositi
         .map(|p| {
             let fields = parse_osi(&p.symbol);
             let days = fields.map(|f| (f.expiry - today).num_days());
+            let upcoming = matches!(days, Some(d) if (0..=UPCOMING_DAYS).contains(&d));
             OptionPositionRow {
                 position: p.clone(),
                 expiry: fields.map(|f| f.expiry),
@@ -288,9 +293,11 @@ pub fn option_rows(positions: &[Position], today: NaiveDate) -> Vec<OptionPositi
                 }),
                 strike: fields.map(|f| f.strike),
                 days_to_expiry: days,
-                upcoming: matches!(days, Some(d) if (0..=UPCOMING_DAYS).contains(&d)),
+                upcoming,
                 underlying_price: None,
                 moneyness: None,
+                // Until `flag_upcoming` finds a price.
+                unpriced: upcoming,
             }
         })
         .collect();
@@ -304,7 +311,8 @@ pub fn option_rows(positions: &[Position], today: NaiveDate) -> Vec<OptionPositi
 }
 
 /// Fills `underlying_price` and `moneyness` on the upcoming rows from `prices` (by
-/// underlying instrument id). Rows without a price stay unflagged.
+/// underlying instrument id) and clears their `unpriced`. Rows without a price stay
+/// unflagged and `unpriced`.
 pub fn flag_upcoming(rows: &mut [OptionPositionRow], prices: &HashMap<String, Decimal>) {
     for row in rows.iter_mut().filter(|r| r.upcoming) {
         let (Some(kind), Some(strike)) = (row.option_type, row.strike) else {
@@ -320,6 +328,7 @@ pub fn flag_upcoming(rows: &mut [OptionPositionRow], prices: &HashMap<String, De
         };
         row.underlying_price = Some(*price);
         row.moneyness = moneyness(kind == OptionKind::Call, strike, *price);
+        row.unpriced = false;
     }
 }
 
@@ -1029,6 +1038,8 @@ mod tests {
         assert_eq!(rows[4].expiry, None);
         assert_eq!(rows[4].option_type, None);
         assert!(rows.iter().all(|r| r.moneyness.is_none()), "not priced yet");
+        let unpriced: Vec<bool> = rows.iter().map(|r| r.unpriced).collect();
+        assert_eq!(unpriced, upcoming, "only upcoming rows wait for a price");
     }
 
     #[test]
@@ -1070,6 +1081,38 @@ mod tests {
         );
         let later = by_symbol("AAPL  270115C00200000");
         assert_eq!((later.moneyness, later.underlying_price), (None, None));
+        assert!(!later.unpriced, "not upcoming, so never \"unpriced\"");
+        assert!(
+            rows.iter().filter(|r| r.upcoming).all(|r| !r.unpriced),
+            "every upcoming row priced, including the far-OTM one"
+        );
+    }
+
+    #[test]
+    fn flag_upcoming_marks_rows_it_cannot_price() {
+        let today = date(2026, 12, 9);
+        let mut no_id = pos("AAPL  261211C00200000", "1", true);
+        no_id.underlying_instrument_id = None;
+        let mut other = pos("XLE   261211C00090000", "1", true);
+        other.underlying_instrument_id = Some(XLE_ID.to_string());
+        let priced_far_otm = pos("AAPL  261211C00250000", "1", true);
+        let mut rows = option_rows(&[no_id, other, priced_far_otm], today);
+        // AAPL priced; XLE missing from the response; the first row has no underlying id.
+        let prices = HashMap::from([(AAPL_ID.to_string(), dec!(210))]);
+        flag_upcoming(&mut rows, &prices);
+        let by_symbol = |s: &str| rows.iter().find(|r| r.position.symbol == s).expect("row");
+
+        let far = by_symbol("AAPL  261211C00250000");
+        assert_eq!(
+            (far.moneyness, far.unpriced),
+            (None, false),
+            "priced, far OTM"
+        );
+        for s in ["AAPL  261211C00200000", "XLE   261211C00090000"] {
+            let r = by_symbol(s);
+            assert!(r.unpriced, "{s} has no price");
+            assert_eq!((r.moneyness, r.underlying_price), (None, None));
+        }
     }
 
     #[tokio::test]
@@ -1132,7 +1175,28 @@ mod tests {
         assert_eq!(first["upcoming"], true);
         assert_eq!(first["underlyingPrice"], "210.00");
         assert_eq!(first["moneyness"], "ITM");
+        assert_eq!(first["unpriced"], false);
         assert_eq!(json["positions"][2]["moneyness"], serde_json::Value::Null);
+        assert_eq!(json["positions"][2]["unpriced"], false);
+    }
+
+    #[tokio::test]
+    async fn option_positions_marks_an_underlying_without_last_or_mid_unpriced() {
+        let api = FakeApi::new()
+            .with_snapshots(vec![snap(AAPL_ID, "AAPL", None)])
+            .with_positions(vec![option_position(
+                "AAPL  261211C00200000",
+                "3f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a51",
+                "1",
+                true,
+            )]);
+        let out = option_positions(&api, ACCOUNT, utc("2026-12-09T15:00:00Z"))
+            .await
+            .expect("ok");
+        assert!(!out.prices_unavailable, "the request itself worked");
+        let row = &out.positions[0];
+        assert!(row.upcoming && row.unpriced);
+        assert_eq!((row.moneyness, row.underlying_price), (None, None));
     }
 
     #[tokio::test]
@@ -1169,6 +1233,7 @@ mod tests {
             .expect("positions still shown");
         assert!(out.prices_unavailable);
         assert!(out.positions[0].upcoming);
+        assert!(out.positions[0].unpriced);
         assert_eq!(out.positions[0].moneyness, None);
     }
 

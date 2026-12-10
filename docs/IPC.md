@@ -301,13 +301,18 @@ type OptionPositionRow = {
   underlyingPrice: string | null; // upcoming rows only: last trade, else quote midpoint
   moneyness: 'ITM' | 'NEAR' | null; // upcoming rows only: call u > k / put u < k → ITM;
                                     // else |u − k| ≤ 2 % × k → NEAR; else / no price → null
+  unpriced: boolean;           // upcoming row whose underlying couldn't be priced (no
+                               // underlying id, no last/mid, missing, or request failed):
+                               // moneyness unknown, not "far OTM". false when not upcoming
 };
 ```
 
 Rows are OPTION positions with a non-zero quantity, long **and** short (shorts are
 flagged too; only long rows can be instructed). A failed snapshot doesn't fail the
-command: `pricesUnavailable: true` and every `moneyness` is `null`. An underlying without
-a last trade or midpoint leaves just its rows unflagged.
+command: `pricesUnavailable: true`, every `moneyness` is `null` and every upcoming row is
+`unpriced`. An underlying without a last trade or midpoint, an underlying missing from the
+response, or a row without an `underlying_instrument_id` leaves just those rows unflagged
+and `unpriced: true`.
 
 ### `commands/watchlists.rs`
 `list_watchlists() → WatchlistEntry[]`, `get_watchlist(id) → WatchlistDetail`,
