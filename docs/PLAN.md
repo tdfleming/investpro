@@ -123,9 +123,9 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 
   | Model | Input | Output | Cache write (5 min, 1.25× input) | Cache read |
   |---|---|---|---|---|
-  | `claude-opus-5-5` (default for every route) | 4.00 | 20.00 | 5.00 | 0.20 |
+  | `claude-opus-5-5` (default for every route except the four cheap ones) | 4.00 | 20.00 | 5.00 | 0.20 |
   | `claude-sonnet-5-5` | 2.00 | 10.00 | 2.50 | 0.10 |
-  | `claude-haiku-5-5` (prompts ≤ 100K tokens; 0.50 / 2.50 beyond) | 0.10 | 0.50 | 0.125 | 0.01 (to verify) |
+  | `claude-haiku-5-5` (`explain_term`, `nl_screener`, `nl_alert`, `trade_reason_tag`; prompts ≤ 100K tokens; 0.50 / 2.50 beyond) | 0.10 | 0.50 | 0.125 | 0.01 (to verify) |
 
   An unknown `response.model` is costed at the most expensive row and logged.
 

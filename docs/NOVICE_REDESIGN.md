@@ -344,22 +344,22 @@ Pro only.
 | D-N6 | Practice mode as the first-run default? | **Yes.** |
 | D-N7 | Lesson content | **AI-drafted, user-reviewed, shipped as static content.** |
 
-### 9.1 Open questions (recommended default in brackets; nothing is blocked on them)
+### 9.1 Follow-up questions (all decided by the user on 2026-12-10)
 
-| # | Question | Recommended default |
+| # | Question | Decision |
 |---|---|---|
-| OQ-1 | Use Sonnet 5.5 or Haiku 5.5 for cheap routes (`explain_term`, `trade_reason_tag`, `nl_alert`, `nl_screener`)? | Keep `claude-opus-5-5` on every route as decided; switch a route only after the golden-set eval and a manual real-model run show no loss (the setting already exists per route). |
-| OQ-2 | Add a Markdown rendering library for coach output? | No. Use our own restricted subset renderer (`UI_SPEC.md` §10.12). Revisit only if the subset proves too small. |
-| OQ-3 | Default monthly coach spend cap? | $10.00 per calendar month, warning at 80%, hard stop at 100%; editable $1–$200. |
-| OQ-4 | Ship a curated broad-fund list (for "what it is", Discover "Core", and the N-5 core exemption)? | Yes: about 15 broad US/world stock and bond index ETFs, user-reviewed, static. |
-| OQ-5 | Decimal precision for fractional share quantities (not in the spec)? | Round down to 4 decimal places when `is_fractionable`; confirm with ClearStreet or one tiny live order before N3 ships real-money dollar orders. |
-| OQ-6 | Keep Guided/Pro and Practice/Real across restarts? | Yes, persisted in `kv`; live trading still starts off every launch (S-3). |
-| OQ-7 | Linux without a keychain: where does the Anthropic key go? | A second encrypted file (`anthropic-key.enc`, same passphrase scheme as `key.enc`); `unlock_key_file` unlocks both. |
-| OQ-8 | PDT numbers (4th day trade in 5 trading days; $25,000 equity) are FINRA Rule 4210 values that FINRA has proposed to change. | Keep them as two constants in `guided/rules.rs`; re-verify before N3. |
-| OQ-9 | Generate the daily brief automatically every market day (costs money daily)? | No. On demand ("Get today's brief"), cached for the day; an opt-in "Prepare it each morning" setting later. |
-| OQ-10 | Persist coach chat history? | No (memory only, cleared on restart and on account switch). |
-| OQ-11 | Simulate T+1 settlement in Practice? | No: practice cash settles at once; the Practice screen says so. |
-| OQ-12 | Prompt-cache lifetime: 5 minutes (default) or 1 hour (cache writes cost 2× instead of 1.25×)? | 5 minutes. |
+| OQ-1 | Use Sonnet 5.5 or Haiku 5.5 for cheap routes (`explain_term`, `trade_reason_tag`, `nl_alert`, `nl_screener`)? | **Decided 2026-12-10:** `claude-haiku-5-5` for `explain_term`, `trade_reason_tag`, `nl_alert`, `nl_screener`; `claude-opus-5-5` for the rest (configurable per route). |
+| OQ-2 | Add a Markdown rendering library for coach output? | **Decided:** no library; our own restricted subset renderer (`UI_SPEC.md` §10.12). |
+| OQ-3 | Default monthly coach spend cap? | **Decided:** monthly cap, default $10.00, warning at 80%, hard stop at 100%; selectable $1–$100. |
+| OQ-4 | Ship a curated broad-fund list (for "what it is", Discover "Core", and the N-5 core exemption)? | **Decided:** yes, curated user-reviewed list (about 15 broad index ETFs), exempt from N-5 limits up to the core target. |
+| OQ-5 | Decimal precision for fractional share quantities (not in the spec)? | **Decided:** round down to 4 decimals when `is_fractionable`; confirm before N3 ships real-money dollar orders. |
+| OQ-6 | Keep Guided/Pro and Practice/Real across restarts? | **Decided:** yes, persisted in `kv`; live trading still starts off every launch (S-3). |
+| OQ-7 | Linux without a keychain: where does the Anthropic key go? | **Decided:** second encrypted file `anthropic-key.enc`, same passphrase scheme; `unlock_key_file` unlocks both. |
+| OQ-8 | PDT numbers (4th day trade in 5 trading days; $25,000 equity) are FINRA Rule 4210 values that FINRA has proposed to change. | **Decided:** two constants in `guided/rules.rs`; re-verify before N3. |
+| OQ-9 | Generate the daily brief automatically every market day (costs money daily)? | **Decided:** on demand only ("Get today's brief"), cached for the day. |
+| OQ-10 | Persist coach chat history? | **Decided:** memory only, cleared on restart and account switch. |
+| OQ-11 | Simulate T+1 settlement in Practice? | **Decided:** no; practice cash settles at once. |
+| OQ-12 | Prompt-cache lifetime: 5 minutes (default) or 1 hour (cache writes cost 2× instead of 1.25×)? | **Decided:** 5 minutes. |
 
 ## 10. Roadmap (approved; also PLAN.md §9)
 

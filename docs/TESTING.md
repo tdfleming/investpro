@@ -308,7 +308,7 @@ pub trait ReadOnlyApi: Send + Sync {
   Reply::usage(input, output, cache_write, cache_read)])`. Records every request body
   (`calls()`), so tests assert the exact JSON: headers aside, the body must have no
   `temperature`/`top_p`/`top_k`/`thinking`, no trailing assistant message, `tool_choice`
-  absent or `auto`, `fallbacks: "default"`, `cache_control` on the stable prefix only.
+  absent or `auto`, `fallbacks: "default"` on Opus routes only (absent on Haiku routes), `cache_control` on the stable prefix only.
   Streaming replies are split into deltas.
 - **FakeReadOnly**: wraps `FakeApi` (§2); `send_json` on the inner fake panics in coach
   and paper tests, so any write path fails the test loudly.

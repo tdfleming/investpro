@@ -1558,15 +1558,17 @@ questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`)
   never shown again." (Linux fallback: plus "Passphrase" input.) Errors: "That Anthropic
   key was rejected." / network "Couldn't reach Anthropic. Check your connection and try
   again."
-- "Monthly limit" money input, default "$10.00" (OQ-3), hint "The coach stops for the rest
-  of the month when it reaches this."
+- "Monthly limit" money input, default "$10.00", allowed $1.00–$100.00 (OQ-3), hint "The coach
+  stops for the rest of the month when it reaches this. Choose $1 to $100." Out of range:
+  "Enter an amount from $1 to $100."
 - Buttons "Turn on the coach" (primary; `coach_consent_accept` then `coach_set_key`) /
   "Not now". Mock build line: "Mock build: answers come from a fake coach, not Claude."
 
 **Settings → card "Coach"** (after Omni): status "Coach: On|Off", "This month: {spent}
 of {cap}" + bar, "Monthly limit" input, per-route model selects (label "Model for
-{route label}", options "Claude Opus 5.5 (default)", "Claude Sonnet 5.5", "Claude Haiku
-5.5"), "Replace key…", "Remove key…" (native confirm), "Turn off the coach" (opt-out),
+{route label}", options "Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", with "(default)"
+after the route's default model: Haiku for Explain a term, Find stocks in words, Alert in
+words and Tag trade reason; Opus for the rest), "Replace key…", "Remove key…" (native confirm), "Turn off the coach" (opt-out),
 "Review what's sent" → consent screen. Hint: "Usage is counted from Anthropic's replies.
 Your Anthropic bill is the final word."
 

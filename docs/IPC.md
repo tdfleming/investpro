@@ -1023,7 +1023,7 @@ type CoachConsent = {
   retentionNote: string;
 };
 type CoachSettings = {
-  monthlyCap: string;         // "1.00"–"200.00"
+  monthlyCap: string;         // "1.00"–"100.00"
   routes: Record<CoachRoute, { model: CoachModel; effort: CoachEffort }>; // defaults below
 };
 type CoachScreenContext = {
@@ -1062,7 +1062,7 @@ type CoachProposal =
 type PretradeReview = { facts: PretradeFact[]; answer: CoachAnswer | null; coachError?: AppError };
 ```
 
-Route defaults (all `claude-opus-5-5`, user decision; OQ-1 is about changing some):
+Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the cheap routes `explain_term`, `nl_screener`, `nl_alert` and `trade_reason_tag`; `claude-opus-5-5` for every other route. The model per route stays configurable. Haiku routes send no `fallbacks` field and no `anthropic-beta` fallback header (server-side refusal fallback isn't available on Haiku 5.5); a `refusal` there shows the normal "Coach unavailable" state.
 
 | Route | Effort | Output | Streamed | `max_tokens` | Tools |
 |---|---|---|---|---|---|
