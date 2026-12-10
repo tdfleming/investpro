@@ -304,6 +304,7 @@ export function Ticket() {
 
   // ---- prefill from other screens (instrument page, option chain) ----
   const prefillNonce = prefill?.nonce;
+  const quantityFieldId = fid("quantity");
   useEffect(() => {
     const request = useTicketStore.getState().prefill;
     if (prefillNonce === undefined || !request) return;
@@ -319,7 +320,13 @@ export function Ticket() {
       }),
     );
     consumePrefill();
-  }, [prefillNonce, form, queryClient, consumePrefill]);
+    // P7-05: the screen that asked (instrument page B/S, chain price) is gone, so focus fell
+    // to the page. Put it on Quantity, the next thing to fill. Never steals focus otherwise.
+    const active = document.activeElement;
+    if (active === null || active === document.body) {
+      document.getElementById(quantityFieldId)?.focus();
+    }
+  }, [prefillNonce, form, queryClient, consumePrefill, quantityFieldId]);
 
   // ---- Rust validate_order on every change, debounced ----
   const key = draftKey(toDraft(values));
