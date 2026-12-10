@@ -215,7 +215,8 @@ text_enum!(
 
 text_enum!(
     /// `daily_closes.source`: the day's `last_trade.price`, or the next day's
-    /// `previous_close` used to back-fill it. A `LastTrade` row is never overwritten.
+    /// `previous_close` (the official close). `PreviousClose` replaces `LastTrade`; never
+    /// the other way round.
     CloseSource {
         LastTrade => "last_trade",
         PreviousClose => "previous_close",
@@ -1085,9 +1086,11 @@ fn date_text(d: NaiveDate) -> String {
     d.format(DATE_FORMAT).to_string()
 }
 
-/// Writes closes in one transaction (all or none). A row replaces an existing one for the
-/// same instrument and date unless that one came from `last_trade`, which is never
-/// overwritten. Returns how many rows were inserted or replaced.
+/// Writes closes in one transaction (all or none). The official close is authoritative
+/// (user decision 2026-12-10): a `previous_close` row replaces an existing row for the
+/// same instrument and date, including a `last_trade` one (so an after-hours print
+/// recorded after 16:15 is corrected by the next day's official close). A `last_trade`
+/// row never replaces an existing row. Returns how many rows were inserted or replaced.
 pub fn upsert_daily_closes(db: &Db, rows: &[DailyClose]) -> Result<usize, AppError> {
     let mut conn = db.conn()?;
     let tx = conn.transaction()?;
@@ -1098,7 +1101,7 @@ pub fn upsert_daily_closes(db: &Db, rows: &[DailyClose]) -> Result<usize, AppErr
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(instrument_id, date) DO UPDATE SET close = excluded.close,
                  source = excluded.source, recorded_at = excluded.recorded_at
-              WHERE daily_closes.source <> 'last_trade'",
+              WHERE excluded.source = 'previous_close'",
         )?;
         for row in rows {
             changed += stmt.execute(params![
@@ -1549,7 +1552,7 @@ mod tests {
     }
 
     #[test]
-    fn daily_closes_upsert_never_overwrites_last_trade() {
+    fn daily_closes_previous_close_replaces_last_trade_never_the_reverse() {
         let db = Db::open_in_memory().expect("open");
         let n = upsert_daily_closes(
             &db,
@@ -1561,18 +1564,37 @@ mod tests {
                     CloseSource::PreviousClose,
                 ),
                 close("spy", day(2026, 11, 19), "581.25", CloseSource::LastTrade),
+                close("spy", day(2026, 11, 20), "582.00", CloseSource::LastTrade),
             ],
         )
         .expect("upsert");
-        assert_eq!(n, 2);
-        // last_trade replaces a previous_close row; nothing replaces a last_trade row.
+        assert_eq!(n, 3);
+        // The official close (previous_close) replaces an after-hours last_trade row and
+        // an older previous_close row; a last_trade never replaces anything.
         let n = upsert_daily_closes(
             &db,
             &[
                 close("spy", day(2026, 11, 18), "580.20", CloseSource::LastTrade),
-                close("spy", day(2026, 11, 19), "999", CloseSource::PreviousClose),
+                close(
+                    "spy",
+                    day(2026, 11, 19),
+                    "581.00",
+                    CloseSource::PreviousClose,
+                ),
                 close("spy", day(2026, 11, 19), "998", CloseSource::LastTrade),
+                close("spy", day(2026, 11, 20), "999", CloseSource::LastTrade),
             ],
+        )
+        .expect("upsert");
+        assert_eq!(n, 1);
+        let n = upsert_daily_closes(
+            &db,
+            &[close(
+                "spy",
+                day(2026, 11, 18),
+                "580.15",
+                CloseSource::PreviousClose,
+            )],
         )
         .expect("upsert");
         assert_eq!(n, 1);
@@ -1580,12 +1602,23 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                close("spy", day(2026, 11, 18), "580.20", CloseSource::LastTrade),
-                close("spy", day(2026, 11, 19), "581.25", CloseSource::LastTrade),
+                close(
+                    "spy",
+                    day(2026, 11, 18),
+                    "580.15",
+                    CloseSource::PreviousClose
+                ),
+                close(
+                    "spy",
+                    day(2026, 11, 19),
+                    "581.00",
+                    CloseSource::PreviousClose
+                ),
+                close("spy", day(2026, 11, 20), "582.00", CloseSource::LastTrade),
             ]
         );
         // Scale is kept (stored as decimal text).
-        assert_eq!(rows[0].close.to_string(), "580.20");
+        assert_eq!(rows[1].close.to_string(), "581.00");
     }
 
     #[test]

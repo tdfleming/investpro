@@ -439,7 +439,10 @@ the tasks that build them (N2, N4). Guided limits are N1-04/N3.
   (`live-trading-changed {on:false}`, audit `live_off` if it was on), drops every preview
   token (`preview-invalidated {reason:'mode_changed'}`) and every paper preview token,
   drops pending coach proposals, writes an `audit_log` row (`mode_change`), then emits
-  `mode-changed`.
+  `mode-changed`. Only after all of that (as built, N1 integration) is plan health
+  recomputed for the new money and `plan-health` emitted (read-only; a failure is only
+  logged). The mode service is the single source of truth for the current money; plan
+  health reads it from there, not from `kv`.
 - **Guided limits** come from the accepted plan (`plan_versions`, DB_SCHEMA.md). With no
   accepted plan the defaults apply. Rust validates bounds on `plan_save_draft`; the UI
   only mirrors them.

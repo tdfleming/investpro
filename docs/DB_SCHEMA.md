@@ -203,8 +203,12 @@ the table. `db::AuditAction` gained `ModeChange`, `GuidedAck`, `CoachKeySet`,
   transaction (accepted → `superseded`, draft → `accepted` + `accepted_at`); a version
   that isn't the draft is `blocked` and nothing changes. A superseded row keeps its
   `accepted_at`.
-- `upsert_daily_closes` writes a batch in one transaction; an existing `last_trade` row is
-  never replaced (a `previous_close` row may be). `close` is `Decimal::to_string()` (scale
+- `upsert_daily_closes` writes a batch in one transaction. The official close is
+  authoritative: a `previous_close` row replaces an existing row for the same instrument
+  and date, **including a `last_trade` row** (so an after-hours last trade recorded after
+  16:15 is corrected by the next day's official close); a `last_trade` row never replaces
+  an existing row. (Changed N1 integration: previous_close replaces last_trade (user
+  default 2026-12-10); before, a `last_trade` row was never replaced.) `close` is `Decimal::to_string()` (scale
   kept). `prune_daily_closes(today)` deletes `date < today − 400 days`; `db::prune` at
   startup calls it with the UTC date.
 - As built (N1-04): the JSON columns are written only by `guided/plan.rs`, after
@@ -212,8 +216,9 @@ the table. `db::AuditAction` gained `ModeChange`, `GuidedAck`, `CoachKeySet`,
   sorted; `riskScore` / `updatedAt` are the row's columns, not in the JSON).
   `plan_versions.plan_json` = the validated `PlanInput` (camelCase, trimmed title,
   normalised percent strings, `wontDo` sorted); `plan_versions.source` mirrors
-  `PlanInput.source` and wins when they differ on read. Plan health reads `kv`
-  `mode_state` (`mode` / `money` only; missing row = practice), `unknown_orders`
+  `PlanInput.source` and wins when they differ on read. Plan health takes the current
+  money from the mode service (`ModeService::current`, which owns `kv` `mode_state`; as
+  changed in the N1 integration, plan health no longer reads that key itself), and reads `unknown_orders`
   (`checking` / `not_found` for the selected account) and counts `daily_closes` per held
   instrument over the 400-day window.
 
@@ -224,8 +229,9 @@ New `kv` keys: `mode_state` (`{"mode":"guided","money":"practice","lastGuidedMon
 watchlist items, the accepted plan's core funds; once per New York trading day after
 16:15 ET (or at the next start), one chunked snapshot read; writes `last_trade.price` for
 `session.ohlv_date` (`source = 'last_trade'`) and back-fills the previous trading day from
-`session.previous_close` if missing (`source = 'previous_close'`); never overwrites a
-`last_trade` row. Pruned to 400 days.
+`session.previous_close` (`source = 'previous_close'`); the official `previous_close`
+replaces that day's `last_trade` row, never the reverse (previous_close replaces
+last_trade (user default 2026-12-10)). Pruned to 400 days.
 
 As built (N1-06, `src-tauri/src/history.rs`, `DailyCloseRecorder`):
 - Fed by the portfolio poller (so it runs only while connected). A run's *target day* is
@@ -238,12 +244,17 @@ As built (N1-06, `src-tauri/src/history.rs`, `DailyCloseRecorder`):
   `TRADING_DAY`/`EARLY_CLOSE` = trading, `HOLIDAY`/`WEEKEND` = not), cached per date.
 - Instruments: the selected account's held stocks/funds (non-zero quantity; options and
   cash left out), every watchlist item (`GET /v1/watchlists` + each list), plus an
-  injected extra-ids input for the plan's core funds (broad-fund list) and practice
-  holdings, empty until those land (N1 broad-fund list, N2 paper). UUIDs only, de-duplicated.
+  injected extra-ids input. As built (N1 integration): the extra ids are the broad-fund
+  ("core fund") instrument ids that resolved, taken from the `learn::BroadFunds` cache
+  only (`history::broad_fund_extra_ids` → `BroadFunds::resolved_ids`; funds with a `null`
+  id skipped). It never starts a lookup of its own (no extra API calls), so it is empty
+  until plan health or `guided_broad_funds` has resolved the list in this run. Practice
+  holdings join in N2. UUIDs only, de-duplicated.
 - One snapshot read in chunks of 100 ids. `last_trade.price` is written for `ohlv_date`
   **only** when the run is on that New York date at or after 16:15 (a catch-up run the
   next morning would otherwise store a pre-market print). `previous_close` is written for
-  the trading day before `ohlv_date`. Snapshots without `ohlv_date` (indexes) or with a
+  the trading day before `ohlv_date` and replaces that day's `last_trade` row if there is
+  one (official close wins). Snapshots without `ohlv_date` (indexes) or with a
   price ≤ 0 add nothing.
 - Any failure (calendar, watchlists, snapshot, database) marks nothing done; the next
   poll retries, at most every 5 minutes. Read-only: only `get_json`.
