@@ -37,6 +37,7 @@ const SETTINGS: Settings = {
   notificationsExpiry: true,
   trayMode: false,
   omniDockWidth: 460,
+  safetyTourSeen: true,
 };
 
 /** getWatchlist answering per id from ENTRIES. */

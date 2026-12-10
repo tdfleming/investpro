@@ -51,6 +51,9 @@ pub struct Settings {
     /// watchlist when it's absent or the list was deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rail_watchlist_id: Option<String>,
+    /// The first-run safety tour (UI_SPEC.md §6.4) was finished or skipped. Only decides
+    /// whether the tour opens by itself; it gates nothing.
+    pub safety_tour_seen: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +68,7 @@ impl Default for Settings {
             omni_dock_width: OMNI_DOCK_DEFAULT,
             selected_account_id: None,
             rail_watchlist_id: None,
+            safety_tour_seen: false,
         }
     }
 }
@@ -83,6 +87,7 @@ pub struct SettingsPatch {
     pub omni_dock_width: Option<u32>,
     pub selected_account_id: Option<i64>,
     pub rail_watchlist_id: Option<String>,
+    pub safety_tour_seen: Option<bool>,
 }
 
 // Field keys, shared by load and save so they can't drift.
@@ -95,6 +100,7 @@ const K_TRAY: &str = "trayMode";
 const K_DOCK: &str = "omniDockWidth";
 const K_ACCOUNT: &str = "selectedAccountId";
 const K_RAIL_WATCHLIST: &str = "railWatchlistId";
+const K_SAFETY_TOUR: &str = "safetyTourSeen";
 
 /// Longest watchlist id we store (ClearStreet ids are UUIDs, 36 characters).
 const MAX_WATCHLIST_ID_LEN: usize = 128;
@@ -148,6 +154,7 @@ pub fn from_stored(map: &Map<String, Value>) -> Settings {
         rail_watchlist_id: field(map, K_RAIL_WATCHLIST, |id: &String| {
             is_valid_watchlist_id(id)
         }),
+        safety_tour_seen: field(map, K_SAFETY_TOUR, |_| true).unwrap_or(d.safety_tour_seen),
     }
 }
 
@@ -168,6 +175,7 @@ fn to_stored(s: &Settings) -> Vec<(&'static str, Option<Value>)> {
             K_RAIL_WATCHLIST,
             s.rail_watchlist_id.clone().map(Value::from),
         ),
+        (K_SAFETY_TOUR, Some(Value::Bool(s.safety_tour_seen))),
     ]
 }
 
@@ -237,6 +245,9 @@ pub fn apply_patch(current: &Settings, patch: &SettingsPatch) -> Result<Settings
     }
     if let Some(v) = &patch.rail_watchlist_id {
         next.rail_watchlist_id = Some(v.clone());
+    }
+    if let Some(v) = patch.safety_tour_seen {
+        next.safety_tour_seen = v;
     }
     Ok(next)
 }
@@ -319,7 +330,7 @@ impl SettingsService {
     }
 }
 
-const ALL_KEYS: [&str; 9] = [
+const ALL_KEYS: [&str; 10] = [
     K_DENSITY,
     K_ORDER_TYPE,
     K_TIF,
@@ -329,6 +340,7 @@ const ALL_KEYS: [&str; 9] = [
     K_DOCK,
     K_ACCOUNT,
     K_RAIL_WATCHLIST,
+    K_SAFETY_TOUR,
 ];
 
 #[cfg(test)]
@@ -393,6 +405,10 @@ pub(crate) mod tests {
         assert!(!s.tray_mode);
         assert_eq!(s.omni_dock_width, 460);
         assert_eq!(s.selected_account_id, None);
+        assert!(
+            !s.safety_tour_seen,
+            "the tour opens once on a fresh install"
+        );
     }
 
     #[test]
@@ -407,7 +423,8 @@ pub(crate) mod tests {
                 "notificationsAlerts": true,
                 "notificationsExpiry": true,
                 "trayMode": false,
-                "omniDockWidth": 460
+                "omniDockWidth": 460,
+                "safetyTourSeen": false
             })
         );
         let with_account = Settings {
@@ -603,5 +620,35 @@ pub(crate) mod tests {
         let err = svc.update(&patch(json!({ "trayMode": true }))).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Internal);
         assert!(!svc.get().tray_mode);
+    }
+    #[test]
+    fn safety_tour_seen_round_trips_and_bad_values_default_to_unseen() {
+        let backend = Arc::new(MemBackend::default());
+        let svc = SettingsService::load(backend.clone());
+        assert!(!svc.get().safety_tour_seen);
+
+        let out = svc
+            .update(&patch(json!({ "safetyTourSeen": true })))
+            .unwrap();
+        assert!(out.safety_tour_seen);
+        assert_eq!(backend.saved()[K_SAFETY_TOUR], true);
+        assert!(!out.tray_mode, "other fields untouched");
+
+        // Survives a restart.
+        let reloaded =
+            SettingsService::load(Arc::new(MemBackend::with(Value::Object(backend.saved()))));
+        assert!(reloaded.get().safety_tour_seen);
+
+        // A malformed stored value falls back to "not seen" (the tour shows again).
+        let bad = SettingsService::load(Arc::new(MemBackend::with(
+            json!({ "safetyTourSeen": "yes" }),
+        )));
+        assert!(!bad.get().safety_tour_seen);
+
+        // Clearing it is allowed too.
+        let cleared = svc
+            .update(&patch(json!({ "safetyTourSeen": false })))
+            .unwrap();
+        assert!(!cleared.safety_tour_seen);
     }
 }
