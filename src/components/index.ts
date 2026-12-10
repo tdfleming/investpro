@@ -13,6 +13,7 @@ export {
   type DataTableProps,
 } from "./DataTable";
 export { decimalSign, type DecimalSign } from "./decimalSign";
+export { DensityContext, effectiveDensity } from "./density";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { ErrorState, type ErrorStateProps } from "./ErrorState";
 export { Field, type FieldProps } from "./Field";

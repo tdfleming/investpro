@@ -30,6 +30,14 @@ async fn check_release(_app: AppHandle, _updates: &Updates) -> Result<UpdateChec
     Err(AppError::blocked(updater::MSG_RELEASE_ONLY))
 }
 
+/// `get_available_update` (P8-04): the newer version the last check (the quiet launch
+/// check or `check_for_update`) offered, or `null`. No network call; never errors, and is
+/// always `null` in mock/dev builds (they never check).
+#[tauri::command]
+pub fn get_available_update(updates: State<'_, Updates>) -> Option<UpdateCheck> {
+    updates.available()
+}
+
 /// Installs the update the last check offered (`version` must match), behind the install
 /// guard (`updater::install`: nothing being sent, native confirm, live trading off), then
 /// restarts the app. On Windows the installer closes and reopens the app itself.

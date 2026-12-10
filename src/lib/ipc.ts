@@ -2,6 +2,7 @@
 // directly; they import from here.
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { toAppError } from "./errors";
+import type { PollerKind } from "./events";
 import type {
   Account,
   AccountBalances,
@@ -80,6 +81,19 @@ export const updateSettings = (patch: SettingsPatch) =>
 /** Opens (or retargets) the isolated chart window. Options open their underlying. */
 export const openChartWindow = (symbol: string, exchange: string, interval?: string) =>
   invoke<void>("open_chart_window", { symbol, exchange, interval });
+/** Opens the app's logs folder in the file manager. Rust picks the folder (P8-03). */
+export const openLogsFolder = () => invoke<void>("open_logs_folder");
+/** One poller's intervals in ms, from the constants Rust polls with (P8-03). */
+export type PollInterval = {
+  poller: PollerKind;
+  openMs: number;
+  closedMs: number;
+  /** Faster pace while there is something to follow (open orders, an Omni answer). */
+  busyMs?: number;
+  /** Omni: the busy pace backs off up to this. */
+  busyMaxMs?: number;
+};
+export const getPollIntervals = () => invoke<PollInterval[]>("get_poll_intervals");
 
 // commands/live.rs
 export const getLiveTrading = () => invoke<boolean>("get_live_trading");
@@ -301,3 +315,8 @@ export const checkForUpdate = () => invoke<UpdateCheck>("check_for_update");
  * off, installs and restarts the app.
  */
 export const installUpdate = (version: string) => invoke<void>("install_update", { version });
+/**
+ * The newer version the last check (the quiet launch check, P8-04, or `checkForUpdate`)
+ * offered, or null. No network call; always null in mock builds.
+ */
+export const getAvailableUpdate = () => invoke<UpdateCheck | null>("get_available_update");

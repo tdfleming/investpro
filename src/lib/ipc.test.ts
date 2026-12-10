@@ -65,6 +65,22 @@ describe("live trading wrappers", () => {
   });
 });
 
+describe("settings and update wrappers (P8-03, P8-04)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and pass no path to open_logs_folder", async () => {
+    invoke.mockResolvedValue(null);
+    await ipc.openLogsFolder();
+    await ipc.getPollIntervals();
+    await expect(ipc.getAvailableUpdate()).resolves.toBeNull();
+    expect(invoke.mock.calls).toEqual([
+      ["open_logs_folder"],
+      ["get_poll_intervals"],
+      ["get_available_update"],
+    ]);
+  });
+});
+
 describe("session wrappers", () => {
   beforeEach(() => invoke.mockReset());
 

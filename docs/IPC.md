@@ -547,7 +547,27 @@ type AlertRuleInput = {       // no id → create; id → edit (keeps createdAt,
 ### `commands/app.rs`
 `get_settings() → Settings`, `update_settings(patch: Partial<Settings>) → Settings`,
 `open_chart_window(symbol: string, exchange: string, interval?: string) → void`,
-`open_logs_folder() → void`, `get_build_info() → { version: string; build: 'mock'|'prod'; host: string }`.
+`open_logs_folder() → void`, `get_build_info() → { version: string; build: 'mock'|'prod'; host: string }`,
+`get_poll_intervals() → PollInterval[]`.
+
+`open_logs_folder` (as built, P8-03): takes no arguments; Rust opens its own log directory
+(`app_log_dir`, where `logging.rs` writes the daily files), creating it if missing, with
+`tauri-plugin-opener` from Rust. The webview gets no opener permission, only
+`allow-open-logs-folder`, so it can't open any other path. Failure: `internal` "Couldn't
+open the logs folder."
+
+`get_poll_intervals` (P8-03) feeds the read-only Settings → Polling card from the same
+constants the pollers run on (`pollers/intervals.rs`), so the UI keeps no copy of them:
+
+```ts
+type PollInterval = {
+  poller: 'quotes' | 'portfolio' | 'orders' | 'omni' | 'clock';
+  openMs: number;      // while the market is open
+  closedMs: number;    // while it is closed
+  busyMs?: number;     // orders: while orders are open; omni: while an answer is coming in
+  busyMaxMs?: number;  // omni: the busy pace backs off up to this
+};
+```
 
 ```ts
 type Settings = {
@@ -564,6 +584,13 @@ type Settings = {
 };
 ```
 `liveTrading` is deliberately **not** in Settings.
+
+`density`, `defaultOrderType`, `defaultTif` (as built, P8-03; edited in Settings →
+Trading): `density` is read by every `DataTable` ("comfortable" makes all rows 44 px;
+tables with row actions are comfortable anyway). The two defaults only pre-fill a new
+order ticket (a prefilled price from another screen switches a type without a limit
+price to `LIMIT`); every draft still goes through `validate_order` / `preview_batch`, and
+Rust is authoritative. `update_settings` rejects `OTHER` / unknown values (`validation`).
 
 `safetyTourSeen` (P7-03) only decides whether the safety tour (UI_SPEC §6.4) opens by
 itself once the session is `connected`; the UI sets it to `true` when the tour is
@@ -596,7 +623,8 @@ no icon; closing behaves as before. `update_settings` creates or removes the ico
 once.
 
 ### `commands/updates.rs` (task P7-01; prod build only)
-`check_for_update() → UpdateCheck`, `install_update(version: string) → void`.
+`check_for_update() → UpdateCheck`, `install_update(version: string) → void`,
+`get_available_update() → UpdateCheck | null` (P8-04).
 
 ```ts
 type UpdateCheck = {
@@ -619,9 +647,20 @@ type UpdateCheck = {
 - A prod build whose `pubkey` is still the placeholder `REPLACE_WITH_UPDATER_PUBKEY`
   rejects `check_for_update` with `blocked` "Updates aren't set up in this build.
   Download new versions from GitHub Releases."
-- Nothing checks or installs by itself: both are started by the user (Settings →
-  Updates). A failed check is `network` "Couldn't check for updates. Check your
+- Nothing installs by itself: installs are started by the user (Settings → Updates). A
+  failed `check_for_update` is `network` "Couldn't check for updates. Check your
   connection and try again."
+- **Launch check (P8-04, prod build only):** once per launch, in the background, Rust
+  runs the same check (`updater::startup_check`; skipped while the pubkey is the
+  placeholder). Any error (offline, GitHub down, bad `latest.json`) is only logged
+  (`tracing`, info level) and nothing is shown. A newer version is remembered exactly like
+  a manual check's (so `install_update(version)` accepts it) and emitted to the main
+  window as `update-available`. It never downloads or installs. Mock/dev builds never
+  check.
+- `get_available_update()`: the newer version the last check (launch or manual) offered,
+  or `null` (no update, no check yet, the last check found nothing, or mock/dev build). No
+  network call, never errors. The UI reads it once at start (the event may fire before
+  the webview listens) and keeps it in the query cache with the event.
 - `install_update(version)` installs only the version the last `check_for_update`
   offered (else `blocked` "Check for updates first."); a second call while one runs is
   `blocked` "The update is already being installed." Steps (`updater::install`):
@@ -660,6 +699,7 @@ Payloads use camelCase for our wrapper fields; embedded API objects keep snake_c
 | `rate-limited` | `{ until: string }` | client | Banner. |
 | `alert-fired` | `{ alertId: string; message: string; at: string }` | alerts engine (main window only; after `last_fired_at` is written) | Highlight row, live region, refetch `["alerts"]`. (OS notification is sent from Rust.) |
 | `preview-invalidated` | `{ token: string; reason: 'expired'\|'edited' }` | safety/ timer | Disable Submit, show "Preview expired. Preview again." |
+| `update-available` | `UpdateCheck` (`available: true`) | launch update check (P8-04; prod build only; main window) | Set `['update','available']`; the status bar shows "Update available" (UI_SPEC §4). Never installs. |
 
 `omni-response` details (as built, Phase 4): emitted to the `main` window only.
 `accountId` is the account the response was sent for; the UI ignores events for any other
@@ -685,7 +725,7 @@ hook in `src/lib/events.ts`).
 `src-tauri/capabilities/main.json` (window label `main`): core defaults, `dialog` is
 **not** granted to the webview (dialogs are raised from Rust only), `notification`
 not granted to the webview either, nor `opener` (news links are opened from Rust by
-`open_news_link`, P6-02), nor `updater` (prod build; used from Rust by
+`open_news_link`, P6-02, and the logs folder by `open_logs_folder`, P8-03), nor `updater` (prod build; used from Rust by
 `check_for_update` / `install_update`, P7-01; there is no `process` plugin), plus `allow-<command>` for every command above.
 As built (P5-04): "core defaults" is the list of `core:default`'s sets **minus
 `core:tray:default`** (`core:path`, `event`, `window`, `webview`, `app`, `image`,

@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { LastUpdated } from "../../components";
 import { useTauriEvent } from "../../lib/events";
 import { daysUntil } from "../../lib/format";
@@ -11,7 +11,8 @@ import {
 } from "./pollerStatus";
 import { useSessionStore } from "./sessionStore";
 
-export function StatusBar() {
+/** `notice`: optional right-side notice, e.g. "Update available" (P8-04, from the shell). */
+export function StatusBar({ notice }: { notice?: ReactNode } = {}) {
   const session = useSessionStore((s) => s.session);
   const buildInfo = useSessionStore((s) => s.buildInfo);
 
@@ -79,6 +80,7 @@ export function StatusBar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-3">
+        {notice}
         {expiryDays !== null && (
           <span className={expirySoon ? "font-medium text-live" : "text-muted"}>
             Key expires in {expiryDays} {expiryDays === 1 ? "day" : "days"}
