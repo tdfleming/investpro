@@ -214,7 +214,7 @@ describe("SearchBox", () => {
   it("shows the error with request ID and retries", async () => {
     search.mockRejectedValueOnce({
       kind: "rate_limited",
-      message: "ClearStreet is rate limiting requests. Updates are slowed down.",
+      message: "ClearStreet is rate limiting requests. Wait a moment, then try again.",
       requestId: "rid-9",
     });
     search.mockResolvedValueOnce([AAPL]);

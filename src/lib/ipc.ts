@@ -1,6 +1,7 @@
 // Typed wrappers for every Tauri command (docs/IPC.md). Components never call invoke()
 // directly; they import from here.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { toAppError } from "./errors";
 import type {
   Account,
   AccountBalances,
@@ -53,6 +54,16 @@ import type {
   ResearchKind,
   ResearchPage,
 } from "./types";
+
+/**
+ * `invoke` whose rejection is always a displayable AppError (src/lib/errors.ts), so no
+ * caller ever shows a raw rejection.
+ */
+function invoke<T>(cmd: string, ...args: [InvokeArgs?]): Promise<T> {
+  return Promise.resolve(tauriInvoke<T>(cmd, ...args)).catch((e: unknown) => {
+    throw toAppError(e);
+  });
+}
 
 export type BuildInfo = {
   version: string;

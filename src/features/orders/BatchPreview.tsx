@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Callout, Card, EmptyState } from "../../components";
+import { errorTone } from "../../lib/errors";
 import { useTauriEvent } from "../../lib/events";
 import { fmtClientId, fmtMoney } from "../../lib/format";
 import { getLiveTrading, submitBatch } from "../../lib/ipc";
@@ -174,7 +175,8 @@ function SubmitOutcome({ result }: { result: SubmitResult }) {
         <Callout tone="live" title={`Outcome unknown for ${result.unknown.length} order(s).`}>
           <span>
             The submit timed out. The app is looking these up by client ID and never resubmits on
-            its own.
+            its own. They show as UNKNOWN in the order list until found; check there before sending
+            anything again.
           </span>
           <ul className="flex flex-col gap-0.5">
             {result.unknown.map((u) => (
@@ -331,7 +333,7 @@ export function BatchPreview() {
         )}
 
         {error && (
-          <Callout tone="loss" role="alert">
+          <Callout tone={errorTone(error)} role="alert">
             <span>{error.message}</span>
             {error.requestId && (
               <span className="text-[12px]">

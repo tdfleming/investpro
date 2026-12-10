@@ -241,7 +241,7 @@ describe("Replace", () => {
       after: "b",
     });
     const message =
-      "ClearStreet didn't confirm the replace. The order now shows as NEW. Nothing was retried.";
+      "ClearStreet didn't confirm the replace. The order now shows as NEW. Nothing was retried. Check the order list for the final status.";
     vi.mocked(ipc.submitReplace).mockRejectedValue({ kind: "outcome_unknown", message });
     await setup([order()]);
     await user.click(screen.getByRole("button", { name: /^Replace BUY/ }));
@@ -249,7 +249,9 @@ describe("Replace", () => {
     const submit = await screen.findByRole("button", { name: "Replace order…" });
     await waitFor(() => expect(submit).toBeEnabled());
     await user.click(submit);
-    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(message);
+    expect(alert).toHaveAttribute("data-tone", "live");
     expect(screen.queryByRole("button", { name: "Replace order…" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Preview replace" })).toBeInTheDocument();
     expect(ipc.submitReplace).toHaveBeenCalledTimes(1);

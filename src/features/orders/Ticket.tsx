@@ -34,6 +34,7 @@ import {
   TextInput,
   type SelectOption,
 } from "../../components";
+import { errorTone } from "../../lib/errors";
 import { balancesKey } from "../../lib/events";
 import { fmtQty } from "../../lib/format";
 import { getBalances, getInstrument, previewBatch, validateOrder } from "../../lib/ipc";
@@ -780,7 +781,7 @@ export function Ticket() {
         )}
 
         {actionError && (
-          <Callout tone="loss" role="alert">
+          <Callout tone={errorTone(actionError)} role="alert">
             <span>{actionError.message}</span>
             {actionError.requestId && (
               <span className="text-[12px]">
