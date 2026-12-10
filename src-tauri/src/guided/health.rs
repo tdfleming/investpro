@@ -9,6 +9,7 @@
 //! nothing here touches an order.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -22,7 +23,7 @@ use crate::commands::accounts::{fetch_balances, fetch_positions};
 use crate::db::{self, Db, UnknownState};
 use crate::error::AppError;
 use crate::guided::plan::{self, PlanInput, PlanNumbers};
-use crate::learn::{BroadFundEntry, BroadFunds};
+use crate::learn::{BroadFundEntry, BroadFundList, BroadFunds};
 use crate::session::expiry_warning_days;
 
 /// A holding whose price moved this much (either way, percent of the last close) since
@@ -152,6 +153,9 @@ pub struct HealthInputs<'a> {
     /// `None`: the holdings couldn't be read (or practice money, until N2's paper engine).
     pub holdings: Option<Holdings<'a>>,
     pub core_funds: &'a [BroadFundEntry],
+    /// Every id lookup of the broad-fund list finished ([`BroadFunds::list_with_status`]).
+    /// When `false`, see [`is_unclassified`].
+    pub core_funds_complete: bool,
     /// Orders whose submit result isn't confirmed (`checking` / `not_found`).
     pub unknown_orders: usize,
     pub key_expires_at: Option<DateTime<Utc>>,
@@ -165,6 +169,19 @@ pub fn is_core(p: &Position, core_funds: &[BroadFundEntry]) -> bool {
     core_funds.iter().any(|f| {
         f.symbol == p.symbol && f.instrument_id.as_deref() == Some(p.instrument_id.as_str())
     })
+}
+
+/// While the broad-fund list is incomplete (some id lookups didn't finish), a position
+/// whose symbol is on the list but whose id isn't known yet may well be the listed fund.
+/// It is neither core nor a company: plan health doesn't apply company rules to it and
+/// reports the mix (and so the status) as `unknown` rather than call a core fund a
+/// concentrated company (the less alarming of the correct answers).
+pub fn is_unclassified(p: &Position, core_funds: &[BroadFundEntry], complete: bool) -> bool {
+    !complete
+        && !is_core(p, core_funds)
+        && core_funds
+            .iter()
+            .any(|f| f.symbol == p.symbol && f.instrument_id.is_none())
 }
 
 /// Percent with one decimal for figures: "14.2", "10", "-6.1" (never "-0").
@@ -225,8 +242,11 @@ fn drift_severity(gap: Decimal, band: Decimal) -> Option<Severity> {
 /// - `history_short`: fewer than [`HISTORY_SHORT_DAYS`] local closes → info.
 /// - `unknown_order`, `key_expiring` (within 7 days, as the session warning) → warn.
 ///
-/// Status: no accepted plan → `no_plan`; holdings unreadable or portfolio value ≤ 0 →
-/// `unknown`; any warn → `needs_attention`; an info drift/cash reason → `slightly_off`;
+/// - While the broad-fund list is incomplete, a holding [`is_unclassified`] is left out of
+///   the company rules, and the mix (with drift and cash reasons) is not computed.
+///
+/// Status: no accepted plan → `no_plan`; holdings unreadable, portfolio value ≤ 0 or an
+/// unclassified holding → `unknown`; any warn → `needs_attention`; an info drift/cash reason → `slightly_off`;
 /// else `on_track`. Reasons: warn before info, then by kind importance.
 pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
     let numbers = inp.plan.map(PlanNumbers::from_plan).transpose()?;
@@ -254,14 +274,19 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
         && h.balances.equity > Decimal::ZERO
     {
         let value = h.balances.equity;
+        let unclassified =
+            |p: &Position| is_unclassified(p, inp.core_funds, inp.core_funds_complete);
         let mut core = Decimal::ZERO;
         let mut companies = Decimal::ZERO;
+        let mut any_unclassified = false;
         for p in h.positions {
             if p.instrument_type == SecurityType::Cash {
                 continue;
             }
             if is_core(p, inp.core_funds) {
                 core += p.market_value;
+            } else if unclassified(p) {
+                any_unclassified = true;
             } else {
                 companies += p.market_value;
             }
@@ -272,11 +297,14 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
             pct_of(companies, value),
             pct_of(cash, value),
         );
-        mix = Some(HealthMix {
-            core_pct: pct1(core_pct),
-            companies_pct: pct1(companies_pct),
-            cash_pct: pct1(cash_pct),
-        });
+        // An unclassified holding makes the split unknown: no mix, no drift.
+        if !any_unclassified {
+            mix = Some(HealthMix {
+                core_pct: pct1(core_pct),
+                companies_pct: pct1(companies_pct),
+                cash_pct: pct1(cash_pct),
+            });
+        }
 
         // Companies over the limit, biggest first.
         let (limit, ceiling) = numbers
@@ -286,7 +314,9 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
             .positions
             .iter()
             .filter(|p| {
-                p.instrument_type == SecurityType::CommonStock && !is_core(p, inp.core_funds)
+                p.instrument_type == SecurityType::CommonStock
+                    && !is_core(p, inp.core_funds)
+                    && !unclassified(p)
             })
             .map(|p| (p, pct_of(p.market_value, value)))
             .filter(|(_, w)| *w > limit)
@@ -305,7 +335,7 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
             ));
         }
 
-        if let Some(n) = numbers {
+        if let Some(n) = numbers.filter(|_| !any_unclassified) {
             let band = n.drift_band_pct;
             for (bucket, now, target) in [
                 ("core", core_pct, n.core_pct),
@@ -529,6 +559,8 @@ pub struct HealthService {
     key_expiry: KeyExpiry,
     selected: SelectedAccount,
     monitor: HealthMonitor,
+    /// An [`Self::after_poll`] is computing.
+    poll_in_flight: AtomicBool,
 }
 
 impl HealthService {
@@ -548,6 +580,7 @@ impl HealthService {
             key_expiry,
             selected,
             monitor: HealthMonitor::new(),
+            poll_in_flight: AtomicBool::new(false),
         }
     }
 
@@ -570,8 +603,11 @@ impl HealthService {
         now: DateTime<Utc>,
     ) -> Result<PlanHealth, AppError> {
         let core_funds = match &portfolio {
-            Some(_) => self.broad_funds.list(self.api.as_ref()).await?,
-            None => Vec::new(),
+            Some(_) => self.broad_funds.list_with_status(self.api.as_ref()).await?,
+            None => BroadFundList {
+                entries: Vec::new(),
+                complete: true,
+            },
         };
         let ids: Vec<String> = portfolio
             .as_ref()
@@ -597,7 +633,8 @@ impl HealthService {
                 balances,
                 positions,
             }),
-            core_funds: &core_funds,
+            core_funds: &core_funds.entries,
+            core_funds_complete: core_funds.complete,
             unknown_orders: facts.unknown_orders,
             key_expires_at: (self.key_expiry)(),
             history_days: &facts.history_days,
@@ -660,14 +697,43 @@ impl HealthService {
         positions: Vec<Position>,
         now: DateTime<Utc>,
     ) -> Result<Option<PlanHealth>, AppError> {
+        // One at a time: a poll that lands while the previous one is still computing (slow
+        // broad-fund lookups) is skipped, so tasks can't pile up. The next poll catches up.
+        let Some(_running) = PollGuard::try_begin(&self.poll_in_flight) else {
+            return Ok(None);
+        };
+        let still_current =
+            || (self.money)() == Money::Real && (self.selected)() == Some(account_id);
         let local = self.local().await?;
-        if local.money != Money::Real || (self.selected)() != Some(account_id) {
+        if local.money != Money::Real || !still_current() {
             return Ok(None);
         }
         let h = self
             .compute_with(local, Some(account_id), Some((balances, positions)), now)
             .await?;
+        // The money or the account may have changed while it computed (the mode change
+        // already emitted the health for the new money): drop the stale result.
+        if !still_current() {
+            return Ok(None);
+        }
         Ok(self.monitor.observe(&h).then_some(h))
+    }
+}
+
+/// Marks a poll-path computation as running; cleared on drop (also on error or cancel).
+struct PollGuard<'a>(&'a AtomicBool);
+
+impl<'a> PollGuard<'a> {
+    fn try_begin(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| PollGuard(flag))
+    }
+}
+
+impl Drop for PollGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -747,6 +813,8 @@ mod tests {
         history: Option<BTreeMap<String, usize>>,
         unknown_orders: usize,
         key_expires_at: Option<DateTime<Utc>>,
+        /// `None`: [`core_funds`], complete.
+        funds: Option<(Vec<BroadFundEntry>, bool)>,
     }
 
     impl Case {
@@ -758,11 +826,12 @@ mod tests {
                 history: None,
                 unknown_orders: 0,
                 key_expires_at: None,
+                funds: None,
             }
         }
 
         fn run(&self) -> PlanHealth {
-            let funds = core_funds();
+            let (funds, complete) = self.funds.clone().unwrap_or((core_funds(), true));
             let history = self
                 .history
                 .clone()
@@ -776,6 +845,7 @@ mod tests {
                     positions: &self.positions,
                 }),
                 core_funds: &funds,
+                core_funds_complete: complete,
                 unknown_orders: self.unknown_orders,
                 key_expires_at: self.key_expires_at,
                 history_days: &history,
@@ -799,6 +869,50 @@ mod tests {
 
     fn kinds(h: &PlanHealth) -> Vec<ReasonKind> {
         h.reasons.iter().map(|r| r.kind).collect()
+    }
+
+    /// VTI on the list, its id not resolved yet.
+    fn unresolved_vti() -> Vec<BroadFundEntry> {
+        vec![BroadFundEntry {
+            instrument_id: None,
+            ..core_funds()[0].clone()
+        }]
+    }
+
+    #[test]
+    fn incomplete_fund_list_leaves_listed_symbols_unclassified() {
+        // VTI is 70 % of the portfolio; with an incomplete list it must not be called a
+        // company over the limit. The mix is unknown, so the status is too.
+        let mut c = on_plan();
+        c.funds = Some((unresolved_vti(), false));
+        let h = c.run();
+        assert_eq!(h.status, HealthStatus::Unknown);
+        assert_eq!(h.mix, None);
+        assert!(!kinds(&h).contains(&ReasonKind::PositionOverLimit), "{h:?}");
+        assert!(!kinds(&h).contains(&ReasonKind::Drift));
+
+        // Other companies are still checked.
+        let mut c = Case::new(
+            "100000",
+            vec![pos("VTI", VTI_ID, "50000"), pos("AAPL", AAPL_ID, "40000")],
+        );
+        c.funds = Some((unresolved_vti(), false));
+        let h = c.run();
+        assert_eq!(h.status, HealthStatus::Unknown);
+        assert_eq!(kinds(&h), vec![ReasonKind::PositionOverLimit]);
+        assert_eq!(h.reasons[0].symbol.as_deref(), Some("AAPL"));
+
+        // Nothing held is on the list: the incomplete list doesn't matter.
+        let mut c = Case::new("100000", vec![pos("AAPL", AAPL_ID, "5000")]);
+        c.plan = Some(plan("0", "10", "90"));
+        c.funds = Some((unresolved_vti(), false));
+        assert_eq!(c.run().status, HealthStatus::OnTrack);
+
+        // A complete list whose VTI didn't resolve (unknown at ClearStreet): a company,
+        // as before.
+        let mut c = on_plan();
+        c.funds = Some((unresolved_vti(), true));
+        assert!(kinds(&c.run()).contains(&ReasonKind::PositionOverLimit));
     }
 
     #[test]
@@ -1174,7 +1288,7 @@ mod tests {
         let h = service.current(now()).await.expect("health");
         assert_eq!((h.money, h.status), (Money::Practice, HealthStatus::NoPlan));
         let draft = plan::save_draft(&store, &plan("60", "30", "10"), now()).expect("draft");
-        plan::accept(&store, draft.version, now()).expect("accept");
+        plan::accept(&store, draft.version, &draft.created_at, now()).expect("accept");
         let h = service.current(now()).await.expect("health");
         assert_eq!(
             (h.money, h.status),
@@ -1196,6 +1310,68 @@ mod tests {
                 .all(|c| c.method == reqwest::Method::GET && !c.guarded),
             "read-only"
         );
+    }
+
+    #[tokio::test]
+    async fn after_poll_skips_while_one_is_in_flight_and_drops_stale_money() {
+        use std::sync::atomic::AtomicUsize;
+
+        use crate::testing::fake_api::FakeApi;
+
+        let store = Arc::new(Db::open_in_memory().expect("db"));
+        let balances = balances("100000");
+        // Real for the first two reads of the money (start of the poll), then the user
+        // switches to Practice while the health is being computed.
+        let reads = Arc::new(AtomicUsize::new(0));
+        let r = reads.clone();
+        let service = HealthService::new(
+            store,
+            Arc::new(FakeApi::new()),
+            Arc::new(BroadFunds::new()),
+            Arc::new(move || {
+                if r.fetch_add(1, Ordering::SeqCst) < 2 {
+                    Money::Real
+                } else {
+                    Money::Practice
+                }
+            }),
+            Arc::new(|| None),
+            Arc::new(|| Some(19816)),
+        );
+        let stale = service
+            .after_poll(19816, balances.clone(), vec![], now())
+            .await
+            .expect("poll");
+        assert_eq!(
+            stale, None,
+            "computed for real money, but money is now practice"
+        );
+        assert!(
+            reads.load(Ordering::SeqCst) >= 3,
+            "money re-read before emitting"
+        );
+
+        // A second poll while one is computing is skipped (no task pile-up).
+        reads.store(0, Ordering::SeqCst);
+        service.poll_in_flight.store(true, Ordering::SeqCst);
+        let skipped = service
+            .after_poll(19816, balances.clone(), vec![], now())
+            .await
+            .expect("poll");
+        assert_eq!(skipped, None);
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "skipped before any work");
+        service.poll_in_flight.store(false, Ordering::SeqCst);
+        // Free again: computes (money reads Real twice, then Practice → stale again, but
+        // the guard was released after the first poll).
+        let _ = service
+            .after_poll(19816, balances, vec![], now())
+            .await
+            .expect("poll");
+        assert!(
+            !service.poll_in_flight.load(Ordering::SeqCst),
+            "guard released"
+        );
+        assert!(reads.load(Ordering::SeqCst) >= 1);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import { getBorrowRate, getInstrument } from "../../lib/ipc";
 import { hasModifier, isTypingTarget, modalOpen } from "../../lib/keyboard";
 import { toAppError, type Instrument, type Side } from "../../lib/types";
 import { useTicketStore } from "../orders/useTicketStore";
+import { useMode } from "../shell/modeStore";
 import { InstrumentTabs } from "../research/InstrumentTabs";
 import { researchPath } from "../research/paths";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
@@ -136,6 +137,9 @@ function Actions({ inst }: { inst: Instrument }) {
   const navigate = useNavigate();
   const isOption = inst.instrument_type === "OPTION";
   const openTicket = useTicketStore((s) => s.openTicket);
+  // Guided mode has no Pro order ticket: Buy / Sell and B / S are off until the Guided trade
+  // screen (N3), so no draft lands in the ticket store from here.
+  const tradable = useMode() === "pro";
   // Opens the order ticket pre-filled (UI_SPEC §5.5). Nothing is sent from here.
   const trade = (side: Side) => {
     openTicket({ symbol: inst.symbol, instrumentId: inst.id, instrument: inst, side });
@@ -144,6 +148,7 @@ function Actions({ inst }: { inst: Instrument }) {
   // UI_SPEC §8: B / S open the ticket as Buy / Sell, only when focus is not in an input.
   // Same as clicking the buttons: it only opens the ticket; nothing is sent.
   useEffect(() => {
+    if (!tradable) return;
     function onKey(e: KeyboardEvent) {
       if (e.defaultPrevented || e.repeat || hasModifier(e)) return;
       if (isTypingTarget(e.target) || modalOpen()) return;
@@ -160,15 +165,19 @@ function Actions({ inst }: { inst: Instrument }) {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [inst, openTicket, navigate]);
+  }, [inst, openTicket, navigate, tradable]);
   return (
     <div className="flex flex-wrap gap-2">
-      <Button aria-keyshortcuts="B" onClick={() => trade("BUY")}>
-        Buy
-      </Button>
-      <Button aria-keyshortcuts="S" onClick={() => trade("SELL")}>
-        Sell
-      </Button>
+      {tradable && (
+        <>
+          <Button aria-keyshortcuts="B" onClick={() => trade("BUY")}>
+            Buy
+          </Button>
+          <Button aria-keyshortcuts="S" onClick={() => trade("SELL")}>
+            Sell
+          </Button>
+        </>
+      )}
       <AddToWatchlist instrumentId={inst.id} />
       <OpenChartButton inst={inst} />
       {!isOption && (

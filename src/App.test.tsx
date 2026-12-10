@@ -9,6 +9,8 @@ import { useSessionStore } from "./features/shell/sessionStore";
 import * as ipc from "./lib/ipc";
 import { createQueryClient } from "./lib/queryClient";
 import type { AccountBalances, SessionState } from "./lib/types";
+import { PRO_MODE_STATE } from "./test/modeState";
+import { useModeStore } from "./features/shell/modeStore";
 
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
 
@@ -41,6 +43,7 @@ vi.mock("./lib/ipc", () => ({
   getLiveTrading: vi.fn(() => Promise.resolve(false)),
   setLiveTrading: vi.fn(),
   getAvailableUpdate: vi.fn(() => Promise.resolve(null)),
+  modeGet: vi.fn(),
 }));
 
 const MOCK_BALANCES: AccountBalances = {
@@ -87,6 +90,8 @@ describe("App session routing and screens", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useSessionStore.getState().reset();
+    // Rust's answer to `mode_get` for these Pro-screen tests (the shared setup default).
+    vi.mocked(ipc.modeGet).mockResolvedValue(PRO_MODE_STATE);
     // Dashboard sections other than balances (P1-04) default to empty data.
     vi.mocked(ipc.getPositions).mockResolvedValue([]);
     vi.mocked(ipc.getPortfolioHistory).mockResolvedValue([]);
@@ -173,6 +178,30 @@ describe("App session routing and screens", () => {
     expect(qc.getQueryCache().findAll({ queryKey: ["omni"] })).toHaveLength(0);
     expect(qc.getQueryData(["unrelated"])).toBe(1);
     expect(useOmniStore.getState()).toMatchObject({ open: false, threadId: null });
+  });
+
+  it("fails closed when mode_get fails: an error with Retry, never the Pro shell", async () => {
+    const user = userEvent.setup();
+    useModeStore.getState().reset();
+    vi.mocked(ipc.getSessionState).mockResolvedValue({
+      state: "connected",
+      host: "localhost:4011",
+      build: "mock",
+      accountIds: [19816],
+      selectedAccountId: 19816,
+    });
+    vi.mocked(ipc.getBalances).mockResolvedValue(MOCK_BALANCES);
+    vi.mocked(ipc.modeGet).mockRejectedValueOnce({ kind: "internal", message: "x" });
+    renderApp("/portfolio");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't read your mode (Guided or Pro). Try again.",
+    );
+    expect(screen.queryByRole("heading", { name: "Portfolio" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Primary" })).not.toBeInTheDocument();
+    // Retry reads it again; Rust says Pro now.
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "Portfolio" })).toBeInTheDocument();
+    expect(ipc.modeGet).toHaveBeenCalledTimes(2);
   });
 
   it("skips Connect when already connected on startup", async () => {

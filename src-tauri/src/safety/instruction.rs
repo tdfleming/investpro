@@ -1270,6 +1270,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn n9_practice_blocks_option_instruction() {
+        use crate::mode::Money;
+        use crate::safety::money::PRACTICE_MONEY_MESSAGE;
+        let h = Harness::new(held("2"), true).await;
+        h.live.money_gate().set(Money::Practice);
+        let dialog = yes();
+        let err = h
+            .submit(dialog.clone(), &req("EXERCISE", "1"))
+            .await
+            .expect_err("practice");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.calls().is_empty(), "nothing read or sent");
+        assert!(h.rows().is_empty());
+    }
+
+    #[tokio::test]
     async fn s4_instruction_dialog_copy_and_confirm() {
         let h = Harness::new(held("3"), true).await;
         let dialog = yes();

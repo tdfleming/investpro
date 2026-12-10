@@ -260,7 +260,7 @@ describe("Welcome step 3: My plan", () => {
     await toStep3(user);
     await user.click(screen.getByRole("button", { name: "Accept plan" }));
     await waitFor(() => expect(where()).toHaveTextContent("/today"));
-    expect(ipc.planAccept).toHaveBeenCalledWith(1);
+    expect(ipc.planAccept).toHaveBeenCalledWith(1, "2026-12-10T15:00:00Z");
   });
 
   it("Skip for now goes to Today without saving a plan", async () => {

@@ -54,6 +54,7 @@ const GUIDED_REAL: ModeState = {
   money: "real",
   canTurnOnPro: false,
   proBlockers: ["plan_not_accepted", "check_not_passed"],
+  epoch: 0,
 };
 
 const FUNDS: BroadFund[] = [
@@ -169,8 +170,10 @@ function connect() {
   });
 }
 
+const currentMoney = () => useModeStore.getState().state?.money;
+
 function LiveUpdates() {
-  usePlanHealthUpdates();
+  usePlanHealthUpdates(currentMoney);
   return null;
 }
 
@@ -466,6 +469,19 @@ describe("TodayPage", () => {
     ).toBeInTheDocument();
     // Orders isn't a Guided screen: the unknown-order line has no Review button.
     expect(within(attention).getAllByRole("button", { name: /^Review: / })).toHaveLength(2);
+  });
+
+  it("drops a plan-health event for the other money (computed before a switch)", async () => {
+    happyPath();
+    renderPage();
+    expect(await screen.findByTestId("health-title")).toHaveTextContent("Needs your attention");
+    // Guided Real is shown; a stale practice payload arrives.
+    act(() => {
+      listeners.get("plan-health")?.({
+        payload: health({ status: "on_track", reasons: [], money: "practice" }),
+      });
+    });
+    expect(screen.getByTestId("health-title")).toHaveTextContent("Needs your attention");
   });
 
   it("practice money: never reads or shows the real account's holdings", async () => {

@@ -31,13 +31,26 @@ export function usePlanCurrent() {
   return useQuery({ queryKey: planCurrentKey, queryFn: planGet });
 }
 
-/** The shipped broad-fund list: static for the run. */
+/** How often the broad-fund list is re-read while some ids are still unresolved. */
+export const BROAD_FUNDS_RETRY_MS = 5 * 60_000;
+
+/**
+ * The shipped broad-fund list. Static once every id resolved; while any `instrumentId` is
+ * null (Rust couldn't finish the lookups yet, or the symbol is unknown) it is re-read every
+ * 5 minutes, matching Rust's retry floor.
+ */
 export function useBroadFunds() {
   return useQuery({
     queryKey: broadFundsKey,
     queryFn: guidedBroadFunds,
     staleTime: Infinity,
+    refetchInterval: (query) => broadFundsRefetchInterval(query.state.data),
   });
+}
+
+/** Re-read every 5 minutes while any id is null; never once all resolved. */
+export function broadFundsRefetchInterval(funds: readonly BroadFund[] | undefined): number | false {
+  return funds?.some((f) => f.instrumentId === null) ? BROAD_FUNDS_RETRY_MS : false;
 }
 
 /** Same rule as Rust's core bucket: exact symbol and resolved instrument id. */

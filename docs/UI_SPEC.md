@@ -1393,8 +1393,10 @@ paths redirect here), `/discover`, `/holdings`, `/trade`, `/trade/:instrumentId`
 As built (N1-07): mode state lives in `src/features/shell/modeStore.ts` (Zustand,
 `useModeSync()` in `SessionBootstrap` reads `mode_get` on launch and applies every
 `mode-changed`: swap nav, `navigate('/today' | '/portfolio', {replace})`). The app shows
-"Starting InvestPro…" until `mode_get` answers; if it fails the UI behaves as Pro (Rust
-still enforces every Guided rule). Routes are in `src/routes.tsx`: in Guided the Pro paths
+"Starting InvestPro…" until `mode_get` answers. If it fails the UI fails closed (review fix
+M1): never the Pro shell, but an alert "Couldn't read your mode (Guided or Pro). Try again."
+with a "Retry" button (`retryMode()`). Replies carry `epoch`; the store ignores any reply
+older than the state it holds, and a `mode-changed` clears order-ticket drafts. Routes are in `src/routes.tsx`: in Guided the Pro paths
 are simply not declared (catch-all → `/today`); in Pro the Guided paths fall to the
 existing catch-all (`/portfolio`). `/practice` redirects to `/today` with real money.
 `/today` (N1-09), `/plan` and `/welcome` (N1-08) are built. Screens later tasks build
@@ -1499,7 +1501,9 @@ colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" u
 
 - `/holdings`: the Today holdings table (§10.3) full height, plus a "Mix" card (current vs
   target bars) and "Rebalance…" (coach, §10.9 proposals).
-- `/instrument/:id` in Guided mode keeps the quote block and chart button (§5.5) and adds,
+- `/instrument/:id` in Guided mode keeps the quote block and chart button (§5.5) but hides
+  Buy / Sell, and the B / S shortcuts do nothing (no order-ticket draft is created; the
+  Guided trade flow is §10.6, N3). Every `mode-changed` clears the order-ticket drafts. It adds,
   above them:
   - **"In plain English"** card (coach `coach_company_summary`): sections "What it does",
     "How it makes money", "Biggest risks" (3), "Recent results", "Price compared with
@@ -1681,8 +1685,10 @@ Your Anthropic bill is the final word."
 **Settings → card "Mode"** (first card in Guided mode, before Safety): "You're in Guided
 mode with {practice|real} money." Buttons: "Use real money…" / "Use practice money",
 "Turn on Pro mode…" (disabled with the blocker text "Accept your plan first." / "Pass the
-Pro mode check first." + "Take the check"). In Pro mode the card reads "You're in Pro
-mode." + "Back to Guided mode" (no dialog).
+Pro mode check first." + "Take the check"). Once Pro was unlocked (`proUnlockedAt` set; free
+switching, user decision 2026-12-10) the blockers and the check are gone and the card
+shows a plain "Switch to Pro mode" button (still the native dialog). In Pro mode the card
+reads "You're in Pro mode." + "Back to Guided mode" (no dialog).
 
 **Pro mode check** (`/settings/pro-check`, in-window): title "Pro mode check". Lead:
 "Pro mode has every order type and no Guided limits. Answer these to turn it on." Five
@@ -1710,8 +1716,10 @@ subtype is unknown, as in §6.3). The Pro check's five questions are in
 `src-tauri/resources/pro_check.json`. The Settings card and the check screen are N1-07.
 - **Turn on Pro mode** — Title `Turn on Pro mode?`, message `Pro mode shows every order
   type and turns off Guided limits: no checks against your plan, short selling and
-  options allowed where your account permits. Live trading will be turned off. You can go
-  back to Guided mode with one click.`, buttons `Stay in Guided` / `Turn on Pro mode`.
+  options allowed where your account permits. Pro mode uses real money in account
+  {Margin|Cash} ••••{last4}. Live trading will be turned off. You can go back to Guided
+  mode with one click.` (just `••••{last4}` when the subtype is unknown; no selected
+  account → `not_connected`, no dialog; user decision 2026-12-10), buttons `Stay in Guided` / `Turn on Pro mode`.
 - **Use real money** — Title `Use real money?`, message `Trades will go to ClearStreet
   and use real money from account {Margin|Cash} ••••{last4}. Guided limits still apply and
   every order needs its own confirmation.`, buttons `Keep practising` / `Use real money`.

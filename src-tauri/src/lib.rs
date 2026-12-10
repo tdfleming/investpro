@@ -95,6 +95,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    // Practice-money gate (SAFETY.md N-9): shared by the live switch and the preview store,
+    // closed (practice) until the mode service below loads the persisted money.
+    let money_gate = Arc::new(safety::money::MoneyGate::closed());
+
     // Live trading: off at every start, memory only (SAFETY.md S-3, §7).
     let live_handle = handle.clone();
     let audit_db = db.clone();
@@ -115,16 +119,20 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
         }),
+        money_gate.clone(),
     ));
 
     // Preview tokens (SAFETY.md S-6): expire after 60 s, on a newer preview, and on any
     // session change away from the account.
     let preview_handle = handle.clone();
-    let previews = Arc::new(PreviewStore::new(Arc::new(move |event| {
-        if let Err(e) = preview_handle.emit("preview-invalidated", event) {
-            tracing::warn!(error = %e, "couldn't emit preview-invalidated");
-        }
-    })));
+    let previews = Arc::new(PreviewStore::new(
+        Arc::new(move |event| {
+            if let Err(e) = preview_handle.emit("preview-invalidated", event) {
+                tracing::warn!(error = %e, "couldn't emit preview-invalidated");
+            }
+        }),
+        money_gate,
+    ));
 
     let replaces = Arc::new(ReplaceStore::new());
 

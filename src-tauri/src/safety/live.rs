@@ -10,6 +10,8 @@
 //!   `session::apply_state_effects`; [`LiveTrading::force_off`] from the 401 hook).
 //! - Gated actions (P3-06 submit, option instructions) call [`LiveTrading::require_on_for`]
 //!   (or [`LiveTrading::require_on`]) before raising their own dialog. Cancels don't (S-2).
+//! - Practice money (N-9, [`MoneyGate`]): it can't be turned on, and every `require_on*`
+//!   is `blocked` with the practice message, also in the prechecks right before a send.
 //!
 //! Every change emits `live-trading-changed {on}` through the emitter and writes an
 //! `audit_log` row (`live_on`, `live_off`, `dialog_declined`) through the audit sink.
@@ -24,6 +26,7 @@ use crate::clearstreet::models::AccountSubtype;
 use crate::db::{AuditAction, AuditEntry};
 use crate::error::AppError;
 use crate::safety::dialog::ConfirmDialog;
+use crate::safety::money::MoneyGate;
 use crate::session::SessionState;
 
 /// Emits `live-trading-changed` with the new value. Must not call back into
@@ -140,17 +143,26 @@ pub struct LiveTrading {
     inner: Mutex<Inner>,
     emit: LiveEmitter,
     audit: LiveAuditSink,
+    /// Practice money (N-9): live trading can't be turned on and every `require_on*` is
+    /// `blocked` while closed. Shared with the [`PreviewStore`](super::preview::PreviewStore).
+    money: Arc<MoneyGate>,
 }
 
 impl LiveTrading {
     /// Always starts off (S-3). There is deliberately no way to construct it "on".
-    pub fn new(emit: LiveEmitter, audit: LiveAuditSink) -> Self {
+    pub fn new(emit: LiveEmitter, audit: LiveAuditSink, money: Arc<MoneyGate>) -> Self {
         Self {
             on: AtomicBool::new(false),
             inner: Mutex::new(Inner::default()),
             emit,
             audit,
+            money,
         }
+    }
+
+    /// The practice-money gate this switch checks (set by the mode service).
+    pub fn money_gate(&self) -> &Arc<MoneyGate> {
+        &self.money
     }
 
     /// The state is a few plain fields, so a panic elsewhere can't leave it inconsistent:
@@ -168,8 +180,10 @@ impl LiveTrading {
         self.lock().on_for
     }
 
-    /// `Ok` when live trading is on, else `blocked` "Turn on live trading to submit."
+    /// `Ok` when live trading is on, else `blocked` "Turn on live trading to submit." With
+    /// practice money it is always `blocked` with the practice message (N-9), checked first.
     pub fn require_on(&self) -> Result<(), AppError> {
+        self.money.require_real()?;
         if self.is_on() {
             Ok(())
         } else {
@@ -180,6 +194,7 @@ impl LiveTrading {
     /// Like [`Self::require_on`], and also requires it to be on for `account_id` (the
     /// account the gated action targets).
     pub fn require_on_for(&self, account_id: i64) -> Result<(), AppError> {
+        self.money.require_real()?;
         if self.lock().on_for == Some(account_id) {
             Ok(())
         } else {
@@ -279,6 +294,8 @@ impl LiveTrading {
     /// (or a key was pasted) while the dialog was open.
     fn turn_on(&self, account_id: i64, epochs: AskEpochs) -> Result<bool, AppError> {
         let mut inner = self.lock();
+        // Money switched to Practice while the dialog was open (N-9).
+        self.money.require_real()?;
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
         }
@@ -308,6 +325,7 @@ impl LiveTrading {
 
     /// Returns the guard and the current epochs (checked again by `turn_on`).
     fn start_asking(&self) -> Result<(AskingGuard<'_>, AskEpochs), AppError> {
+        self.money.require_real()?;
         let mut inner = self.lock();
         if inner.key_check {
             return Err(AppError::blocked(KEY_CHECK_MESSAGE));
@@ -371,6 +389,8 @@ pub async fn set_live_trading(
     if !on {
         return Ok(live.turn_off());
     }
+    // Practice money: never on (N-9), not even "already on".
+    live.money.require_real()?;
     if live.is_on() {
         return Ok(true);
     }
@@ -438,6 +458,8 @@ pub(crate) mod test_support {
                     .expect("lock")
                     .push((entry.action, entry.account_id, outcome))
             }),
+            // Real money: the S-tests exercise the gate as Pro / Guided Real.
+            Arc::new(MoneyGate::open()),
         ));
         (live, rec)
     }
@@ -547,6 +569,62 @@ mod tests {
             dialog.shown.lock().expect("lock").clone(),
             vec![("Turn on live trading?".to_string(), MESSAGE.to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn n9_practice_blocks_live_on() {
+        use crate::mode::Money;
+        use crate::safety::money::PRACTICE_MONEY_MESSAGE;
+        let (live, rec) = live();
+        live.observe_session(&connected(MARGIN.id));
+        live.money_gate().set(Money::Practice);
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = set_live_trading(&live, dialog.clone(), Some(MARGIN), true)
+            .await
+            .expect_err("practice");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(!live.is_on());
+        assert!(rec.emitted().is_empty());
+        // Turning off still works.
+        assert!(
+            !set_live_trading(&live, dialog.clone(), None, false)
+                .await
+                .expect("off")
+        );
+
+        // Money switched to Practice while the dialog was open: stays off.
+        live.money_gate().set(Money::Real);
+        struct PracticeThenConfirm(Arc<LiveTrading>);
+        impl ConfirmDialog for PracticeThenConfirm {
+            fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+                self.0.money_gate().set(Money::Practice);
+                true
+            }
+        }
+        let err = set_live_trading(
+            &live,
+            Arc::new(PracticeThenConfirm(live.clone())),
+            Some(MARGIN),
+            true,
+        )
+        .await
+        .expect_err("practice meanwhile");
+        assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(!live.is_on());
+
+        // Even if it were on, every gated check refuses with practice money.
+        live.money_gate().set(Money::Real);
+        turn_on(&live).await;
+        live.money_gate().set(Money::Practice);
+        assert_eq!(
+            live.require_on_for(MARGIN.id)
+                .expect_err("practice")
+                .message,
+            PRACTICE_MONEY_MESSAGE
+        );
+        assert!(live.require_on().is_err());
     }
 
     #[tokio::test]

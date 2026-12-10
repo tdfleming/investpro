@@ -44,15 +44,18 @@ pub async fn plan_save_draft(
 }
 
 /// Draft → accepted (previous accepted → superseded), then recomputes and emits
-/// `plan-health`. A failed recompute is logged; the plan is still accepted.
+/// `plan-health`. A failed recompute is logged; the plan is still accepted. `created_at`
+/// (`createdAt`) is the draft's timestamp as shown to the user: a draft saved again since
+/// is `blocked` "Your draft changed. Review it and accept again."
 #[tauri::command]
 pub async fn plan_accept(
     version: i64,
+    created_at: String,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PlanVersion, AppError> {
     let accepted = blocking(&state.db, move |db| {
-        plan::accept(db, version, chrono::Utc::now())
+        plan::accept(db, version, &created_at, chrono::Utc::now())
     })
     .await?;
     match state.plan_health.recompute(chrono::Utc::now()).await {

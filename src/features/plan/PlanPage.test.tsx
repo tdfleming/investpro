@@ -154,7 +154,7 @@ describe("PlanPage", () => {
     vi.mocked(ipc.planAccept).mockResolvedValue(version(3, "accepted"));
     renderPage();
     await user.click(await screen.findByRole("button", { name: "Accept plan" }));
-    await waitFor(() => expect(ipc.planAccept).toHaveBeenCalledWith(3));
+    await waitFor(() => expect(ipc.planAccept).toHaveBeenCalledWith(3, "2026-12-10T15:00:00Z"));
     // Untouched template keeps its source.
     expect(vi.mocked(ipc.planSaveDraft).mock.calls[0][0].source).toBe("template");
     expect(

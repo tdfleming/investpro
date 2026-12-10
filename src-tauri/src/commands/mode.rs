@@ -16,12 +16,30 @@ pub async fn mode_get(state: State<'_, AppState>) -> Result<ModeState, AppError>
     state.mode.state().await
 }
 
-/// Needs an accepted plan and a passed Pro check, then the native "Turn on Pro mode?"
-/// dialog (safe button → `cancelled_by_user`).
+/// The first unlock needs an accepted plan and a passed Pro check; then (and every later
+/// time) the native "Turn on Pro mode?" dialog naming the selected account (safe button →
+/// `cancelled_by_user`; no selected account → `not_connected`).
 #[tauri::command]
 pub async fn mode_set_pro(state: State<'_, AppState>) -> Result<ModeState, AppError> {
-    let account_id = state.session.selected_account_id();
-    state.mode.set_pro(state.dialog.clone(), account_id).await
+    let account = selected_account(&state.session);
+    let current_account = current_account_fn(&state);
+    state
+        .mode
+        .set_pro(state.dialog.clone(), account, &current_account)
+        .await
+}
+
+/// The selected account "now", for the re-check after a mode dialog closes. `None` while a
+/// pasted key is being validated.
+fn current_account_fn(state: &AppState) -> impl Fn() -> Option<i64> + Send + Sync + use<> {
+    let session = state.session.clone();
+    move || {
+        if session.is_validating() {
+            None
+        } else {
+            session.selected_account_id()
+        }
+    }
 }
 
 #[tauri::command]
@@ -31,16 +49,18 @@ pub async fn mode_set_guided(state: State<'_, AppState>) -> Result<ModeState, Ap
 }
 
 /// Guided only. `real` raises the native "Use real money?" dialog naming the selected
-/// account.
+/// account (still selected after the confirm button, else `blocked`).
 #[tauri::command]
 pub async fn mode_set_money(
     money: Money,
     state: State<'_, AppState>,
 ) -> Result<ModeState, AppError> {
     let account = selected_account(&state.session);
+    // Re-checked after the dialog: real money only for the account it named.
+    let current_account = current_account_fn(&state);
     state
         .mode
-        .set_money(money, state.dialog.clone(), account)
+        .set_money(money, state.dialog.clone(), account, &current_account)
         .await
 }
 
