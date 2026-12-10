@@ -502,17 +502,16 @@ Not drawn on the canvas; build them from the same components:
   columns BID, ASK, LAST, IV, DELTA, OI. ITM cells get `--s2` bg. Click a price → ticket.
   Held contracts show an "Instruction…" button (§5.7).
 
-  **Expiry picker: fix target (task N1-01).** As built, the expiries are a `Segmented`
-  at `size="sm"` (24 px buttons in a 28 px group, 12 px text) inside an `overflow-x-auto`
-  wrapper in `ChainPage.tsx`. With many expiries the horizontal scrollbar is drawn inside
-  that 28 px box (classic scrollbars on Windows/Linux, and macOS with a mouse attached),
-  so the row is too short and the date text is clipped. Target: the control row is a
-  **40 px form control** (§3 "Inputs 40 px"; `Segmented size="md"`: 36 px buttons, 14 px
-  text, in a 40 px group), the full label ("Jan 15, 2027") is never clipped or wrapped
-  (`white-space: nowrap`), the scroll wrapper doesn't shrink (`flex: none`) and keeps
-  room for its scrollbar below the buttons (`padding-bottom: 8px` plus `scrollbar-gutter:
-  stable`), so nothing overlaps the text at any window size from 1280 × 800 with 20+
-  expiries. Keyboard and `aria-pressed` behaviour unchanged.
+  **Expiry picker: as built (N1-01).** The expiries are a `Segmented` at `size="md"`
+  (36 px buttons, 14 px text, in a 40 px group: §3 "Inputs 40 px") inside a scroll wrapper
+  in `ChainPage.tsx` with `flex-none overflow-x-auto pb-2 [scrollbar-gutter:stable]`
+  (`flex: none`, `padding-bottom: 8px`, `scrollbar-gutter: stable`), so the row never
+  shrinks and a classic scrollbar (Windows/Linux, macOS with a mouse or "Show scroll bars:
+  Always") sits below the buttons instead of over them. Each label ("Jan 15, 2027") is a
+  `white-space: nowrap` span, so it is never clipped or wrapped; with many expiries the row
+  scrolls sideways. `Segmented` itself is unchanged; keyboard and `aria-pressed` behaviour
+  unchanged. (Before N1-01 it was `size="sm"`, 28 px, in a bare `overflow-x-auto` box whose
+  scrollbar covered the dates.)
 - **Research**: tabs Fundamentals, Income statement, Balance sheet, Cash flow, Analysts,
   Transcripts, Events, News. Statements as right-aligned mono tables by period.
 
