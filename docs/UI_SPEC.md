@@ -674,6 +674,19 @@ folder").
 **As built (P7-03)**: a "Safety" card first, with a "Show safety tour" button that
 re-opens the safety tour (§6.4).
 
+**As built (P7-01)**: an "Updates" card after Omni (part of "About"; logs folder still to
+come). Text `InvestPro {version} ({build} build)` (from `get_build_info`). Mock build: the
+muted line "Updates are only available in release builds." and no button. Prod build: a
+`Check for updates` button (label `Checking…` while it runs; nothing is checked
+automatically). Results in a `role="status"` area: "You're on the latest version.", or
+"InvestPro {version} is available." with the date (`YYYY-MM-DD`, muted) and the release
+notes as plain pre-wrapped text, then an `Install and restart…` button described by the
+hint "Installing turns live trading off and restarts InvestPro. It waits until no order
+change is being sent." While installing: "Downloading and installing. Confirm in the
+dialog." (both buttons disabled). The safe button in the native dialog shows the muted
+line "Cancelled. Nothing was installed."; any other error shows its message
+(`role="alert"`, loss colour).
+
 **As built (P5-03, P5-04)**: Notifications card with two checkboxes: "Show a desktop
 notification when an alert fires" (`notificationsAlerts`) and "Keep running in the tray
 when the window is closed" (`trayMode`) with the hint "Prices for your alerts and your
@@ -775,6 +788,13 @@ preview / replace card callout, row action error, cancel-all callout), never as
   account changed while a dialog was open or right before sending.
 - `Turn on live trading to submit.` — live trading went off before a submit/replace was
   sent (cancels never need it).
+
+**Install update** (`install_update`, task P7-01) — shown after the package is downloaded
+and verified. Title `Install InvestPro {version} and restart?`, message `Live trading will
+be turned off. InvestPro will close and open again on the new version. Orders already at
+ClearStreet are not changed.`, buttons `Not now` / `Install and restart`. Refusal
+(`blocked`, before the download and again after the dialog): `An order change or option
+instruction is still being sent. Wait for it to finish, then install the update.`
 
 **Delete watchlist** (`delete_watchlist`, task P2-04) — Title `Delete watchlist
 “{name}”?`, message `It has {n} symbol(s). Deleting it can't be undone.`, buttons

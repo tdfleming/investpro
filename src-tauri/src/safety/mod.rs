@@ -26,6 +26,13 @@ mod trading;
 
 use crate::error::AppError;
 
+/// True while any order submit, replace, cancel, cancel-all or option instruction request
+/// is being sent (read-only; `trading` counts its own sends). The updater (P7-01) refuses
+/// to install and restart while this is true. It changes nothing about the gate.
+pub fn order_changes_in_flight() -> bool {
+    trading::in_flight() > 0
+}
+
 /// A last check run by the HTTP client **immediately before** an order-changing request
 /// leaves the app (after any rate-limit wait, with no `.await` in between). `Err` means
 /// nothing is sent and the request fails with that error (use `blocked`, so the outcome

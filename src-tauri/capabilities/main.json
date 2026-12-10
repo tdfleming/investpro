@@ -77,6 +77,8 @@
     "allow-get-news",
     "allow-open-news-link",
     "allow-list-option-instructions",
-    "allow-submit-option-instruction"
+    "allow-submit-option-instruction",
+    "allow-check-for-update",
+    "allow-install-update"
   ]
 }

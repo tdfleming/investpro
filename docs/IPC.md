@@ -595,6 +595,52 @@ have succeeded for 3 minutes. On macOS clicking the Dock icon also shows it agai
 no icon; closing behaves as before. `update_settings` creates or removes the icon at
 once.
 
+### `commands/updates.rs` (task P7-01; prod build only)
+`check_for_update() → UpdateCheck`, `install_update(version: string) → void`.
+
+```ts
+type UpdateCheck = {
+  available: boolean;
+  currentVersion: string;  // the running version
+  version?: string;        // offered version, only when available
+  notes?: string;          // release notes from latest.json (plain text; never render as HTML)
+  date?: string;           // publish date, RFC 3339
+};
+```
+
+- Updates come from this repo's GitHub Releases:
+  `https://github.com/tdfleming/investpro/releases/latest/download/latest.json`
+  (`tauri.conf.json` → `plugins.updater`; packages signed with the Tauri updater key and
+  verified against `plugins.updater.pubkey`). `tauri-plugin-updater` is used from Rust
+  only; no updater or process permission is granted to any webview.
+- **Mock/dev builds** (no `prod` feature): both commands reject with `blocked` "Updates
+  are only available in release builds." (like single instance, the updater exists in
+  the prod build only). The Settings card shows that sentence and no button.
+- A prod build whose `pubkey` is still the placeholder `REPLACE_WITH_UPDATER_PUBKEY`
+  rejects `check_for_update` with `blocked` "Updates aren't set up in this build.
+  Download new versions from GitHub Releases."
+- Nothing checks or installs by itself: both are started by the user (Settings →
+  Updates). A failed check is `network` "Couldn't check for updates. Check your
+  connection and try again."
+- `install_update(version)` installs only the version the last `check_for_update`
+  offered (else `blocked` "Check for updates first."); a second call while one runs is
+  `blocked` "The update is already being installed." Steps (`updater::install`):
+  1. Refuse with `blocked` "An order change or option instruction is still being sent.
+     Wait for it to finish, then install the update." while any order submit, replace,
+     cancel, cancel-all or instruction request is being sent, or an instruction is in
+     progress (`safety::order_changes_in_flight`, `InstructionsInFlight::any_busy`).
+  2. Download and verify the package. Failure: `network` "Couldn't download the update.
+     Nothing was installed. Try again later."; nothing else changes.
+  3. Native confirm (UI_SPEC §6.3 "Install update"). Safe button → `cancelled_by_user`.
+  4. Turn live trading off (the usual force-off path: `live-trading-changed {on:false}`,
+     audit `live_off` if it was on).
+  5. Check step 1 again (live trading stays off if refused).
+  6. Install, then restart the app (`AppHandle::request_restart`). On Windows the
+     installer closes the app and reopens it itself. The promise normally never settles
+     because the app restarts. Install failure: `internal` "Couldn't install the update.
+     Restart InvestPro; if it persists, download the new version from GitHub Releases."
+  Nothing trading-related is retried; the API key is not involved.
+
 ---
 
 ## Events (Rust → UI, `app.emit(name, payload)`)
@@ -639,7 +685,8 @@ hook in `src/lib/events.ts`).
 `src-tauri/capabilities/main.json` (window label `main`): core defaults, `dialog` is
 **not** granted to the webview (dialogs are raised from Rust only), `notification`
 not granted to the webview either, nor `opener` (news links are opened from Rust by
-`open_news_link`, P6-02), plus `allow-<command>` for every command above.
+`open_news_link`, P6-02), nor `updater` (prod build; used from Rust by
+`check_for_update` / `install_update`, P7-01; there is no `process` plugin), plus `allow-<command>` for every command above.
 As built (P5-04): "core defaults" is the list of `core:default`'s sets **minus
 `core:tray:default`** (`core:path`, `event`, `window`, `webview`, `app`, `image`,
 `resources`, `menu` defaults), because the `tray-icon` feature would otherwise let the

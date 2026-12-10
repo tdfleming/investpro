@@ -110,6 +110,12 @@ impl InstructionsInFlight {
     pub fn is_busy(&self, account_id: i64) -> bool {
         self.lock().contains(&account_id)
     }
+
+    /// True while any account has an instruction in progress (dialog included). Read by
+    /// the updater's install guard (P7-01).
+    pub fn any_busy(&self) -> bool {
+        !self.lock().is_empty()
+    }
 }
 
 impl Drop for InFlightSlot<'_> {

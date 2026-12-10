@@ -91,7 +91,10 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 - Also: `uuid` (v7 client IDs), `chrono`, `base64` (JWT `exp`), `zeroize`, `rand`,
   `async-trait`, `url`, `tracing-subscriber`, `tracing-appender`. Exact list:
   `TASKS.md` P0-01
-- `tauri-plugin-updater` (later)
+- `tauri-plugin-updater` (P7-01): **prod build only** (optional dependency enabled by the
+  `prod` feature), used from Rust only (`check_for_update` / `install_update`, no webview
+  permission). Updates come from this repo's GitHub Releases (`latest.json`), signed with
+  the Tauri updater key; see `RELEASING.md`.
 
 **Frontend**
 - React 19 + TypeScript, Vite; `@tauri-apps/api`
