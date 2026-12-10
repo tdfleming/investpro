@@ -569,3 +569,71 @@ account and balance.
 - **P7-04** Error UX review: every `AppError.kind` has a user-facing message reviewed
   against UI_SPEC §6.2.
 - **P7-05** Accessibility pass: keyboard-only run through every screen; contrast check.
+
+---
+
+## Phase 8: Plan completion
+
+Closes the gaps found by the 2026-12-10 audit (original PLAN.md §6 / UI_SPEC vs the code).
+User decisions (2026-12-10) are recorded per task. Every task that adds a screen or
+command also adds its UI_SPEC section and IPC.md entry in the same change.
+
+### P8-01 Markets screen (`/markets`)
+- **User decision:** show all four: market status + hours, economic calendar,
+  index/ETF quotes, top headlines.
+- **Done when**: `/markets` replaces the placeholder with four panels:
+  1. Market status + today's session/next session times (reuse `market-status` data).
+  2. Economic calendar: new Rust command `get_economic_events` calling
+     `GET /v1/calendars/economic-events` (read-only; next 7 days by default); IPC.md entry.
+  3. Index/ETF quote tiles for a fixed list `SPY, QQQ, DIA, IWM` via the existing quote
+     subscription (unsubscribe on leave).
+  4. Top headlines: general market news via the existing news command (no symbol filter
+     if the API allows; otherwise document what's used). Links open via the existing
+     http(s)-only opener path.
+  Loading/empty/error states per UI_SPEC; new UI_SPEC §5.11; UI_SPEC §4 route list fixed.
+
+### P8-02 Options screen (`/options`)
+- **User decision:** show all four: underlying search → chain, held option positions,
+  instructions list, upcoming expiries.
+- **Done when**: `/options` replaces the placeholder: underlying search that navigates to
+  `/options/:underlyingId`; held option positions (OSI symbol monospace `white-space: pre`,
+  expiry, strike, qty, P&L, the existing instruction button); the existing instructions
+  list; expiries in the next 7 days flagged ITM/near (reuse the expiry-reminder logic in
+  Rust — do not duplicate the moneyness rule in TS). New UI_SPEC §5.12; §4 routes fixed.
+  No new order paths; instruction sends stay behind the existing gate.
+
+### P8-03 Settings completion
+- **Done when** UI_SPEC §5.10 is fully built:
+  - **Account** card: connected account, "Replace API key…" (existing flow; forces live
+    trading off), "Disconnect" (native confirm, `forget_key`, live off, back to Connect).
+  - **Trading** card: density, default order type, default TIF editable; the order ticket
+    and DataTable actually read them.
+  - **Polling** card: read-only intervals.
+  - **About**: "Open logs folder" — implement `open_logs_folder` per IPC.md
+    (Rust-chosen path only, via the already-approved opener plugin).
+  - Remove "More settings arrive in a later phase."; update §5.10 "As built".
+
+### P8-04 Startup update check
+- **User decision:** yes, notice only, never auto-install.
+- **Done when**: prod build checks once at launch (silently ignores errors/offline);
+  if newer, a small "Update available" notice in the status bar linking to Settings →
+  Updates. Install stays manual behind the existing guard. Mock build: no check.
+
+### P8-05 Omni feedback
+- **Done when**: each completed Omni assistant message has thumbs up/down (+ optional
+  comment) calling `omni_feedback`; one submission per message, shows "Thanks for the
+  feedback"; copy added to UI_SPEC §5.8.
+
+### P8-06 Portfolio exposure
+- **Done when**: dashboard shows gross, net, long and short exposure (Decimal in Rust,
+  strings to TS) with definitions in UI_SPEC §5.3; unit tests for the math incl. shorts
+  and options (multiplier).
+
+### P8-07 403 and offline banners
+- **Done when**: UI_SPEC §6.2 403 and "Can't reach ClearStreet. Retrying…" banners are
+  built and driven from session/poller state; §6.2 "As built" updated.
+
+### P8-08 Doc fixes
+- UI_SPEC §6.3 vs §5.7 instruction button label (code says "Review instruction…": make
+  docs match code); PLAN §11 `/v1/clock` → market-hours only; PLAN §5 economic-events use;
+  UI_SPEC §5.4 raw hex `#3A1D16`.
