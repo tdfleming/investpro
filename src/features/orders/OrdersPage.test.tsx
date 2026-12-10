@@ -19,6 +19,7 @@ import { OrdersPage } from "./OrdersPage";
 import { MSG } from "./schema";
 import { PREVIEW_NOTE, VALIDATE_DEBOUNCE_MS } from "./Ticket";
 import { useTicketStore } from "./useTicketStore";
+import { unnamedControls } from "../../test/a11y";
 
 type Listener = (e: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -179,6 +180,8 @@ describe("Order ticket fields (UI_SPEC §5.4)", () => {
         "Assumes a full fill at the limit price. Not a guarantee of fill or final cost.",
       ),
     ).toBeInTheDocument();
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it.each([
@@ -375,6 +378,33 @@ describe("quote strip", () => {
     );
     expect((field("Order type") as HTMLSelectElement).value).toBe("LIMIT");
     expect((field("Limit price") as HTMLInputElement).value).toBe("89.13");
+  });
+});
+
+describe("keyboard (P7-05)", () => {
+  it("a prefill from another screen (focus lost) puts focus on Quantity", async () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    renderPage({ symbol: "XLE", instrumentId: XLE_ID, instrument: instrument(), side: "SELL" });
+    await waitFor(() => expect(field("Quantity")).toHaveFocus());
+    expect(previewBatch).not.toHaveBeenCalled();
+  });
+
+  it("without a prefill, nothing takes focus", () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    renderPage();
+    expect(document.body).toHaveFocus();
+  });
+
+  it("⌘Enter previews; plain Enter in a field neither previews nor submits", async () => {
+    const user = userEvent.setup();
+    renderPage({ symbol: "XLE", instrumentId: XLE_ID, instrument: instrument() });
+    const qty = field("Quantity") as HTMLInputElement;
+    await user.click(qty);
+    await user.type(qty, "10");
+    await user.type(field("Limit price") as HTMLInputElement, "89.10{Enter}");
+    expect(previewBatch).not.toHaveBeenCalled();
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() => expect(previewBatch).toHaveBeenCalledTimes(1));
   });
 });
 

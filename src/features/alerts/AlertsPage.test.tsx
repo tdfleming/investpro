@@ -12,6 +12,7 @@ import { AAPL_ID, TSLA_CALL_OSI, instrument } from "../watchlists/testData";
 import { NO_ALERTS_TEXT, NO_QUOTES_TEXT, AlertsPage } from "./AlertsPage";
 import { useAlertFired, useAlertHighlights } from "./queries";
 import { MSG } from "./schema";
+import { unnamedControls } from "../../test/a11y";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -81,6 +82,21 @@ describe("AlertsPage", () => {
       session: { state: "connected", accounts: [], selectedAccountId: 19816 } as never,
     });
     m.positions.mockResolvedValue([]);
+  });
+
+  it("the form takes focus on open; Esc closes it and focus returns to New alert (P7-05)", async () => {
+    const user = userEvent.setup();
+    m.list.mockResolvedValue([rule()]);
+    renderPage();
+    const open = await screen.findByRole("button", { name: "New alert" });
+    open.focus();
+    await user.keyboard("{Enter}");
+    const form = screen.getByRole("form", { name: "New alert" });
+    expect(within(form).getByLabelText("Type")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("form", { name: "New alert" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New alert" })).toHaveFocus();
+    expect(m.save).not.toHaveBeenCalled();
   });
 
   it("empty state → New alert → pick a symbol → save sends the exact input", async () => {
@@ -218,6 +234,8 @@ describe("AlertsPage", () => {
     );
     await waitFor(() => expect(m.del).toHaveBeenCalledWith("r1"));
     expect(screen.queryByText("Cancelled.")).not.toBeInTheDocument();
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("flags a rule whose quotes ClearStreet refuses", async () => {

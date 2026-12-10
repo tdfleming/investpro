@@ -19,6 +19,7 @@ import {
   snap,
 } from "./testData";
 import { NO_SYMBOLS_TEXT, NO_WATCHLISTS_TEXT, WatchlistsPage } from "./WatchlistsPage";
+import { unnamedControls } from "../../test/a11y";
 
 vi.mock("../../lib/ipc", () => ({
   listWatchlists: vi.fn(),
@@ -148,6 +149,8 @@ describe("WatchlistsPage", () => {
     expect(rows[0]).toHaveTextContent("212.40");
     expect(rows[0]).toHaveTextContent("212.52");
     expect(rows[0]).toHaveTextContent("51,234,567");
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("shows a dash for an item without instrument detail", async () => {

@@ -84,6 +84,12 @@ default palette anywhere (`bg-blue-500` etc. is a review failure).
   tables and tiles, an arrow (▲/▼ or the triangle icons).
 - Text contrast is at least 4.5:1 against its background. Use `--muted` (not darker) for
   small grey text.
+- `src/styles/contrast.test.ts` checks every text/background pairing the components use
+  (WCAG AA: 4.5:1 text, 3:1 focus ring, status dots and icons) straight from `tokens.css`.
+  Add a row there when you introduce a new pairing. All pass with the values above (lowest:
+  white on `--accent` 4.76:1, `--muted` on `--s3` 5.67:1). Known exception, not fixed (it
+  would change the look): input borders (`--line` on `--bg`/`--s1`, ~1.5:1) are below the
+  3:1 non-text minimum; inputs are also set apart by fill and always have a visible label.
 
 ---
 
@@ -951,6 +957,11 @@ decorative. No emoji anywhere. No icon font.
 | ⌘Enter / Ctrl+Enter (in ticket) | Preview batch |
 | Esc | Close popover / dock |
 
+Modifier shortcuts work from inside text fields; B / S never do (text fields, selects,
+comboboxes, contenteditable), and none of B / S or ⌘1…⌘8 fire while an in-window modal
+dialog is open (`src/lib/keyboard.ts`). Esc also cancels in-place forms (screener name,
+Send to watchlist, alert form) unless a popover inside them uses it first.
+
 There is **no** shortcut that submits an order, turns on live trading, or cancels all.
 
 ---
@@ -960,7 +971,11 @@ There is **no** shortcut that submits an order, turns on live trading, or cancel
   change may flash its cell background (`--gain-soft`/`--loss-soft`, 600 ms) unless
   `prefers-reduced-motion`.
 - All interactive elements reachable by Tab in visual order; dialogs and popovers trap
-  focus and restore it on close.
+  focus and restore it on close (`trapTab` in `src/lib/keyboard.ts`; a radio group is one
+  Tab stop). Panels that open in place (Replace order mode, alert form, screener name form,
+  Send to watchlist) give focus back to the button that opened them (`useReturnFocus`).
+- `prefers-reduced-motion: reduce` turns all transitions and animations off globally
+  (`global.css`); skeleton pulses are static.
 - Tables use `<table>` with `<th scope>`; the positions table caption is visually hidden
   ("Positions").
 - Live regions: order status changes and alert fires are announced via one polite

@@ -22,6 +22,7 @@ import {
 import { cx } from "../../components/cx";
 import { announce } from "../../lib/announce";
 import { deleteSavedScreener, runScreener, saveScreener, updateSavedScreener } from "../../lib/ipc";
+import { useReturnFocus } from "../../lib/useReturnFocus";
 import {
   toAppError,
   type AppError,
@@ -637,6 +638,8 @@ function NameForm({ mode, initialName, pending, error, onSubmit, onCancel }: Nam
   const inputId = useId();
   const [name, setName] = useState(initialName);
   const err = error ? toAppError(error) : null;
+  // P7-05: focus goes back to the Save / Rename button when the form closes.
+  useReturnFocus();
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -649,6 +652,13 @@ function NameForm({ mode, initialName, pending, error, onSubmit, onCancel }: Nam
       onSubmit={submit}
       className="flex flex-wrap items-end gap-3 rounded-md border border-line-soft bg-s2 p-3"
       aria-label={mode === "rename" ? "Rename screener" : "Save screener"}
+      onKeyDown={(e) => {
+        // P7-05: Esc cancels, like the Cancel button.
+        if (e.key === "Escape" && !pending) {
+          e.preventDefault();
+          onCancel();
+        }
+      }}
     >
       <Field
         label={mode === "rename" ? "New name" : "Screener name"}

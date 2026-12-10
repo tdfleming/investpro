@@ -71,4 +71,17 @@
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
+
+  /* UI_SPEC §9 (P7-05): with "reduce motion" on, hover/press/dock transitions, pulses and
+     smooth scrolling become instant. State changes still show; they just don't animate. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }

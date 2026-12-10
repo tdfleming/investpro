@@ -199,6 +199,22 @@ describe("SearchBox", () => {
     expect(box).toHaveFocus();
   });
 
+  it("⌘K leaves focus alone while an in-window modal dialog is open (P7-05)", async () => {
+    const user = setup();
+    renderSearch();
+    const box = screen.getByRole("combobox");
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.appendChild(dialog);
+    await user.keyboard("{Meta>}k{/Meta}");
+    expect(box).not.toHaveFocus();
+    expect(elsewhere).toHaveFocus();
+    dialog.remove();
+  });
+
   it("shows the empty state when nothing matches", async () => {
     search.mockResolvedValue([]);
     const user = setup();

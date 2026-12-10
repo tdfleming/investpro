@@ -22,6 +22,7 @@ import { useTicketStore } from "../orders/useTicketStore";
 import { useSessionStore } from "../shell/sessionStore";
 import type { Position } from "../../lib/types";
 import { DIALOG_TITLE } from "./InstructionDialog";
+import { unnamedControls } from "../../test/a11y";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -290,6 +291,8 @@ describe("ChainPage", () => {
     const lonely = sideCells(rowFor("260.00"), "put");
     expect(lonely.every((c) => c.textContent === "—")).toBe(true);
     expect(within(rowFor("260.00")).queryAllByRole("button")).toHaveLength(0);
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("subscribes the underlying and every contract under one owner", async () => {

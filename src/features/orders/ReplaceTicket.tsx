@@ -13,6 +13,7 @@ import { announce } from "../../lib/announce";
 import { fmtClientId } from "../../lib/format";
 import { errorTone } from "../../lib/errors";
 import { previewReplace, submitReplace } from "../../lib/ipc";
+import { useReturnFocus } from "../../lib/useReturnFocus";
 import {
   toAppError,
   type AppError,
@@ -104,6 +105,14 @@ export function ReplaceTicket({ order, suggested }: ReplaceTicketProps) {
   const busyRef = useRef(false);
 
   const t = orderType(order);
+
+  // P7-05 (UI_SPEC §9): keyboard users land in the form they opened, and focus goes back to
+  // the row's Replace button on close when it is still on screen.
+  useReturnFocus();
+  const quantityId = fid("quantity");
+  useEffect(() => {
+    document.getElementById(quantityId)?.focus();
+  }, [quantityId]);
 
   // 60 s token expiry (or Rust's expiresAt if sooner).
   const token = preview?.token;

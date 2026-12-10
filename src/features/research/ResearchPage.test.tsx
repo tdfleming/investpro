@@ -17,6 +17,7 @@ import {
   period,
   transcript,
 } from "./testData";
+import { unnamedControls } from "../../test/a11y";
 
 vi.mock("../../lib/ipc", () => ({
   getInstrument: vi.fn(),
@@ -252,6 +253,8 @@ describe("ResearchPage", () => {
       within(screen.getByRole("table", { name: "Splits" })).getByText("4-for-1"),
     ).toBeInTheDocument();
     expect(screen.queryByRole("table", { name: "IPOs" })).not.toBeInTheDocument();
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("shows news for the instrument and opens links through Rust", async () => {
