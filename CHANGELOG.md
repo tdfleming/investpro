@@ -4,6 +4,31 @@ All notable changes to InvestPro. Versions follow [Semantic Versioning](https://
 the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` is
 always the same (see `docs/RELEASING.md`).
 
+## 0.1.2 (unreleased)
+
+Completes the original plan (Phase 8).
+
+### Added
+
+- **Markets** screen: market hours (today and next trading day), SPY / QQQ / DIA / IWM
+  quote tiles, the US economic calendar for the next 7 days, and top market headlines.
+- **Options** screen: find an underlying to open its chain, your option positions, option
+  instructions, and contracts expiring in the next 7 days flagged ITM / near the money
+  (or "No price — check yourself" when the underlying couldn't be priced).
+- **Settings**: Account card ("Replace API key…", "Disconnect"), Trading defaults (row
+  density, default order type and time in force, used by new tickets and tables), Polling
+  intervals (read-only), and "Open logs folder".
+- One quiet update check at launch; "Update available" in the status bar. Installing is
+  still manual.
+- Omni: rate completed answers (Helpful / Not helpful, optional comment).
+- Portfolio: long, short, gross and net exposure tiles.
+- Banners for "access denied" (403) and "Can't reach ClearStreet. Retrying…".
+
+### Fixed
+
+- A saved default order type no longer replaces a prefilled or typed limit price.
+- Disconnect turns live trading off before removing the key.
+
 ## 0.1.1 (2026-12-09)
 
 ### Fixed
