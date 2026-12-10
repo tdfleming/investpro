@@ -6,7 +6,8 @@ import { CancelAllButton } from "../orders/CancelAllButton";
 import { AccountPicker } from "./AccountPicker";
 import { LiveToggle } from "./LiveToggle";
 import { MarketStatus } from "./MarketStatus";
-import { ModeChip, RealMoneyChip } from "./ModeChips";
+import { ModeChip, PracticeChip, RealMoneyChip } from "./ModeChips";
+import { useGuidedPractice } from "./modeStore";
 
 /** "✦" icon button; focus comes back here when the dock closes. */
 function OmniToggle() {
@@ -43,6 +44,7 @@ function OmniToggle() {
 }
 
 export function TopBar() {
+  const practice = useGuidedPractice();
   return (
     <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-line bg-s1 px-3">
       <div className="flex min-w-0 items-center gap-3">
@@ -71,8 +73,11 @@ export function TopBar() {
         {/* Guided real money (UI_SPEC §10.1), left of the live toggle */}
         <RealMoneyChip />
 
-        {/* Live trading toggle (UI_SPEC §6.1) */}
-        <LiveToggle />
+        {/* Practice money (UI_SPEC §10.1): the PRACTICE badge, and no live toggle */}
+        <PracticeChip />
+
+        {/* Live trading toggle (UI_SPEC §6.1); hidden with practice money (§10.1) */}
+        {!practice && <LiveToggle />}
 
         {/* Cancel all kill switch with the open-order count (UI_SPEC §4; Rust raises the native dialog) */}
         <CancelAllButton />

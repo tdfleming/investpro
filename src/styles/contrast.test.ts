@@ -117,6 +117,19 @@ const PAIRS: Pair[] = [
   { fg: "live", bg: "live-soft", level: "ui", where: "Callout live icon" },
   { fg: "loss", bg: "loss-soft", level: "ui", where: "Callout loss icon" },
   { fg: "accent-text", bg: "accent-soft", level: "ui", where: "Callout info icon" },
+  // Practice money (UI_SPEC §10.1): PRACTICE badge, practice callouts/banner, practice frame.
+  ...["bg", "s1", "s3", "practice-soft"].map((bg) => ({
+    fg: "practice",
+    bg,
+    level: "text" as const,
+    where: "PRACTICE badge / practice text and icons",
+  })),
+  { fg: "practice-text", bg: "practice-soft", level: "text", where: "practice callout body" },
+  { fg: "text", bg: "practice-soft", level: "text", where: "practice callout title" },
+  { fg: "muted", bg: "practice-soft", level: "text", where: "practice callout meta" },
+  { fg: "practice-line", bg: "bg", level: "ui", where: "practice frame / borders" },
+  { fg: "practice-line", bg: "s1", level: "ui", where: "practice frame / borders" },
+  { fg: "focus", bg: "practice-soft", level: "ui", where: "focus ring" },
   // Non-text: input/control edges. Inputs are `--bg` with a `--line` border on `--s1` cards.
   { fg: "line", bg: "bg", level: "ui", where: "TextInput/Select/NumberInput border" },
   { fg: "line", bg: "s1", level: "ui", where: "TextInput/Select/NumberInput border" },
@@ -170,6 +183,23 @@ describe("token contrast (WCAG AA)", () => {
       }
     });
   }
+});
+
+describe("practice token ratios match UI_SPEC §10.1", () => {
+  const t = parseTokens(tokensCss);
+  it.each<[string, string, number]>([
+    ["practice", "bg", 8.48],
+    ["practice", "s1", 7.95],
+    ["practice", "s3", 6.58],
+    ["practice", "practice-soft", 7.26],
+    ["practice-text", "practice-soft", 11.43],
+    ["text", "practice-soft", 13.83],
+    ["muted", "practice-soft", 6.25],
+    ["practice-line", "bg", 3.29],
+    ["practice-line", "s1", 3.08],
+  ])("%s on %s ≈ %s", (fg, bg, ratio) => {
+    expect(contrast(t[fg], t[bg])).toBeCloseTo(ratio, 1);
+  });
 });
 
 describe("contrast maths", () => {

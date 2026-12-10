@@ -1,6 +1,7 @@
-// `/welcome`, the first-run flow (UI_SPEC §10.2): 1 Welcome, 2 About you, 3 My plan.
-// Step 4 (practice or real money) arrives with N2-03; until then the flow ends after step 3
-// and goes to Today. "Skip for now" (steps 2–3) goes to Today without saving anything.
+// `/welcome`, the first-run flow (UI_SPEC §10.2): 1 Welcome, 2 About you, 3 My plan,
+// 4 practice or real money (N2-03), then Today. Accepting the plan or saving it as a draft
+// on step 3 leads to step 4. "Skip for now" (steps 2–3) goes to Today without saving
+// anything (and skips step 4: money stays as Rust has it, practice on a new install).
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Callout, ErrorState, Skeleton } from "../../components";
@@ -10,15 +11,17 @@ import { PLAN_COPY } from "../plan/planCopy";
 import { useProfile } from "../plan/queries";
 import { usePlanStart } from "../plan/usePlanStart";
 import { AboutYouStep } from "./AboutYouStep";
+import { MoneyStep } from "./MoneyStep";
 import { useFirstRunStore } from "./firstRun";
 import { WELCOME_COPY } from "./welcomeCopy";
 
-type Step = 1 | 2 | 3;
+type Step = 1 | 2 | 3 | 4;
 
 const TITLES: Record<Step, string> = {
   1: WELCOME_COPY.welcomeTitle,
   2: WELCOME_COPY.aboutTitle,
   3: PLAN_COPY.title,
+  4: WELCOME_COPY.moneyTitle,
 };
 
 function AboutStep({ onSaved, onSkip }: { onSaved: () => void; onSkip: () => void }) {
@@ -107,8 +110,8 @@ export function WelcomePage() {
         </div>
       )}
       {step === 2 && <AboutStep onSaved={() => setStep(3)} onSkip={toToday} />}
-      {/* Step 4 (N2-03) goes between the plan and Today. */}
-      {step === 3 && <PlanStep onDone={toToday} onSkip={toToday} />}
+      {step === 3 && <PlanStep onDone={() => setStep(4)} onSkip={toToday} />}
+      {step === 4 && <MoneyStep labelledBy="welcome-title" onDone={toToday} />}
     </section>
   );
 }
