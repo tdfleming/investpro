@@ -8,6 +8,7 @@ pub mod economic_calendar;
 pub mod error;
 pub mod expiry;
 pub mod exposure;
+pub mod history;
 pub mod keystore;
 pub mod learn;
 pub mod logging;
@@ -334,6 +335,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
     ));
 
+    // Daily closes recorder (N1-06): once per trading day after 16:15 New York time (or
+    // at the next start), one chunked snapshot read into `daily_closes`. Fed by the
+    // portfolio poller (only while connected). Read-only. Extra ids (the plan's core funds
+    // from the broad-fund list, practice holdings) plug in here once those exist.
+    let closes = Arc::new(history::DailyCloseRecorder::new(
+        api.clone(),
+        db.clone(),
+        Arc::new(Vec::new),
+        Arc::new(chrono::Utc::now),
+    ));
+
     let portfolio_session = session.clone();
     let portfolio_alerts = alerts.clone();
     let portfolio_pause = alert_pause.clone();
@@ -345,6 +357,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             portfolio_pause.poll_succeeded(std::time::Instant::now());
             portfolio_alerts.on_positions(update.account_id, &update.positions);
             expiry.on_positions(update.account_id, &update.positions);
+            closes.on_positions(&update.positions);
             if let Err(e) = portfolio_handle.emit("position-update", update) {
                 tracing::warn!(error = %e, "couldn't emit position-update");
             }
@@ -561,6 +574,7 @@ pub fn run() {
             commands::instructions::list_option_instructions,
             commands::instructions::get_option_positions,
             commands::instructions::submit_option_instruction,
+            commands::history::get_daily_closes,
             commands::updates::check_for_update,
             commands::updates::install_update,
             commands::updates::get_available_update,

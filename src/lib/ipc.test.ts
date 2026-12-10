@@ -376,6 +376,18 @@ describe("option instruction wrappers (P6-04)", () => {
     expect(invoke).toHaveBeenNthCalledWith(2, "submit_option_instruction", { req });
   });
 
+  it("getDailyCloses uses the IPC.md name and camelCase arguments (N1-06)", async () => {
+    const rows = [{ date: "2026-12-09", close: "210.12", source: "last_trade" }];
+    invoke.mockResolvedValue(rows);
+    const id = "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b";
+    await expect(ipc.getDailyCloses(id)).resolves.toEqual(rows);
+    await ipc.getDailyCloses(id, 90);
+    expect(invoke.mock.calls).toEqual([
+      ["get_daily_closes", { instrumentId: id, days: undefined }],
+      ["get_daily_closes", { instrumentId: id, days: 90 }],
+    ]);
+  });
+
   it("getOptionPositions calls the read-only get_option_positions (P8-02)", async () => {
     invoke.mockResolvedValue({ today: "2026-12-09", positions: [], pricesUnavailable: false });
     await ipc.getOptionPositions();

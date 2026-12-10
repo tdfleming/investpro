@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 
 use crate::clearstreet::ClearStreetApi;
@@ -33,7 +33,19 @@ pub type MarketStatusEmitter = Arc<dyn Fn(&MarketStatusEvent) + Send + Sync>;
 
 /// Fetches US equities market hours from `GET /v1/calendars/market-hours`.
 pub async fn fetch_market_hours(api: &dyn ClearStreetApi) -> Result<MarketHoursDetail, AppError> {
-    let query = [("market", "us_equities".to_string())];
+    fetch_market_hours_on(api, None).await
+}
+
+/// Like [`fetch_market_hours`], for the New York `date` given (`date=YYYY-MM-DD`; the spec
+/// defaults to today). Used by the daily closes recorder to skip weekends and holidays.
+pub async fn fetch_market_hours_on(
+    api: &dyn ClearStreetApi,
+    date: Option<NaiveDate>,
+) -> Result<MarketHoursDetail, AppError> {
+    let mut query = vec![("market", "us_equities".to_string())];
+    if let Some(d) = date {
+        query.push(("date", d.format("%Y-%m-%d").to_string()));
+    }
     let env = api.get_json("/v1/calendars/market-hours", &query).await?;
     let raw = env.data.unwrap_or_default();
     if raw.is_array() {

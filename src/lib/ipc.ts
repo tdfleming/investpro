@@ -310,6 +310,18 @@ export const getOptionPositions = () => invoke<OptionPositions>("get_option_posi
 export const submitOptionInstruction = (req: InstructionRequest) =>
   invoke<InstructionResult>("submit_option_instruction", { req });
 
+// commands/history.rs (N1-06; local daily closes, no API call)
+export type DailyCloseRow = {
+  /** New York trading date, YYYY-MM-DD. */
+  date: string;
+  /** Decimal string; never parse to a number. */
+  close: string;
+  source: "last_trade" | "previous_close";
+};
+/** Recorded closes for the last `days` New York calendar days (1–400, default 30), oldest first. */
+export const getDailyCloses = (instrumentId: string, days?: number) =>
+  invoke<DailyCloseRow[]>("get_daily_closes", { instrumentId, days });
+
 // commands/updates.rs (P7-01; prod build only, mock/dev builds reject with `blocked`)
 export type UpdateCheck = {
   available: boolean;

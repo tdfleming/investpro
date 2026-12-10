@@ -1144,10 +1144,18 @@ terms of UI_SPEC §10.16), embedded at build time and parsed once by `learn::glo
 while no lessons exist (N6 adds links). Unit tests check the 25 terms, unique ids, and the
 §10.13 banned phrases. The other `learn_*` commands are still planned (N6).
 
-### `commands/history.rs` (N1)
+### `commands/history.rs` (N1): as built (N1-06)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_daily_closes` | `instrumentId: string, days?: number` | `{ date: string; close: string; source: 'last_trade' \| 'previous_close' }[]` | From the local `daily_closes` recorder (NOVICE_REDESIGN §8); oldest first; `days` 1–400, default 30. |
+
+`get_daily_closes` (as built, N1-06; service `src-tauri/src/history.rs`): local only, no
+API call. Returns the rows dated from today − (`days` − 1) through today (New York
+calendar days, today included), oldest first; `close` is the stored decimal string (scale
+kept). `instrumentId` must be a UUID; a bad `instrumentId` or `days` outside 1–400 is
+`validation` with `details` keyed `instrumentId` / `days`. TS wrapper `getDailyCloses`
+(type `DailyCloseRow`). No event: the recorder runs in the background (DB_SCHEMA.md
+§ 0003 recorder notes).
 
 ### Events (planned)
 
