@@ -12,6 +12,7 @@ import { PARTS_FAILED } from "./MessageList";
 import { resetOmniState, useOmniResponses } from "./queries";
 import { ACCOUNT, SETTINGS, renderWithProviders } from "./testUtils";
 import { OMNI_INTERRUPTED } from "./turns";
+import { unnamedControls } from "../../test/a11y";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -251,6 +252,8 @@ describe("chat (P4-04)", () => {
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
     // The new thread is now selected.
     expect(useOmniStore.getState().threadId).toBe("t-1");
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("Shift+Enter adds a newline instead of sending", async () => {

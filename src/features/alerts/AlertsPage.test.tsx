@@ -12,6 +12,7 @@ import { AAPL_ID, TSLA_CALL_OSI, instrument } from "../watchlists/testData";
 import { NO_ALERTS_TEXT, NO_QUOTES_TEXT, AlertsPage } from "./AlertsPage";
 import { useAlertFired, useAlertHighlights } from "./queries";
 import { MSG } from "./schema";
+import { unnamedControls } from "../../test/a11y";
 
 type Listener = (event: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();
@@ -218,6 +219,8 @@ describe("AlertsPage", () => {
     );
     await waitFor(() => expect(m.del).toHaveBeenCalledWith("r1"));
     expect(screen.queryByText("Cancelled.")).not.toBeInTheDocument();
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("flags a rule whose quotes ClearStreet refuses", async () => {

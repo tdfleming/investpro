@@ -96,6 +96,19 @@ describe("DataTable", () => {
     expect(onRowClick).toHaveBeenCalledTimes(3);
   });
 
+  it("sets aria-sort on sortable column headers only (P7-05)", () => {
+    const cols: DataTableColumn<Row>[] = [
+      { ...COLUMNS[0], sort: "descending" },
+      { ...COLUMNS[1], sort: "none" },
+      ...COLUMNS.slice(2),
+    ];
+    render(<DataTable columns={cols} rows={ROWS} rowKey={(r) => r.id} />);
+    const headers = screen.getAllByRole("columnheader");
+    expect(headers[0]).toHaveAttribute("aria-sort", "descending");
+    expect(headers[1]).toHaveAttribute("aria-sort", "none");
+    for (const h of headers.slice(2)) expect(h).not.toHaveAttribute("aria-sort");
+  });
+
   it("empty rows renders just the header", () => {
     render(<DataTable columns={COLUMNS} rows={[]} rowKey={(r) => r.id} />);
     expect(screen.getAllByRole("row")).toHaveLength(1);

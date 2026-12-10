@@ -18,6 +18,7 @@ import {
 import { ALREADY_IN_WATCHLIST, sendRowsToWatchlist, summaryText } from "./SendToWatchlist";
 import { resultRowKeys, toResultRow } from "./ResultsTable";
 import { AAPL_ID, CATALOG, GME_ID, PAGE, SAVED, SAVED_ID, row } from "./testData";
+import { unnamedControls } from "../../test/a11y";
 
 vi.mock("../../lib/ipc", () => ({
   getScreenerCatalog: vi.fn(),
@@ -127,6 +128,8 @@ describe("ScreenerPage", () => {
 
     await user.click(within(table).getByRole("row", { name: "Open AAPL" }));
     expect(location()).toBe(`/instrument/${AAPL_ID}`);
+    // P7-05: every control on the populated screen has an accessible name.
+    expect(unnamedControls()).toEqual([]);
   });
 
   it("checks values before running and shows Rust's errors on the right row", async () => {
