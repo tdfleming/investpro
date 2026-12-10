@@ -80,7 +80,7 @@ impl HttpClient {
         limiter: Arc<RateLimiter>,
     ) -> Result<Self, AppError> {
         let base_url = Url::parse(base_url)
-            .map_err(|e| AppError::internal(format!("Invalid ClearStreet base URL: {e}")))?;
+            .map_err(|e| AppError::bug(format_args!("invalid ClearStreet base URL: {e}")))?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("InvestPro/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
@@ -92,7 +92,7 @@ impl HttpClient {
             // another URL. ClearStreet doesn't redirect API calls, so never follow one.
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| AppError::internal(format!("Couldn't create the HTTP client: {e}")))?;
+            .map_err(|e| AppError::bug(format_args!("couldn't create the HTTP client: {e}")))?;
         Ok(Self {
             base_url,
             http,
@@ -164,7 +164,7 @@ impl HttpClient {
     fn url(&self, path: &str) -> Result<Url, AppError> {
         self.base_url
             .join(path)
-            .map_err(|e| AppError::internal(format!("Invalid API path {path}: {e}")))
+            .map_err(|e| AppError::bug(format_args!("invalid API path {path}: {e}")))
     }
 
     fn bearer(&self) -> Result<String, AppError> {
@@ -298,7 +298,7 @@ impl HttpClient {
             StatusCode::FORBIDDEN => {
                 tracing::warn!(%method, path, request_id = ?request_id, "403 from ClearStreet");
                 Err(attach(AppError::forbidden(
-                    api_message.as_deref().unwrap_or("forbidden"),
+                    api_message.as_deref().unwrap_or(""),
                 )))
             }
             StatusCode::TOO_MANY_REQUESTS => {

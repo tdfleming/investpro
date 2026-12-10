@@ -256,7 +256,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, AppError> {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
+        .map_err(AppError::from)?
 }
 
 pub struct Reconciler {

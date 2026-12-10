@@ -356,7 +356,7 @@ async fn write_pending(db: &Arc<Db>, rows: Vec<UnknownOrder>) -> Result<(), AppE
     let db = db.clone();
     tokio::task::spawn_blocking(move || db::insert_unknown_orders(&db, &rows))
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
+        .map_err(AppError::from)?
 }
 
 /// After the response: rows of orders with a known outcome (accepted, rejected) are
@@ -427,7 +427,7 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
         Ok(c) => c,
         Err(e) => {
             deps.previews.cancel_submit(token);
-            return Err(AppError::internal(format!("Background task failed: {e}")));
+            return Err(AppError::from(e));
         }
     };
     let ids: Vec<String> = ready.iter().map(|o| o.client_order_id.clone()).collect();

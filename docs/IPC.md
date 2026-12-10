@@ -47,7 +47,9 @@ type AppError = {
 ```
 
 Rust: `src-tauri/src/error.rs` defines `AppError` with the same variants and
-`impl Serialize` producing exactly this shape.
+`impl Serialize` producing exactly this shape. The copy for each kind, and how the UI
+falls back for an empty message or an unknown kind (`src/lib/errors.ts`), is in
+`UI_SPEC.md` §6.5.
 
 ---
 

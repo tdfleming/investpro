@@ -69,6 +69,8 @@ pub const REPLACE_CONFIRM: &str = "Replace";
 
 pub const MSG_REPLACE_EXPIRED: &str = "Preview expired. Preview again.";
 pub const MSG_ALREADY_CONFIRMING: &str = "This replace is already waiting for your confirmation.";
+/// ClearStreet accepted the PATCH but neither its answer nor a read-back could be read.
+pub const MSG_ACCEPTED_UNREAD: &str = "ClearStreet accepted the replace, but the order couldn't be read back. Check the order list for its status. Don't replace it again until it shows there.";
 pub const MSG_NOT_REPLACEABLE: &str = "This order can't be replaced";
 pub const MSG_NO_CHANGE: &str = "Change at least one field.";
 const MSG_NUMBER: &str = "Enter a number.";
@@ -746,11 +748,22 @@ pub async fn submit_replace(deps: &ReplaceDeps<'_>, token: &str) -> Result<Order
             };
             let status = order.as_ref().map(|o| status_text(o.status)).ok();
             let detail = json!({ "httpStatus": http_status, "status": status }).to_string();
-            audit::finish(&deps.db, row, "ok", rid, Some(detail)).await;
+            audit::finish(&deps.db, row, "ok", rid.clone(), Some(detail)).await;
             match order {
                 Ok(o) => Ok(o),
                 // Accepted, but the body didn't parse: report the real status from a GET.
-                Err(_) => fetch_order(deps.api, account_id, &stored.order_id).await,
+                // If that read fails too, still say it was accepted: a plain network error
+                // here would read as "try again" and invite a second replace.
+                Err(_) => fetch_order(deps.api, account_id, &stored.order_id)
+                    .await
+                    .map_err(|e| {
+                        tracing::warn!(kind = ?e.kind, "replace accepted; read-back failed");
+                        let err = AppError::internal(MSG_ACCEPTED_UNREAD);
+                        match rid {
+                            Some(id) => err.with_request_id(id),
+                            None => err,
+                        }
+                    }),
             }
         }
         Answer::Refused(err) => {
@@ -1179,12 +1192,39 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::OutcomeUnknown);
         assert_eq!(
             err.message,
-            "ClearStreet didn't confirm the replace. The order now shows as NEW. Nothing was retried."
+            "ClearStreet didn't confirm the replace. The order now shows as NEW. Nothing was retried. Check the order list for the final status."
         );
         assert_eq!(h.api.mutations().len(), 1, "exactly one PATCH");
         assert_eq!(
             h.audit(),
             vec![("replace".to_string(), Some("unknown".to_string()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_replace_with_unreadable_answer_never_reads_as_try_again() {
+        let h = H::new(
+            FakeApi::new()
+                .with_open_orders(vec![limit_order("NEW")])
+                .on_mutation(MutationBehaviour::Reply(
+                    200,
+                    json!({ "data": null, "metadata": { "request_id": "rid-9" } }),
+                )),
+            true,
+        )
+        .await;
+        let p = h.preview(change_price("49")).await.expect("preview");
+        // The read-back after the PATCH fails too (404).
+        h.api.set_open_orders(vec![]);
+        let err = h.submit(yes(), &p.token).await.expect_err("unreadable");
+        assert_eq!(err.kind, ErrorKind::Internal);
+        assert_eq!(err.message, MSG_ACCEPTED_UNREAD);
+        assert_eq!(err.request_id.as_deref(), Some("rid-9"));
+        assert!(!err.message.to_lowercase().contains("try again"));
+        assert_eq!(h.api.mutations().len(), 1, "exactly one PATCH");
+        assert_eq!(
+            h.audit(),
+            vec![("replace".to_string(), Some("ok".to_string()))]
         );
     }
 

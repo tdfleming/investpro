@@ -374,7 +374,7 @@ describe("CancelAllButton", () => {
   it("shows an unknown outcome and never retries", async () => {
     const user = userEvent.setup();
     const message =
-      "ClearStreet didn't confirm the cancel. 1 order(s) still show as open. Nothing was retried.";
+      "ClearStreet didn't confirm the cancel. 1 order(s) still show as open. Nothing was retried. Check the order list for the final status.";
     vi.mocked(ipc.cancelAllOrders).mockRejectedValue({
       kind: "outcome_unknown",
       message,
@@ -386,6 +386,8 @@ describe("CancelAllButton", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(message);
     expect(alert).toHaveTextContent("rid-7");
+    // Amber, not red: an unknown outcome isn't a failure (UI_SPEC §1 colour rules).
+    expect(alert).toHaveAttribute("data-tone", "live");
     expect(ipc.cancelAllOrders).toHaveBeenCalledTimes(1);
     await user.click(within(alert).getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();

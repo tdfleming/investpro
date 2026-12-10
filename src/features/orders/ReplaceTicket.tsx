@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Badge, Button, Callout, Card, Field, NumberInput, Segmented } from "../../components";
 import { announce } from "../../lib/announce";
 import { fmtClientId } from "../../lib/format";
+import { errorTone } from "../../lib/errors";
 import { previewReplace, submitReplace } from "../../lib/ipc";
 import {
   toAppError,
@@ -282,7 +283,7 @@ export function ReplaceTicket({ order, suggested }: ReplaceTicketProps) {
         )}
 
         {error && (
-          <Callout tone={error.kind === "outcome_unknown" ? "live" : "loss"} role="alert">
+          <Callout tone={errorTone(error)} role="alert">
             <div className="flex flex-col gap-1">
               <span>{error.message}</span>
               {error.requestId && (

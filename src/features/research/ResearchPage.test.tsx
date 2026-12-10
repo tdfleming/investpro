@@ -298,7 +298,7 @@ describe("ResearchPage", () => {
   it("shows the error with request ID and retries", async () => {
     getResearch.mockRejectedValueOnce({
       kind: "rate_limited",
-      message: "ClearStreet is rate limiting requests. Updates are slowed down.",
+      message: "ClearStreet is rate limiting requests. Wait a moment, then try again.",
       requestId: "rid-429",
     });
     renderAt(`/research/${AAPL_ID}`);

@@ -439,7 +439,10 @@ impl Session {
         let state = {
             let mut inner = self.inner()?;
             if !inner.accounts.iter().any(|a| a.id == account_id) {
-                return Err(AppError::internal(format!("Unknown account {account_id}")));
+                tracing::warn!(account_id, "select_account: not one of this key's accounts");
+                return Err(AppError::internal(
+                    "That account isn't available with this key. Pick another account.",
+                ));
             }
             inner.selected = Some(account_id);
             inner.preferred = Some(account_id);

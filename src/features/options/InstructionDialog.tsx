@@ -12,6 +12,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { Controller, useForm } from "react-hook-form";
 import { Button, Callout, Field, NumberInput } from "../../components";
 import { announce } from "../../lib/announce";
+import { errorTone } from "../../lib/errors";
 import { submitOptionInstruction } from "../../lib/ipc";
 import { toAppError, type AppError, type InstructionResult, type Position } from "../../lib/types";
 import { useSelectedAccountId } from "../orders/useOrderData";
@@ -235,8 +236,13 @@ export function InstructionDialog({ position, onClose }: InstructionDialogProps)
             </Callout>
           )}
           {error && (
-            <Callout tone="loss" role="alert">
+            <Callout tone={errorTone(error)} role="alert">
               <span>{error.message}</span>
+              {error.requestId && (
+                <span className="text-[12px]">
+                  Request ID: <span className="font-num select-all">{error.requestId}</span>
+                </span>
+              )}
             </Callout>
           )}
           {cancelled && (

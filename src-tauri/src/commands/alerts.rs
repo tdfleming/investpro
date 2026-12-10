@@ -18,7 +18,7 @@ where
     let service = service.clone();
     tokio::task::spawn_blocking(move || f(&service))
         .await
-        .map_err(|e| AppError::internal(format!("Background task failed: {e}")))?
+        .map_err(AppError::from)?
 }
 
 #[tauri::command]

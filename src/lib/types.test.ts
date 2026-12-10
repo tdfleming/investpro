@@ -17,7 +17,7 @@ describe("AppError helpers", () => {
   it("wraps anything else as internal", () => {
     expect(toAppError(new Error("boom"))).toEqual({
       kind: "internal",
-      message: "Something went wrong. This is a bug; please report it.",
+      message: "Something went wrong inside InvestPro. This is a bug; please report it.",
     });
   });
 });

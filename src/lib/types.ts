@@ -28,37 +28,9 @@ export type AppError = {
   details?: Record<string, string>;
 };
 
-const KINDS: readonly AppErrorKind[] = [
-  "unauthorized",
-  "forbidden",
-  "validation",
-  "api",
-  "rate_limited",
-  "network",
-  "server",
-  "blocked",
-  "cancelled_by_user",
-  "outcome_unknown",
-  "not_connected",
-  "internal",
-];
-
-/** Narrows an unknown rejection (from invoke) to AppError. */
-export function isAppError(value: unknown): value is AppError {
-  if (typeof value !== "object" || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return (
-    typeof v.kind === "string" &&
-    (KINDS as readonly string[]).includes(v.kind) &&
-    typeof v.message === "string"
-  );
-}
-
-/** Turns any rejection into an AppError so the UI always has kind + message. */
-export function toAppError(value: unknown): AppError {
-  if (isAppError(value)) return value;
-  return { kind: "internal", message: "Something went wrong. This is a bug; please report it." };
-}
+// The helpers live in errors.ts (the one error-to-text mapping); re-exported here so
+// existing imports keep working.
+export { isAppError, toAppError } from "./errors";
 
 /** Payload of get_session_state and the session-changed event (docs/IPC.md). */
 export type SessionState =

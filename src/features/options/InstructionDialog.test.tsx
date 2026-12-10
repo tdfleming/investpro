@@ -204,10 +204,17 @@ describe("InstructionDialog (UI_SPEC §5.7)", () => {
   it("shows Rust's refusals: blocked as a callout, field errors on the field", async () => {
     const user = userEvent.setup();
     handlers.submit_option_instruction = () =>
-      Promise.reject({ kind: "blocked", message: "Turn on live trading to submit." });
+      Promise.reject({
+        kind: "blocked",
+        message: "Turn on live trading to submit.",
+        requestId: "rid-5",
+      });
     renderDialog();
     await user.click(screen.getByRole("button", { name: REVIEW_LABEL }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Turn on live trading to submit.");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Turn on live trading to submit.");
+    expect(alert).toHaveTextContent("Request ID: rid-5");
+    expect(alert).toHaveAttribute("data-tone", "loss");
 
     handlers.submit_option_instruction = () =>
       Promise.reject({
