@@ -125,15 +125,25 @@ pub fn preview_result_of(batch: &engine::PaperBatch) -> PreviewResult {
     }
 }
 
-/// Service behind `paper_preview`.
+/// The mode service's current money and change epoch (`ModeService::money_and_epoch`).
+pub type ModeStamp<'a> = &'a (dyn Fn() -> (Money, u64) + Send + Sync);
+
+/// Service behind `paper_preview`. The money and mode epoch are captured before the
+/// preview's reads; if either changed by the time the batch would be stored, nothing is
+/// stored and the preview is `blocked` "Your practice account or mode changed. Preview
+/// again." (L1; the engine also refuses after a reset).
 pub async fn preview(
     engine: &PaperEngine,
-    money: CurrentMoney<'_>,
+    mode: ModeStamp<'_>,
     drafts: &[OrderDraft],
     guided_plan_id: Option<String>,
 ) -> Result<PreviewResult, AppError> {
-    require_practice(money)?;
-    let batch = engine.preview(drafts, guided_plan_id).await?;
+    let before = mode();
+    require_practice(&|| before.0)?;
+    let unchanged = move || mode() == before;
+    let batch = engine
+        .preview_checked(drafts, guided_plan_id, &unchanged)
+        .await?;
     Ok(preview_result_of(&batch))
 }
 
@@ -149,7 +159,13 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
             return Err(ok.err().unwrap_or_else(AppError::cancelled_by_user));
         }
     }
-    let copy = practice_dialog_copy(&batch.ready_orders());
+    let copy = match practice_dialog_copy(&batch.ready_orders()) {
+        Ok(copy) => copy,
+        Err(e) => {
+            deps.engine.cancel_submit(token);
+            return Err(e);
+        }
+    };
     let ok = confirm(&deps.dialog, copy).await;
     if !matches!(ok, Ok(true)) {
         deps.engine.cancel_submit(token);
@@ -298,8 +314,9 @@ pub async fn paper_preview(
     guided_plan_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<PreviewResult, AppError> {
-    let money = money_of(&state);
-    preview(&state.paper, &money, &drafts, guided_plan_id).await
+    let mode_service = state.mode.clone();
+    let mode = move || mode_service.money_and_epoch();
+    preview(&state.paper, &mode, &drafts, guided_plan_id).await
 }
 
 #[tauri::command]

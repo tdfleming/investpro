@@ -13,6 +13,11 @@
 //!
 //! All functions are synchronous (like `db.rs`); call them from async code through
 //! `tokio::task::spawn_blocking`. Nothing here talks to ClearStreet.
+//!
+//! Overflow: the sums and products here run inside a transaction, i.e. while the `Db`
+//! mutex is held, so they use [`crate::checked`] (a `Decimal` operator would panic and
+//! poison the lock for the whole app). An overflow is `validation` "That amount is too
+//! large." and the transaction rolls back. Quantities are capped at [`MAX_QUANTITY`].
 
 use std::str::FromStr;
 
@@ -20,6 +25,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use rust_decimal::{Decimal, RoundingStrategy};
 
+use crate::checked;
 use crate::db::{Db, parse_ts, ts};
 use crate::error::AppError;
 
@@ -29,6 +35,11 @@ pub const ORDER_NOT_OPEN_MESSAGE: &str = "This practice order is no longer open.
 pub const NO_ACCOUNT_MESSAGE: &str = "Create a practice account first.";
 /// `blocked` from [`create_account`] when one already exists.
 pub const ACCOUNT_EXISTS_MESSAGE: &str = "You already have a practice account.";
+/// Most shares one practice order can be for: far more than any practice cash buys, and
+/// keeps every product and sum far from `Decimal`'s limit.
+pub const MAX_QUANTITY: Decimal = Decimal::from_parts(1_000_000_000, 0, 0, false, 0);
+/// The quantity message above [`MAX_QUANTITY`].
+pub const MSG_QUANTITY_TOO_LARGE: &str = "Enter 1,000,000,000 shares or fewer.";
 
 macro_rules! paper_enum {
     ($(#[$m:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -189,14 +200,15 @@ fn dec_opt(s: Option<String>) -> Result<Option<Decimal>, AppError> {
     s.as_deref().map(dec).transpose()
 }
 
-/// A buy's cost: up to the cent.
-pub fn buy_cost(quantity: Decimal, price: Decimal) -> Decimal {
-    (quantity * price).round_dp_with_strategy(2, RoundingStrategy::AwayFromZero)
+/// A buy's cost: up to the cent. `validation` "That amount is too large." on overflow.
+pub fn buy_cost(quantity: Decimal, price: Decimal) -> Result<Decimal, AppError> {
+    Ok(checked::mul(quantity, price)?.round_dp_with_strategy(2, RoundingStrategy::AwayFromZero))
 }
 
-/// A sell's proceeds: down to the cent.
-pub fn sell_proceeds(quantity: Decimal, price: Decimal) -> Decimal {
-    (quantity * price).round_dp_with_strategy(2, RoundingStrategy::ToZero)
+/// A sell's proceeds: down to the cent. `validation` "That amount is too large." on
+/// overflow.
+pub fn sell_proceeds(quantity: Decimal, price: Decimal) -> Result<Decimal, AppError> {
+    Ok(checked::mul(quantity, price)?.round_dp_with_strategy(2, RoundingStrategy::ToZero))
 }
 
 /// `$1234.50`: money in a message (cents always shown).
@@ -416,11 +428,11 @@ fn open_sell_quantity(
         "WHERE account_id = ?1 AND instrument_id = ?2 AND side = 'SELL' AND status = 'open'",
         params![account_id, instrument_id],
     )?;
-    Ok(open
-        .iter()
-        .filter(|o| Some(o.id.as_str()) != except_id)
-        .map(|o| o.quantity)
-        .sum())
+    checked::sum(
+        open.iter()
+            .filter(|o| Some(o.id.as_str()) != except_id)
+            .map(|o| o.quantity),
+    )
 }
 
 fn oversell_message(held: Decimal, symbol: &str) -> String {
@@ -531,6 +543,8 @@ pub fn place_order_with_id(
     let mut details = std::collections::BTreeMap::new();
     if new.quantity <= Decimal::ZERO {
         details.insert("quantity".into(), "Must be more than 0.".into());
+    } else if new.quantity > MAX_QUANTITY {
+        details.insert("quantity".into(), MSG_QUANTITY_TOO_LARGE.into());
     }
     match (new.order_type, new.limit_price) {
         (PaperOrderType::Limit, Some(p)) if p > Decimal::ZERO => {}
@@ -557,11 +571,9 @@ pub fn place_order_with_id(
             let held = query_position(tx, &account.id, &new.instrument_id)?
                 .map_or(Decimal::ZERO, |p| p.quantity);
             let waiting = open_sell_quantity(tx, &account.id, &new.instrument_id, None)?;
-            if new.quantity > held - waiting {
-                return Err(AppError::blocked(oversell_message(
-                    held - waiting,
-                    &new.symbol,
-                )));
+            let left = checked::sub(held, waiting)?;
+            if new.quantity > left {
+                return Err(AppError::blocked(oversell_message(left, &new.symbol)));
             }
         }
         tx.execute(
@@ -649,50 +661,22 @@ pub fn fill_order(
             .ok_or_else(|| AppError::blocked(ORDER_NOT_OPEN_MESSAGE))?;
         let held = query_position(tx, &account.id, &order.instrument_id)?;
 
-        let (cash, position) = match order.side {
-            PaperSide::Buy => {
-                let cost = buy_cost(order.quantity, price);
-                if cost > account.cash {
-                    let reason = format!(
-                        "Not enough practice cash ({}) for this order ({}).",
-                        money_text(account.cash),
-                        money_text(cost)
-                    );
-                    set_order_status(
-                        tx,
-                        &order.id,
-                        PaperOrderStatus::Rejected,
-                        Some(&reason),
-                        now,
-                    )?;
-                    return reject(tx, &order.id);
-                }
-                let (old_qty, old_avg) =
-                    held.as_ref().map_or((Decimal::ZERO, Decimal::ZERO), |p| {
-                        (p.quantity, p.avg_price)
-                    });
-                let qty = old_qty + order.quantity;
-                let avg =
-                    ((old_qty * old_avg + order.quantity * price) / qty).round_dp(AVG_PRICE_DP);
-                (account.cash - cost, Some((qty, avg)))
-            }
-            PaperSide::Sell => {
-                let held_qty = held.as_ref().map_or(Decimal::ZERO, |p| p.quantity);
-                if order.quantity > held_qty {
-                    let reason = oversell_message(held_qty, &order.symbol);
-                    set_order_status(
-                        tx,
-                        &order.id,
-                        PaperOrderStatus::Rejected,
-                        Some(&reason),
-                        now,
-                    )?;
-                    return reject(tx, &order.id);
-                }
-                let qty = held_qty - order.quantity;
-                let avg = held.as_ref().map_or(Decimal::ZERO, |p| p.avg_price);
-                let cash = account.cash + sell_proceeds(order.quantity, price);
-                (cash, (!qty.is_zero()).then_some((qty, avg)))
+        // An amount too large for a `Decimal` rejects the order (with "That amount is too
+        // large.") rather than failing every later poll with the order still open.
+        // `fill_math` only fails on overflow.
+        let math = fill_math(&order, held.as_ref(), &account, price)
+            .unwrap_or_else(|e| FillMath::Reject(e.message));
+        let (cash, position) = match math {
+            FillMath::Apply { cash, position } => (cash, position),
+            FillMath::Reject(reason) => {
+                set_order_status(
+                    tx,
+                    &order.id,
+                    PaperOrderStatus::Rejected,
+                    Some(&reason),
+                    now,
+                )?;
+                return reject(tx, &order.id);
             }
         };
 
@@ -758,6 +742,64 @@ pub fn fill_order(
             fill,
             account: require_account(tx)?,
         })))
+    })
+}
+
+/// What a fill would do, computed before anything is written.
+enum FillMath {
+    /// The new cash and the position afterwards (`None`: a sell closed it).
+    Apply {
+        cash: Decimal,
+        position: Option<(Decimal, Decimal)>,
+    },
+    /// The order is rejected with this reason; nothing else changes.
+    Reject(String),
+}
+
+/// The cash and position after filling `order` at `price` (checked arithmetic: `Err` only
+/// on overflow). Not enough cash, or a sell larger than the position, is a reject.
+fn fill_math(
+    order: &PaperOrder,
+    held: Option<&PaperPosition>,
+    account: &PaperAccount,
+    price: Decimal,
+) -> Result<FillMath, AppError> {
+    Ok(match order.side {
+        PaperSide::Buy => {
+            let cost = buy_cost(order.quantity, price)?;
+            if cost > account.cash {
+                return Ok(FillMath::Reject(format!(
+                    "Not enough practice cash ({}) for this order ({}).",
+                    money_text(account.cash),
+                    money_text(cost)
+                )));
+            }
+            let (old_qty, old_avg) = held.map_or((Decimal::ZERO, Decimal::ZERO), |p| {
+                (p.quantity, p.avg_price)
+            });
+            let qty = checked::add(old_qty, order.quantity)?;
+            let total = checked::add(
+                checked::mul(old_qty, old_avg)?,
+                checked::mul(order.quantity, price)?,
+            )?;
+            let avg = checked::div(total, qty)?.round_dp(AVG_PRICE_DP);
+            FillMath::Apply {
+                cash: checked::sub(account.cash, cost)?,
+                position: Some((qty, avg)),
+            }
+        }
+        PaperSide::Sell => {
+            let held_qty = held.map_or(Decimal::ZERO, |p| p.quantity);
+            if order.quantity > held_qty {
+                return Ok(FillMath::Reject(oversell_message(held_qty, &order.symbol)));
+            }
+            let qty = checked::sub(held_qty, order.quantity)?;
+            let avg = held.map_or(Decimal::ZERO, |p| p.avg_price);
+            FillMath::Apply {
+                cash: checked::add(account.cash, sell_proceeds(order.quantity, price)?)?,
+                position: (!qty.is_zero()).then_some((qty, avg)),
+            }
+        }
     })
 }
 
@@ -1013,16 +1055,77 @@ mod tests {
     #[test]
     fn fractional_amounts_round_against_the_account() {
         assert_eq!(
-            buy_cost(dec!(0.333), dec!(100.01)),
+            buy_cost(dec!(0.333), dec!(100.01)).expect("cost"),
             dec!(33.31),
             "33.30333 rounds up"
         );
         assert_eq!(
-            sell_proceeds(dec!(0.333), dec!(100.01)),
+            sell_proceeds(dec!(0.333), dec!(100.01)).expect("proceeds"),
             dec!(33.30),
             "rounds down"
         );
-        assert_eq!(buy_cost(dec!(2), dec!(10.005)), dec!(20.01));
+        assert_eq!(buy_cost(dec!(2), dec!(10.005)).expect("cost"), dec!(20.01));
+    }
+
+    /// M1: an amount too large for a `Decimal` is an error, never a panic (a panic here
+    /// would happen with the `Db` mutex held and poison it for the whole app).
+    #[test]
+    fn m1_overflowing_amounts_are_errors_not_panics() {
+        let err = buy_cost(Decimal::MAX, dec!(2)).expect_err("overflow");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert_eq!(err.message, checked::MSG_TOO_LARGE);
+        assert_eq!(
+            sell_proceeds(Decimal::MAX, dec!(2))
+                .expect_err("overflow")
+                .message,
+            checked::MSG_TOO_LARGE
+        );
+    }
+
+    #[test]
+    fn m1_quantity_above_the_cap_is_a_validation_error() {
+        let db = db_with_cash(dec!(10000));
+        let err = place_order(
+            &db,
+            &new_order(PaperSide::Buy, MAX_QUANTITY + dec!(1)),
+            t(1),
+        )
+        .expect_err("too many");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d.get("quantity"))
+                .cloned(),
+            Some(MSG_QUANTITY_TOO_LARGE.to_string())
+        );
+        place_order(&db, &new_order(PaperSide::Buy, MAX_QUANTITY), t(1)).expect("at the cap");
+    }
+
+    /// M1: a fill whose cost or proceeds overflow rejects the order ("That amount is too
+    /// large."), leaves cash and positions alone, and the database stays usable (no
+    /// poisoned lock).
+    #[test]
+    fn m1_overflowing_fill_rejects_and_keeps_the_db_usable() {
+        let db = db_with_cash(dec!(10000));
+        let o = place_order(&db, &new_order(PaperSide::Buy, MAX_QUANTITY), t(1)).expect("place");
+        let FillOutcome::Rejected(order) = fill_order(&db, &o.id, Decimal::MAX, t(1)).expect("ok")
+        else {
+            panic!("should be rejected");
+        };
+        assert_eq!(order.reject_reason.as_deref(), Some(checked::MSG_TOO_LARGE));
+        // Sell side: proceeds that overflow.
+        filled(buy(&db, dec!(2), dec!(1), t(2)));
+        let s = place_order(&db, &new_order(PaperSide::Sell, dec!(2)), t(3)).expect("sell");
+        let FillOutcome::Rejected(order) = fill_order(&db, &s.id, Decimal::MAX, t(3)).expect("ok")
+        else {
+            panic!("should be rejected");
+        };
+        assert_eq!(order.reject_reason.as_deref(), Some(checked::MSG_TOO_LARGE));
+        // Nothing moved, and the lock still works.
+        let account = get_account(&db).expect("db usable").expect("account");
+        assert_eq!(account.cash, dec!(9998.00));
+        assert_eq!(list_positions(&db).expect("pos")[0].quantity, dec!(2));
     }
 
     #[test]

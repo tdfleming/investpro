@@ -41,6 +41,7 @@ use uuid::Uuid;
 
 use super::cancel::{Answer, ask, classify, fetch_order, not_sent, status_text, unknown_outcome};
 use super::trading;
+use crate::checked;
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{
     Instrument, Order, OrderStatus, OrderType, PositionIntent, ReplaceOrderRequest, SecurityType,
@@ -602,12 +603,12 @@ async fn check_sell_increase(
         .into_iter()
         .filter(|o| o.id != order.id)
         .collect();
-    let holdings = Holdings::for_instrument(&ctx.positions, &others, &instrument_id, &symbol);
+    let holdings = Holdings::for_instrument(&ctx.positions, &others, &instrument_id, &symbol)?;
     let mut eligibility =
         ShortEligibility::new(instrument.as_ref(), Some(ctx.margin_type), None, None);
     eligibility.is_option |=
         order.instrument_type == Some(SecurityType::Option) || looks_like_osi(&order_symbol);
-    let leaves = (new_quantity - order.filled_quantity).max(Decimal::ZERO);
+    let leaves = checked::sub(new_quantity, order.filled_quantity)?.max(Decimal::ZERO);
     let plan = plan_draft(
         DraftQty {
             side: Side::Sell,

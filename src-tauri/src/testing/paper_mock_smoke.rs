@@ -37,6 +37,37 @@ fn mock_url() -> String {
     std::env::var("INVESTPRO_MOCK_URL").unwrap_or_else(|_| "http://localhost:4011".into())
 }
 
+/// The smoke only runs against a local mock: the URL must parse, be `http`, and its host
+/// must be exactly `localhost` or `127.0.0.1` (a prefix check would let
+/// `http://localhost.example.com` or `http://127.0.0.1.evil` through).
+fn is_local_mock(base: &str) -> bool {
+    url::Url::parse(base).is_ok_and(|u| {
+        u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1"))
+    })
+}
+
+#[test]
+fn mock_url_must_be_exactly_a_local_host() {
+    for ok in [
+        "http://localhost:4011",
+        "http://127.0.0.1:4011",
+        "http://localhost",
+    ] {
+        assert!(is_local_mock(ok), "{ok}");
+    }
+    for bad in [
+        "http://localhost.example.com:4011",
+        "http://127.0.0.1.nip.io",
+        "http://localhost@api.clearstreet.com",
+        "https://api.clearstreet.com",
+        "http://api-dev.clearstreet.com",
+        "localhost:4011",
+        "",
+    ] {
+        assert!(!is_local_mock(bad), "{bad}");
+    }
+}
+
 /// Records every call; refuses (and records) anything that isn't a GET.
 struct Recording {
     inner: HttpClient,
@@ -119,7 +150,7 @@ async fn set_mock_price(http: &reqwest::Client, base: &str, price: &str) {
 async fn paper_mock_smoke_full_cycle_calls_no_order_endpoint() {
     let base = mock_url();
     assert!(
-        base.starts_with("http://localhost") || base.starts_with("http://127.0.0.1"),
+        is_local_mock(&base),
         "the smoke only runs against a local mock"
     );
     let http = reqwest::Client::new();

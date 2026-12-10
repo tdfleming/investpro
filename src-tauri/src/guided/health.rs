@@ -17,6 +17,7 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use rust_decimal_macros::dec;
 use serde::Serialize;
 
+use crate::checked;
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{AccountBalances, Position, SecurityType};
 use crate::clearstreet::read_only::ReadOnlyClient;
@@ -198,8 +199,11 @@ fn pct1(d: Decimal) -> String {
     }
 }
 
-fn pct_of(part: Decimal, whole: Decimal) -> Decimal {
-    part / whole * dec!(100)
+/// `part ÷ whole × 100`, checked (portfolio figures come from the API: a tiny equity with
+/// a huge market value must not panic). `validation` "That amount is too large." on
+/// overflow.
+fn pct_of(part: Decimal, whole: Decimal) -> Result<Decimal, AppError> {
+    checked::mul(checked::div(part, whole)?, dec!(100))
 }
 
 fn reason(
@@ -221,15 +225,15 @@ fn reason(
 }
 
 /// Info when drift is past the band, warn when past twice the band.
-fn drift_severity(gap: Decimal, band: Decimal) -> Option<Severity> {
+fn drift_severity(gap: Decimal, band: Decimal) -> Result<Option<Severity>, AppError> {
     let gap = gap.abs();
-    if gap > band * dec!(2) {
+    Ok(if gap > checked::mul(band, dec!(2))? {
         Some(Severity::Warn)
     } else if gap > band {
         Some(Severity::Info)
     } else {
         None
-    }
+    })
 }
 
 /// Plan health from its inputs.
@@ -288,18 +292,18 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
                 continue;
             }
             if is_core(p, inp.core_funds) {
-                core += p.market_value;
+                core = checked::add(core, p.market_value)?;
             } else if unclassified(p) {
                 any_unclassified = true;
             } else {
-                companies += p.market_value;
+                companies = checked::add(companies, p.market_value)?;
             }
         }
-        let cash = value - core - companies;
+        let cash = checked::sub(checked::sub(value, core)?, companies)?;
         let (core_pct, companies_pct, cash_pct) = (
-            pct_of(core, value),
-            pct_of(companies, value),
-            pct_of(cash, value),
+            pct_of(core, value)?,
+            pct_of(companies, value)?,
+            pct_of(cash, value)?,
         );
         // An unclassified holding makes the split unknown: no mix, no drift.
         if !any_unclassified {
@@ -314,17 +318,17 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
         let (limit, ceiling) = numbers
             .map(|n| (n.position_limit_pct, n.hard_ceiling_pct))
             .unwrap_or((DEFAULT_POSITION_LIMIT_PCT, DEFAULT_HARD_CEILING_PCT));
-        let mut over: Vec<(&Position, Decimal)> = h
-            .positions
-            .iter()
-            .filter(|p| {
-                p.instrument_type == SecurityType::CommonStock
-                    && !is_core(p, inp.core_funds)
-                    && !unclassified(p)
-            })
-            .map(|p| (p, pct_of(p.market_value, value)))
-            .filter(|(_, w)| *w > limit)
-            .collect();
+        let mut over: Vec<(&Position, Decimal)> = Vec::new();
+        for p in h.positions.iter().filter(|p| {
+            p.instrument_type == SecurityType::CommonStock
+                && !is_core(p, inp.core_funds)
+                && !unclassified(p)
+        }) {
+            let w = pct_of(p.market_value, value)?;
+            if w > limit {
+                over.push((p, w));
+            }
+        }
         over.sort_by_key(|(_, w)| std::cmp::Reverse(*w));
         for (p, w) in over {
             reasons.push(reason(
@@ -345,7 +349,7 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
                 ("core", core_pct, n.core_pct),
                 ("companies", companies_pct, n.companies_pct),
             ] {
-                if let Some(sev) = drift_severity(now - target, band) {
+                if let Some(sev) = drift_severity(checked::sub(now, target)?, band)? {
                     reasons.push(reason(
                         ReasonKind::Drift,
                         sev,
@@ -359,7 +363,7 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
                     ));
                 }
             }
-            if let Some(sev) = drift_severity(cash_pct - n.cash_pct, band) {
+            if let Some(sev) = drift_severity(checked::sub(cash_pct, n.cash_pct)?, band)? {
                 let kind = if cash_pct < n.cash_pct {
                     ReasonKind::CashLow
                 } else {
@@ -385,7 +389,7 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
             if let (Some(price), Some(close)) = (p.instrument_price, p.closing_price)
                 && close > Decimal::ZERO
             {
-                let change = pct_of(price - close, close);
+                let change = pct_of(checked::sub(price, close)?, close)?;
                 if change.abs() >= BIG_MOVE_PCT {
                     reasons.push(reason(
                         ReasonKind::BigMove,
@@ -878,6 +882,10 @@ mod tests {
         }
 
         fn run(&self) -> PlanHealth {
+            self.try_run().expect("compute")
+        }
+
+        fn try_run(&self) -> Result<PlanHealth, AppError> {
             let (funds, complete) = self.funds.clone().unwrap_or((core_funds(), true));
             let history = self
                 .history
@@ -897,8 +905,26 @@ mod tests {
                 key_expires_at: self.key_expires_at,
                 history_days: &history,
             })
-            .expect("compute")
         }
+    }
+
+    /// M1: a tiny equity with a huge market value (API data) overflows the percentages:
+    /// a validation error, never a panic.
+    #[test]
+    fn m1_overflowing_percentages_are_an_error_not_a_panic() {
+        let huge = Decimal::MAX.to_string();
+        let c = Case::new("0.0000000001", vec![pos("AAPL", AAPL_ID, &huge)]);
+        let err = c.try_run().expect_err("overflow");
+        assert_eq!(err.message, checked::MSG_TOO_LARGE);
+        // Two huge holdings overflow the sum itself.
+        let c = Case::new(
+            "100",
+            vec![pos("AAPL", AAPL_ID, &huge), pos("MSFT", MSFT_ID, &huge)],
+        );
+        assert_eq!(
+            c.try_run().expect_err("sum overflow").message,
+            checked::MSG_TOO_LARGE
+        );
     }
 
     /// 70 % core, 20 % companies in two names of 10 % each (at the limit, not over),

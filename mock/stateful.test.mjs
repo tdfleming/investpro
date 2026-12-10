@@ -1530,6 +1530,18 @@ describe("moving prices for alerts (P5-03)", () => {
   const aaplSnap = async (handler) =>
     (await invoke(handler, { url: snapshotUrl, headers: AUTH })).json.data[0];
 
+  it("stamps each served quote with the request time (practice resting fills need it)", async () => {
+    const { handler, getState } = createMockHandler();
+    const before = Date.now();
+    const snap = await aaplSnap(handler);
+    const after = Date.now();
+    for (const key of ["bid_timestamp", "ask_timestamp"]) {
+      const t = new Date(snap.last_quote[key]).getTime();
+      assert.ok(t >= before && t <= after, `${key} is the request time`);
+    }
+    assert.equal(getState().snapshots[AAPL].last_quote.bid_timestamp, undefined, "seed unchanged");
+  });
+
   it("static by default: repeated polls return the same price", async () => {
     const { handler, getScenario } = createMockHandler();
     assert.equal(getScenario().prices, "static");

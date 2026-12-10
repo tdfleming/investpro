@@ -15,6 +15,7 @@ import { useAnnounceStore } from "./announce";
 import { createQueryClient } from "./queryClient";
 import type {
   AccountBalances,
+  Money,
   PaperAccount,
   PaperFill,
   PaperOrder,
@@ -102,8 +103,10 @@ describe("usePositionUpdates", () => {
   });
 });
 
+let paperMoney: Money | undefined = "practice";
+
 function PaperUpdatesSubscriber() {
-  usePaperUpdates();
+  usePaperUpdates(() => paperMoney);
   return null;
 }
 
@@ -111,6 +114,7 @@ describe("usePaperUpdates", () => {
   beforeEach(() => {
     listeners.clear();
     unlistenSpies.length = 0;
+    paperMoney = "practice";
   });
 
   it("writes paper-update into the paper caches and marks the full lists stale", async () => {
@@ -198,5 +202,51 @@ describe("usePaperUpdates", () => {
     expect(paperFillAnnouncement(fill("f3", "SELL", "2026-12-05T15:11:00Z"))).toBe(
       "Practice order filled: Sold 4 AAPL at 210.14.",
     );
+  });
+
+  it("with real money refreshes the caches but announces no fill, even after a switch back", async () => {
+    paperMoney = "real";
+    const client = createQueryClient();
+    client.setQueryData(planHealthKey, { status: "on_track" });
+    useAnnounceStore.setState({ message: "", seq: 0 });
+    render(
+      <QueryClientProvider client={client}>
+        <PaperUpdatesSubscriber />
+      </QueryClientProvider>,
+    );
+    await Promise.resolve();
+    const account = {
+      id: "pa-1",
+      startingCash: "10000",
+      cash: "9159.44",
+      equity: "10000",
+      marketValue: "840.56",
+      createdAt: "2026-12-05T15:00:00Z",
+      resetCount: 0,
+    } satisfies PaperAccount;
+    const fill: PaperFill = {
+      id: "f1",
+      orderId: "pp-f1",
+      instrumentId: "aapl",
+      symbol: "AAPL",
+      side: "BUY",
+      quantity: "4",
+      price: "210.14",
+      at: "2026-12-05T15:10:00Z",
+    };
+    const send = (at: string) =>
+      listeners.get("paper-update")?.({
+        payload: { at, account, positions: [], openOrders: [], recentFills: [fill] },
+      });
+
+    send("2026-12-05T15:10:00Z");
+    expect(client.getQueryData(paperKeys.account)).toEqual(account);
+    expect(client.getQueryState(planHealthKey)?.isInvalidated).toBe(true);
+    expect(useAnnounceStore.getState().seq).toBe(0);
+
+    // Back to practice: the fill that happened under real money isn't announced late.
+    paperMoney = "practice";
+    send("2026-12-05T15:10:20Z");
+    expect(useAnnounceStore.getState().seq).toBe(0);
   });
 });

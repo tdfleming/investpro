@@ -1,6 +1,7 @@
 //! `commands/paper.rs` tests: dialogs, the practice-money rule, the reset audit, and that
 //! paper and real tokens never mix (SAFETY.md N-9; TESTING.md §7.3).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{TimeZone, Utc};
@@ -50,6 +51,7 @@ struct Harness {
     db: Arc<Db>,
     engine: PaperEngine,
     money: Arc<Mutex<Money>>,
+    epoch: Arc<AtomicU64>,
 }
 
 impl Harness {
@@ -72,6 +74,7 @@ impl Harness {
             db,
             engine,
             money: Arc::new(Mutex::new(Money::Practice)),
+            epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -116,9 +119,14 @@ impl Harness {
         .await
     }
 
+    fn mode_fn(&self) -> impl Fn() -> (Money, u64) + Send + Sync + use<> {
+        let (m, e) = (self.money.clone(), self.epoch.clone());
+        move || (*m.lock().expect("lock"), e.load(Ordering::SeqCst))
+    }
+
     async fn preview(&self, drafts: &[OrderDraft]) -> Result<PreviewResult, AppError> {
-        let money = self.money_fn();
-        preview(&self.engine, &money, drafts, None).await
+        let mode = self.mode_fn();
+        preview(&self.engine, &mode, drafts, None).await
     }
 
     fn shown(dialog: &FakeDialog) -> Vec<(String, String)> {
@@ -472,4 +480,46 @@ fn views_serialise_to_the_ipc_shape() {
         "null, not missing (IPC: string | null)"
     );
     assert_eq!(v["costBasis"], json!("150.00"));
+}
+
+/// L1: the mode epoch changes while the preview reads (the N-rules hook runs after the
+/// awaits, just before the store): nothing is stored and the preview is `blocked`.
+#[tokio::test]
+async fn l1_preview_refuses_to_store_when_the_mode_epoch_changed() {
+    let epoch = Arc::new(AtomicU64::new(0));
+    let bump = epoch.clone();
+    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>| {
+        bump.fetch_add(1, Ordering::SeqCst);
+        Ok(GuidedGate::default())
+    });
+    let mut h = Harness::new(rules);
+    h.epoch = epoch;
+    let err = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect_err("changed");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Blocked, engine::MSG_STATE_CHANGED)
+    );
+    assert_eq!(h.engine.token_count(), 0, "nothing stored");
+}
+
+/// L1: the money turns real while the preview reads: nothing is stored.
+#[tokio::test]
+async fn l1_preview_refuses_to_store_when_money_changed() {
+    let money = Arc::new(Mutex::new(Money::Practice));
+    let flip = money.clone();
+    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>| {
+        *flip.lock().expect("lock") = Money::Real;
+        Ok(GuidedGate::default())
+    });
+    let mut h = Harness::new(rules);
+    h.money = money;
+    let err = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect_err("changed");
+    assert_eq!(err.message, engine::MSG_STATE_CHANGED);
+    assert_eq!(h.engine.token_count(), 0);
 }

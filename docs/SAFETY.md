@@ -607,6 +607,37 @@ FakeDialog, FakeClock), one per name:
   `cool_off_is_refused_before_any_dialog`; `mode.rs` `n8_mode_change_drops_paper_tokens`.
   The N-rules themselves are N3: in N2-02 the engine calls a `GuidedRules` hook
   (`paper::engine::no_guided_rules`, a no-op) with the paper state, so N3 only plugs in.
+  Safety-review fixes (N2): `paper_preview` captures the mode epoch and money (and the
+  engine's token epoch, bumped by every token drop: reset or mode/money change) before
+  its reads and refuses to store if either changed (`blocked` "Your practice account or
+  mode changed. Preview again."): `l1_preview_refuses_to_store_after_tokens_were_dropped`,
+  `l1_preview_refuses_to_store_when_the_mode_epoch_changed`,
+  `l1_preview_refuses_to_store_when_money_changed`. Resting practice orders fill only
+  from a quote timestamped at or after the order (snapshots without one are skipped):
+  `l2_resting_orders_ignore_quotes_older_than_the_order_or_without_a_time`. A submit or
+  poll that fails part-way still emits what already happened:
+  `l4_execute_error_mid_batch_still_reports_what_happened`,
+  `l4_sweep_error_mid_poll_still_reports_what_happened`.
+- **No `Decimal` overflow panics (review fix M1).** `Decimal`'s operators panic on
+  overflow; inside `spawn_blocking` with the `Db` mutex held that poisons the database
+  lock for the whole app (real-money audit writes included). Arithmetic on user or API
+  amounts uses `crate::checked` (`add`/`sub`/`mul`/`div`/`sum`), and an overflow is
+  `validation` "That amount is too large." Paper quantities are capped at 1,000,000,000;
+  a paper fill that would overflow is `rejected` with that message and nothing else
+  changes. Real path: `Holdings::for_instrument` and `plan_batch` (S-7/S-9 in
+  `preview_batch`, `validate_order`, `preview_replace`), the replace leaves, the option
+  instruction held sum, the submit dialog's estimate (refused before the dialog; the
+  token stays usable until it expires; nothing is sent), `compute_exposure` and plan
+  health only turn the panic into that error; nothing else about submission changed.
+  Tests: `m1_overflowing_amounts_are_errors_not_panics`,
+  `m1_quantity_above_the_cap_is_a_validation_error`,
+  `m1_overflowing_fill_rejects_and_keeps_the_db_usable`, `m1_preview_caps_the_quantity`,
+  `m1_preview_amount_that_overflows_is_an_error_not_a_panic`,
+  `m1_batch_quantities_that_overflow_are_an_error_not_a_panic`,
+  `m1_held_sum_that_overflows_is_an_error_not_a_panic`,
+  `m1_dialog_estimate_that_overflows_is_an_error_not_a_panic`,
+  `m1_overflowing_exposure_is_an_error_not_a_panic`,
+  `m1_overflowing_percentages_are_an_error_not_a_panic`, and `checked.rs`'s own tests.
 - N-10: `n10_coach_order_proposal_blocked_draft_not_added`,
   `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`.
 - Conversion: `guided_dollars_to_whole_shares_rounds_down`,

@@ -195,8 +195,12 @@ export function paperFillAnnouncement(fill: PaperFill): string {
  * plan health stale (the paper engine emits `plan-health` only when the status or reasons
  * change, but the mix figures move with every fill); and announces each fill it hasn't seen
  * that happened within a minute of the event (the payload carries the latest 20 fills).
+ * Fills are announced only while `currentMoney()` is `practice`: with real money a resting
+ * practice order can still fill, but "Practice order filled" would be confusing next to
+ * real orders. The caches are refreshed either way, and such fills count as seen (they are
+ * not announced later after a switch to practice). `currentMoney` reads the mode store.
  */
-export function usePaperUpdates(): void {
+export function usePaperUpdates(currentMoney: () => Money | undefined): void {
   const queryClient = useQueryClient();
   const seen = useRef(new Set<string>());
   useTauriEvent("paper-update", (payload) => {
@@ -207,10 +211,12 @@ export function usePaperUpdates(): void {
     void queryClient.invalidateQueries({ queryKey: paperKeys.fills });
     void queryClient.invalidateQueries({ queryKey: planHealthKey });
     const at = new Date(payload.at).getTime();
+    const practice = currentMoney() === "practice";
     // Oldest first, so several fills are read in the order they happened.
     for (const fill of [...payload.recentFills].reverse()) {
       if (seen.current.has(fill.id)) continue;
       seen.current.add(fill.id);
+      if (!practice) continue;
       const filledAt = new Date(fill.at).getTime();
       if (Number.isNaN(at) || Number.isNaN(filledAt)) continue;
       if (at - filledAt <= PAPER_FILL_ANNOUNCE_WINDOW_MS) announce(paperFillAnnouncement(fill));
