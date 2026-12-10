@@ -64,3 +64,6 @@ yet.
 - In-app updates from GitHub Releases (P7-01): Settings → Updates, manual check only;
   installing asks first, turns live trading off and waits until no order change is being
   sent. Release workflow producing signed updater packages in a draft release.
+- Accessibility pass (P7-05): WCAG AA contrast test for the colour tokens, side-nav
+  ⌘1–⌘8 and instrument-page B/S shortcuts, tighter dialog focus handling, Esc and focus
+  return for in-place forms, global reduced-motion rule.
