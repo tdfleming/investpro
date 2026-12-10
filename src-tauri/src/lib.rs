@@ -388,6 +388,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!(error = %e, "couldn't create the tray icon");
     }
 
+    // P8-04: one quiet update check at launch, prod build only. Errors are only logged; a
+    // newer version shows a status-bar notice. It never downloads or installs.
+    #[cfg(feature = "prod")]
+    updater::plugin::spawn_startup_check(&handle);
+
     app.manage(AppState {
         session,
         api,
@@ -429,7 +434,7 @@ pub fn run() {
     }));
     // Updater (P7-01), **prod build only**, used from Rust only (`check_for_update` /
     // `install_update`); no updater or process permission is granted to any webview. It
-    // never checks or installs by itself.
+    // never installs by itself; it checks once quietly at launch (P8-04, in `setup`).
     #[cfg(feature = "prod")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
@@ -494,6 +499,8 @@ pub fn run() {
             commands::app::get_settings,
             commands::app::update_settings,
             commands::app::open_chart_window,
+            commands::app::open_logs_folder,
+            commands::app::get_poll_intervals,
             commands::live::get_live_trading,
             commands::live::set_live_trading,
             commands::market::get_market_status,
@@ -554,6 +561,7 @@ pub fn run() {
             commands::instructions::submit_option_instruction,
             commands::updates::check_for_update,
             commands::updates::install_update,
+            commands::updates::get_available_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

@@ -23,6 +23,8 @@
     "allow-get-settings",
     "allow-update-settings",
     "allow-open-chart-window",
+    "allow-open-logs-folder",
+    "allow-get-poll-intervals",
     "allow-get-live-trading",
     "allow-set-live-trading",
     "allow-get-market-status",
@@ -82,6 +84,7 @@
     "allow-get-option-positions",
     "allow-submit-option-instruction",
     "allow-check-for-update",
-    "allow-install-update"
+    "allow-install-update",
+    "allow-get-available-update"
   ]
 }

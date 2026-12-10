@@ -186,6 +186,11 @@ string-based formatter, or ask before adding a library).
   `--loss` disconnected/401), host name, per-poller "last updated", key expiry. When a
   poller is older than 3× its interval, its text turns `--live` and reads "Quotes stale
   · 41s".
+  **As built (P8-04)**: when an update is available (prod build; the quiet launch check or
+  a manual check found a newer version), a small link "Update available" (12 px,
+  `--accent-text`, 500) sits at the right, before the key expiry; `aria-label`
+  "Update available: InvestPro {version}. Open Settings, Updates." It goes to
+  `/settings#updates` (§5.10). It never installs anything. Mock build: never shown.
 
 Routes: `/portfolio` (default), `/orders`, `/markets` (§5.11), `/instrument/:id`,
 `/watchlists`, `/watchlists/:id`, `/screeners`, `/screeners/:id`, `/options` (§5.12),
@@ -215,6 +220,10 @@ visible).
   not editable".
 - Errors: 401 → "That key was rejected. Check it hasn't expired or been revoked."
   Network → "Couldn't reach ClearStreet. Check your connection and try again."
+- **As built (P8-03)**: when opened while a key is connected (Settings → "Replace API
+  key…", the key-expiry banner), a link-styled button "Keep the current key" under
+  "Connect" goes back (to Settings when it came from there, else `/portfolio`) without
+  pasting anything. Live trading stays off.
 
 ### 5.1b Choose a passphrase (Linux fallback only, after Connect)
 - Shown when `connect_account` returns `needs_passphrase`. Title "Protect your key".
@@ -716,11 +725,50 @@ folder").
 **As built (P7-03)**: a "Safety" card first, with a "Show safety tour" button that
 re-opens the safety tour (§6.4).
 
-**As built (P7-01)**: an "Updates" card after Omni (part of "About"; logs folder still to
-come). Text `InvestPro {version} ({build} build)` (from `get_build_info`). Mock build: the
-muted line "Updates are only available in release builds." and no button. Prod build: a
-`Check for updates` button (label `Checking…` while it runs; nothing is checked
-automatically). Results in a `role="status"` area: "You're on the latest version.", or
+**As built (P8-03)**: card order Safety, Account, Trading, Polling, Notifications, Omni,
+Updates, About. There is no "More settings arrive in a later phase." line any more.
+- **Account**: a definition list "Connected account" (`Margin · ••••9816`, the same label
+  as the top-bar picker, §4), "Host" (host in mono + muted "Mock build" / "Production"),
+  "Key expires" (`YYYY-MM-DD (in N days)`, only when the JWT has `exp`). Not connected
+  (e.g. 401): "Not connected." Two secondary buttons, "Replace API key…" and "Disconnect",
+  both described by the muted hint "Replacing or disconnecting the key turns live trading
+  off. Disconnect deletes the saved key from this computer after you confirm." "Replace
+  API key…" turns live trading off (`set_live_trading(false)`, no dialog) and opens
+  `/connect` (§5.1; pasting there is the usual replace: `connect_account` forces live
+  trading off again). If turning it off fails, the error shows (`role="alert"`) and it
+  stays on Settings. "Disconnect" calls `forget_key`: Rust's native "Disconnect
+  ClearStreet?" dialog (Linux file: "Delete the encrypted key file?"); confirming deletes
+  the key, live trading goes off, the query cache is cleared and the app goes to
+  `/connect`; the safe button changes nothing and shows nothing. The key is never shown.
+- **Trading**: "Row density" segmented control (Compact / Comfortable, 40 px) with the hint
+  "Comfortable makes every table's rows taller."; selects "Default order type" and
+  "Default time in force" (the ticket's own option lists and labels, §5.4) described by
+  "New order tickets start with these. Every order is still checked before it can be
+  previewed." Each change saves at once (`update_settings`; errors in `role="alert"`).
+  Density is provided by the shell to every `DataTable` (§7). The ticket starts new orders
+  with the defaults (after "Add to batch" it keeps the current type/TIF, as before); a
+  prefill with a price from another screen uses Limit when the default type has no limit
+  price.
+- **Polling**: read-only rows from `get_poll_intervals` (Rust's constants): "Quotes 3 s
+  while the market is open, 60 s when it's closed", "Portfolio 10 s … 5 min …", "Orders 2 s
+  while you have open orders; otherwise 30 s", "Omni 1 s while an answer is coming in,
+  slowing to 5 s; otherwise 60 s", "Market clock 60 s", then the muted note "Set by
+  InvestPro. Not editable."
+- **About**: "Version {version}" and "Build Mock build · {host}" / "Production · {host}",
+  then a secondary "Open logs folder" button (`open_logs_folder`; Rust picks the folder)
+  described by "Log files from the last 7 days. They help with troubleshooting and never
+  include your API key." A failure shows "Couldn't open the logs folder." (`role="alert"`).
+
+**As built (P7-01)**: an "Updates" card after Omni (`id="updates"`, focusable with
+`tabIndex=-1`). Text `InvestPro {version} ({build} build)` (from `get_build_info`). Mock
+build: the muted line "Updates are only available in release builds." and no button. Prod
+build: a `Check for updates` button (label `Checking…` while it runs). **P8-04:** the
+prod build also checks once, quietly, at launch; if that found a newer version
+(`get_available_update` / `update-available`), the card already shows "InvestPro
+{version} is available." with the Install button, without pressing Check. Opening
+`/settings#updates` (the status-bar notice, §4) scrolls to and focuses this card. A manual
+check result replaces the launch result (and hides the status-bar notice when it finds
+nothing). Results in a `role="status"` area: "You're on the latest version.", or
 "InvestPro {version} is available." with the date (`YYYY-MM-DD`, muted) and the release
 notes as plain pre-wrapped text, then an `Install and restart…` button described by the
 hint "Installing turns live trading off and restarts InvestPro. It waits until no order
@@ -1093,7 +1141,7 @@ Library test for its states.
 | `Money`, `Price`, `Qty` | `value: string` | wrap the formatters, mono |
 | `Callout` | `tone: 'live'\|'loss'\|'info'; title?` | triangle / circle icon |
 | `Card` | `title?, actions?` | `--s1`, border, `--r-md` |
-| `DataTable<T>` | `columns, rows, rowKey, onRowClick?, density` | sticky header, zebra, right-aligned numeric, horizontal scroll box |
+| `DataTable<T>` | `columns, rows, rowKey, onRowClick?, density` | sticky header, zebra, right-aligned numeric, horizontal scroll box; the Settings density (`DensityContext`, P8-03) makes it comfortable too |
 | `Tile` | `label, value, sub?, tone?` | dashboard tiles |
 | `Skeleton` | `w, h` | `--s2` pulse (disable with `prefers-reduced-motion`) |
 | `EmptyState` | `text, action?` | |

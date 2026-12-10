@@ -1,15 +1,18 @@
-//! `commands/app.rs` group (docs/IPC.md). More commands (logs) arrive in later tasks.
+//! `commands/app.rs` group (docs/IPC.md).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager as _, State};
+use tauri_plugin_opener::OpenerExt as _;
 
 use crate::chart::{self, ChartTarget};
 use crate::clearstreet::ClearStreetApi;
 use crate::commands::market::fetch_instrument;
 use crate::config;
 use crate::error::AppError;
+use crate::pollers::intervals::{self, PollInterval};
 use crate::settings::{Settings, SettingsPatch};
 use crate::state::AppState;
 
@@ -65,6 +68,46 @@ pub async fn update_settings(
         Err(e) => tracing::warn!(error = %e, "tray icon task failed"),
     }
     Ok(updated)
+}
+
+/// `get_poll_intervals` (task P8-03): the poll intervals for Settings → Polling, read-only,
+/// from the constants the pollers run on.
+#[tauri::command]
+pub fn get_poll_intervals() -> Vec<PollInterval> {
+    intervals::poll_intervals()
+}
+
+/// `internal` when the logs folder can't be created or opened.
+pub const MSG_LOGS_FOLDER: &str = "Couldn't open the logs folder.";
+
+/// Makes sure the logs folder exists and returns it as a string the opener accepts.
+/// The folder is always the app's own log dir (chosen by Rust, never by the UI).
+pub fn prepare_logs_dir(dir: &Path) -> Result<String, AppError> {
+    std::fs::create_dir_all(dir).map_err(|e| AppError::internal_with_cause(MSG_LOGS_FOLDER, e))?;
+    dir.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| AppError::internal(MSG_LOGS_FOLDER))
+}
+
+/// `open_logs_folder` (task P8-03): opens the app log directory (`app_log_dir`, where
+/// `logging.rs` writes) in the system file manager. Takes no input: the path is chosen
+/// here, and the webview has no opener permission.
+#[tauri::command]
+pub async fn open_logs_folder(app: AppHandle) -> Result<(), AppError> {
+    let dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|e| AppError::internal_with_cause(MSG_LOGS_FOLDER, e))?;
+    // Creating the folder and starting the file manager are blocking calls.
+    tokio::task::spawn_blocking(move || {
+        let path = prepare_logs_dir(&dir)?;
+        app.opener().open_path(path, None::<&str>).map_err(|e| {
+            tracing::warn!(error = %e, "couldn't open the logs folder");
+            AppError::internal(MSG_LOGS_FOLDER)
+        })
+    })
+    .await
+    .map_err(AppError::from)?
 }
 
 // ---------------------------------------------------------------------------------------
@@ -190,6 +233,18 @@ mod tests {
         assert_eq!(json["build"], config::BUILD);
         assert_eq!(json["host"], config::host());
         assert_eq!(json.as_object().map(|o| o.len()), Some(3));
+    }
+
+    #[test]
+    fn logs_dir_is_created_and_returned() {
+        let root = std::env::temp_dir().join(format!("investpro-logs-{}", uuid::Uuid::now_v7()));
+        let dir = root.join("logs");
+        let path = prepare_logs_dir(&dir).expect("created");
+        assert!(dir.is_dir());
+        assert_eq!(path, dir.to_str().expect("utf-8"));
+        // Already there: still fine.
+        assert!(prepare_logs_dir(&dir).is_ok());
+        std::fs::remove_dir_all(&root).expect("cleanup");
     }
 
     mod chart_window {

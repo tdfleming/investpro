@@ -4,6 +4,7 @@
 //! market pacing across every registered [`Poller`].
 
 pub mod clock;
+pub mod intervals;
 pub mod omni;
 pub mod orders;
 pub mod portfolio;

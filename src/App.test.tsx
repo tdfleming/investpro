@@ -40,6 +40,7 @@ vi.mock("./lib/ipc", () => ({
   setQuoteSubscriptions: vi.fn(() => Promise.resolve()),
   getLiveTrading: vi.fn(() => Promise.resolve(false)),
   setLiveTrading: vi.fn(),
+  getAvailableUpdate: vi.fn(() => Promise.resolve(null)),
 }));
 
 const MOCK_BALANCES: AccountBalances = {
@@ -141,6 +142,22 @@ describe("App session routing and screens", () => {
     for (const btn of screen.getAllByRole("button")) {
       expect(btn).toHaveAccessibleName();
     }
+  });
+
+  it("Connect offers a way back only while a key is connected (P8-03 replace flow)", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.getSessionState).mockResolvedValue({
+      state: "connected",
+      host: "localhost:4011",
+      build: "mock",
+      accountIds: [19816],
+      selectedAccountId: 19816,
+    });
+    vi.mocked(ipc.getBalances).mockResolvedValue(MOCK_BALANCES);
+    renderApp("/connect");
+    await user.click(await screen.findByRole("button", { name: "Keep the current key" }));
+    expect(await screen.findByRole("heading", { name: "Portfolio" })).toBeInTheDocument();
+    expect(ipc.connectAccount).not.toHaveBeenCalled();
   });
 
   it("session-changed drops every Omni query and the dock state", async () => {

@@ -5,8 +5,11 @@
 //! - **Prod build only.** The `tauri-plugin-updater` dependency exists only with the `prod`
 //!   feature; mock/dev builds refuse both commands with [`MSG_RELEASE_ONLY`] (like the
 //!   single-instance guard, they must never touch a prod install).
-//! - **Never automatic.** Nothing checks or installs by itself; the user starts both from
-//!   Settings → Updates.
+//! - **Never installs by itself.** The user starts installs from Settings → Updates. The
+//!   only automatic step is one quiet check at launch (P8-04, [`startup_check`], prod
+//!   build only): errors and offline are only logged; a newer version is remembered for
+//!   `get_available_update` and announced with `update-available` so the status bar can
+//!   show a notice. It never downloads or installs.
 //! - **Install guard** ([`install`]): refuses while an order change or option instruction
 //!   is being sent; downloads (and signature-checks) the package first; asks in a native
 //!   dialog (UI_SPEC §6.3 "Install update"); turns live trading off; checks again that
@@ -56,6 +59,9 @@ pub fn dialog_title(version: &str) -> String {
     format!("Install InvestPro {version} and restart?")
 }
 
+/// Event sent to the main window when the launch check finds a newer version (P8-04).
+pub const EVENT_UPDATE_AVAILABLE: &str = "update-available";
+
 /// Reason recorded when the install turns live trading off.
 pub const LIVE_OFF_REASON: &str = "installing an update";
 
@@ -97,11 +103,13 @@ pub trait UpdateSource: Send + Sync {
     async fn check(&self) -> Result<Option<Arc<dyn PendingUpdate>>, AppError>;
 }
 
-/// Managed state: the last update `check_for_update` found, and whether an install is
-/// running.
+/// Managed state: the last update a check found (the launch check or `check_for_update`),
+/// and whether an install is running.
 #[derive(Default)]
 pub struct Updates {
     pending: Mutex<Option<Arc<dyn PendingUpdate>>>,
+    /// What the last successful check reported, if it offered a version.
+    offered: Mutex<Option<UpdateCheck>>,
     installing: AtomicBool,
 }
 
@@ -113,6 +121,17 @@ impl Updates {
     fn pending(&self) -> std::sync::MutexGuard<'_, Option<Arc<dyn PendingUpdate>>> {
         // A poisoned slot still holds a whole `Option`; nothing unsafe follows from it.
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn offered_slot(&self) -> std::sync::MutexGuard<'_, Option<UpdateCheck>> {
+        // Same as above: always a whole `Option`.
+        self.offered.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `get_available_update`: the newer version the last check offered, if any. Always
+    /// `None` in mock/dev builds (nothing ever checks there).
+    pub fn available(&self) -> Option<UpdateCheck> {
+        self.offered_slot().clone()
     }
 }
 
@@ -167,12 +186,31 @@ pub async fn check(
         },
     };
     *updates.pending() = found;
+    *updates.offered_slot() = result.available.then(|| result.clone());
     tracing::info!(
         current = current_version,
         offered = result.version.as_deref().unwrap_or("none"),
         "checked for updates"
     );
     Ok(result)
+}
+
+/// The quiet check at launch (P8-04, prod build only): like [`check`], but any error
+/// (offline, GitHub down, bad `latest.json`) is only logged and reads as "nothing new".
+/// Returns the offer when a newer version exists. Never downloads or installs.
+pub async fn startup_check(
+    source: &dyn UpdateSource,
+    updates: &Updates,
+    current_version: &str,
+) -> Option<UpdateCheck> {
+    match check(source, updates, current_version).await {
+        Ok(found) if found.available => Some(found),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::info!(error = %e.message, "launch update check failed; ignoring");
+            None
+        }
+    }
 }
 
 /// What [`install`] needs from the app.
@@ -251,6 +289,7 @@ pub async fn install(
         .await
         .map_err(AppError::from)??;
     *updates.pending() = None;
+    *updates.offered_slot() = None;
     Ok(())
 }
 
@@ -265,7 +304,7 @@ pub mod plugin {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use tauri::AppHandle;
+    use tauri::{AppHandle, Emitter as _, Manager as _};
     use tauri_plugin_updater::UpdaterExt as _;
 
     use super::{
@@ -282,6 +321,29 @@ pub mod plugin {
             .and_then(|u| u.get("pubkey"))
             .and_then(|k| k.as_str())
             .map(String::from)
+    }
+
+    /// P8-04: checks once, in the background, right after launch. Skipped when the
+    /// updater key isn't configured. A newer version is stored (for
+    /// `get_available_update` and a later `install_update`) and sent to the main window as
+    /// `update-available`. Errors are only logged; nothing is downloaded or installed.
+    pub fn spawn_startup_check(app: &AppHandle) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if super::require_pubkey(configured_pubkey(&app).as_deref()).is_err() {
+                tracing::info!("updater not configured; skipping the launch update check");
+                return;
+            }
+            let updates = app.state::<super::Updates>();
+            let source = PluginSource(app.clone());
+            let Some(found) = super::startup_check(&source, &updates, crate::config::VERSION).await
+            else {
+                return;
+            };
+            if let Err(e) = app.emit_to("main", super::EVENT_UPDATE_AVAILABLE, &found) {
+                tracing::warn!(error = %e, "couldn't emit update-available");
+            }
+        });
     }
 
     pub struct PluginSource(pub AppHandle);
@@ -504,6 +566,88 @@ mod tests {
         let json = serde_json::to_value(&some).expect("json");
         assert_eq!(json["currentVersion"], "0.1.0");
         assert_eq!(json["available"], true);
+    }
+
+    struct FailingSource;
+
+    #[async_trait]
+    impl UpdateSource for FailingSource {
+        async fn check(&self) -> Result<Option<Arc<dyn PendingUpdate>>, AppError> {
+            Err(AppError::network(MSG_CHECK_FAILED))
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_check_ignores_errors_and_reports_only_a_newer_version() {
+        let (live, _) = live();
+        let updates = Updates::new();
+        assert_eq!(startup_check(&FailingSource, &updates, "0.1.0").await, None);
+        assert_eq!(updates.available(), None);
+        assert_eq!(startup_check(&Source(None), &updates, "0.1.0").await, None);
+        assert_eq!(updates.available(), None);
+
+        let update = FakeUpdate::new("0.2.0", live.clone());
+        let found = startup_check(&Source(Some(update.clone())), &updates, "0.1.0")
+            .await
+            .expect("offered");
+        assert_eq!(found.version.as_deref(), Some("0.2.0"));
+        assert_eq!(updates.available(), Some(found));
+        // It only looks: nothing downloaded or installed, live trading untouched.
+        assert_eq!(update.downloads.load(Ordering::SeqCst), 0);
+        assert!(update.installs().is_empty());
+        assert!(!live.is_on());
+    }
+
+    #[tokio::test]
+    async fn the_launch_offer_installs_only_through_the_guard() {
+        let (live, _) = live();
+        turn_on(&live).await;
+        let update = FakeUpdate::new("0.2.0", live.clone());
+        let updates = Updates::new();
+        startup_check(&Source(Some(update.clone())), &updates, "0.1.0")
+            .await
+            .expect("offered");
+        let busy = never_busy();
+        // Declining the native dialog installs nothing and keeps the offer.
+        let err = install(
+            InstallDeps {
+                live: &live,
+                dialog: Arc::new(FakeDialog::answers([false])),
+                trading_busy: &busy,
+            },
+            &updates,
+            "0.2.0",
+        )
+        .await
+        .expect_err("declined");
+        assert_eq!(err.kind, ErrorKind::CancelledByUser);
+        assert!(update.installs().is_empty());
+        assert!(updates.available().is_some(), "still offered");
+        // Confirming turns live trading off first, then clears the offer.
+        install(
+            InstallDeps {
+                live: &live,
+                dialog: Arc::new(FakeDialog::answers([true])),
+                trading_busy: &busy,
+            },
+            &updates,
+            "0.2.0",
+        )
+        .await
+        .expect("installed");
+        assert_eq!(update.installs(), vec![false]);
+        assert_eq!(updates.available(), None);
+    }
+
+    #[tokio::test]
+    async fn a_later_check_without_an_update_clears_the_offer() {
+        let (live, _) = live();
+        let updates = checked(FakeUpdate::new("0.2.0", live)).await;
+        assert!(updates.available().is_some());
+        check(&Source(None), &updates, "0.1.0")
+            .await
+            .expect("check");
+        assert_eq!(updates.available(), None);
     }
 
     #[tokio::test]

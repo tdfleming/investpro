@@ -15,6 +15,8 @@ const COMMANDS: &[&str] = &[
     "get_settings",
     "update_settings",
     "open_chart_window",
+    "open_logs_folder",
+    "get_poll_intervals",
     "get_live_trading",
     "set_live_trading",
     "get_market_status",
@@ -75,6 +77,7 @@ const COMMANDS: &[&str] = &[
     "submit_option_instruction",
     "check_for_update",
     "install_update",
+    "get_available_update",
 ];
 
 fn main() {

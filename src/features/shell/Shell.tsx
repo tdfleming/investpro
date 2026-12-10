@@ -1,13 +1,15 @@
 import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
-import { LiveRegion } from "../../components";
+import { DensityContext, LiveRegion } from "../../components";
 import { useMarketDataUpdates, usePositionUpdates } from "../../lib/events";
 import { modalOpen } from "../../lib/keyboard";
+import { useSettings } from "../../lib/settings";
 import { useAlertFired } from "../alerts/queries";
 import { OmniDock } from "../omni/OmniDock";
 import { useOmniStore } from "../omni/omniStore";
 import { useOmniResponses } from "../omni/queries";
 import { SafetyTourHost } from "../onboarding/SafetyTour";
+import { UpdateNotice } from "../settings/UpdateNotice";
 import { useOrderUpdates } from "../orders/useOrderData";
 import { Banners } from "./Banners";
 import { SideNav } from "./SideNav";
@@ -42,34 +44,38 @@ export function Shell() {
   useOmniShortcut();
   // Alerts engine → live region + row highlight (the OS notification comes from Rust).
   useAlertFired();
+  // Settings → Trading row density (P8-03), read by every DataTable.
+  const density = useSettings().data?.density ?? "compact";
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg text-text">
-      <TopBar />
+    <DensityContext.Provider value={density}>
+      <div className="flex h-full min-h-0 flex-col bg-bg text-text">
+        <TopBar />
 
-      <div className="flex min-h-0 flex-1">
-        <SideNav />
+        <div className="flex min-h-0 flex-1">
+          <SideNav />
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {/* Global banners (UI_SPEC §6.2) */}
-          <Banners />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {/* Global banners (UI_SPEC §6.2) */}
+            <Banners />
 
-          <main className="relative min-h-0 flex-1 overflow-auto p-6">
-            <Outlet />
-          </main>
+            <main className="relative min-h-0 flex-1 overflow-auto p-6">
+              <Outlet />
+            </main>
+          </div>
+
+          {/* Omni dock pushes the content area (UI_SPEC §5.8) */}
+          <OmniDock />
         </div>
 
-        {/* Omni dock pushes the content area (UI_SPEC §5.8) */}
-        <OmniDock />
+        <StatusBar notice={<UpdateNotice />} />
+
+        {/* The one polite live region (UI_SPEC §9): order status changes, alert fires. */}
+        <LiveRegion />
+
+        {/* First-run safety tour (UI_SPEC §6.4); also opened from Settings. */}
+        <SafetyTourHost />
       </div>
-
-      <StatusBar />
-
-      {/* The one polite live region (UI_SPEC §9): order status changes, alert fires. */}
-      <LiveRegion />
-
-      {/* First-run safety tour (UI_SPEC §6.4); also opened from Settings. */}
-      <SafetyTourHost />
-    </div>
+    </DensityContext.Provider>
   );
 }

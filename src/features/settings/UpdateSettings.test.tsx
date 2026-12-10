@@ -124,4 +124,40 @@ describe("UpdateSettings", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check for updates.");
     expect(screen.getByRole("button", { name: CHECK_BUTTON })).toBeEnabled();
   });
+
+  it("shows the launch check's offer without checking, and installs only on click (P8-04)", async () => {
+    const user = userEvent.setup();
+    prod();
+    vi.mocked(ipc.installUpdate).mockReturnValue(new Promise(() => {}));
+    const onChecked = vi.fn();
+    vi.mocked(ipc.checkForUpdate).mockResolvedValue({ available: false, currentVersion: "0.1.0" });
+    render(
+      <UpdateSettings
+        offered={{ available: true, currentVersion: "0.1.0", version: "0.2.0" }}
+        onChecked={onChecked}
+      />,
+    );
+    expect(screen.getByText(availableLine("0.2.0"))).toBeInTheDocument();
+    expect(ipc.checkForUpdate).not.toHaveBeenCalled();
+    expect(ipc.installUpdate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: INSTALL_BUTTON }));
+    expect(ipc.installUpdate).toHaveBeenCalledWith("0.2.0");
+  });
+
+  it("reports manual check results so the status-bar notice follows them", async () => {
+    const user = userEvent.setup();
+    prod();
+    const onChecked = vi.fn();
+    vi.mocked(ipc.checkForUpdate).mockResolvedValue({ available: false, currentVersion: "0.1.0" });
+    render(
+      <UpdateSettings
+        offered={{ available: true, currentVersion: "0.1.0", version: "0.2.0" }}
+        onChecked={onChecked}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: CHECK_BUTTON }));
+    expect(await screen.findByText(UP_TO_DATE)).toBeInTheDocument();
+    expect(onChecked).toHaveBeenCalledWith({ available: false, currentVersion: "0.1.0" });
+    expect(screen.queryByText(availableLine("0.2.0"))).not.toBeInTheDocument();
+  });
 });
