@@ -92,6 +92,8 @@ describe("accounts wrappers", () => {
     expect(invoke).toHaveBeenNthCalledWith(2, "get_positions");
     expect(invoke).toHaveBeenNthCalledWith(3, "get_portfolio_history", { range: "1M" });
     expect(invoke).toHaveBeenNthCalledWith(4, "get_executions", { pageToken: "tok" });
+    await ipc.computeExposure([]);
+    expect(invoke).toHaveBeenNthCalledWith(5, "compute_exposure", { positions: [] });
   });
 });
 

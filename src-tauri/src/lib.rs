@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod expiry;
+pub mod exposure;
 pub mod keystore;
 pub mod logging;
 pub mod omni;
@@ -484,6 +485,7 @@ pub fn run() {
             commands::accounts::list_accounts,
             commands::accounts::get_balances,
             commands::accounts::get_positions,
+            commands::accounts::compute_exposure,
             commands::accounts::get_portfolio_history,
             commands::accounts::get_executions,
             commands::orders::list_orders,

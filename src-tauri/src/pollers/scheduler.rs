@@ -50,6 +50,10 @@ pub struct PollerHealth {
     pub state: HealthState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// `AppError.kind` of the failed run (P8-07: the 403 and offline banners). Only with a
+    /// failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ErrorKind>,
 }
 
 /// Callback invoked whenever a poller emits a [`PollerHealth`] update.
@@ -230,6 +234,7 @@ async fn run_loop(
                     last_ok_at: last_ok_at.clone(),
                     state: HealthState::Paused,
                     message: None,
+                    error_kind: None,
                 });
                 emitted_paused = true;
             }
@@ -255,6 +260,7 @@ async fn run_loop(
                     last_ok_at: last_ok_at.clone(),
                     state: HealthState::Ok,
                     message: None,
+                    error_kind: None,
                 });
             }
             Err(err) => {
@@ -275,6 +281,7 @@ async fn run_loop(
                     last_ok_at: last_ok_at.clone(),
                     state,
                     message: Some(err.message),
+                    error_kind: Some(err.kind),
                 });
             }
         }
@@ -388,6 +395,7 @@ mod tests {
             last_ok_at: Some("2026-12-04T15:00:00Z".into()),
             state: HealthState::BackingOff,
             message: Some("offline".into()),
+            error_kind: Some(ErrorKind::Network),
         })
         .expect("ser");
         assert_eq!(
@@ -396,7 +404,8 @@ mod tests {
                 "poller": "portfolio",
                 "lastOkAt": "2026-12-04T15:00:00Z",
                 "state": "backing_off",
-                "message": "offline"
+                "message": "offline",
+                "errorKind": "network"
             })
         );
     }
@@ -494,6 +503,22 @@ mod tests {
                 HealthState::BackingOff,
                 HealthState::Ok,
                 HealthState::Ok,
+            ]
+        );
+        // P8-07: failures carry their error kind (offline banner); recoveries clear it.
+        let kinds: Vec<Option<ErrorKind>> = events
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|e| e.error_kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                Some(ErrorKind::Network),
+                Some(ErrorKind::Network),
+                None,
+                None
             ]
         );
     }

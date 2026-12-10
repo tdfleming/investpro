@@ -15,6 +15,7 @@
     "allow-list-accounts",
     "allow-get-balances",
     "allow-get-positions",
+    "allow-compute-exposure",
     "allow-get-portfolio-history",
     "allow-get-executions",
     "allow-list-orders",

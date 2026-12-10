@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "list_accounts",
     "get_balances",
     "get_positions",
+    "compute_exposure",
     "get_portfolio_history",
     "get_executions",
     "list_orders",

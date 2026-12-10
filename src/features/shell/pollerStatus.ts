@@ -42,6 +42,34 @@ export function intervalFor(kind: PollerKind, marketOpen: boolean | null): numbe
   return marketOpen === true ? iv.open : iv.closed;
 }
 
+/** UI_SPEC §6.2 / §6.5 `forbidden` text when Rust sent no message. */
+export const FORBIDDEN_FALLBACK = "ClearStreet says this key isn't allowed to do that.";
+
+/** Pollers whose failures drive the 403 / offline banners (Omni has its own notice, §5.8). */
+const BANNER_POLLERS: readonly PollerKind[] = ["quotes", "portfolio", "orders", "clock"];
+
+/**
+ * UI_SPEC §6.2 banners from poller health (P8-07): `offline` while any account/market
+ * poller's latest run failed with a `network` error; `forbidden` = the message of the first
+ * one whose latest run got a 403. Both clear as soon as those pollers succeed (or pause).
+ */
+export function connectionProblems(health: PollerHealthMap): {
+  offline: boolean;
+  forbidden: string | null;
+} {
+  let offline = false;
+  let forbidden: string | null = null;
+  for (const kind of BANNER_POLLERS) {
+    const h = health[kind];
+    if (!h || h.state === "ok" || h.state === "paused") continue;
+    if (h.errorKind === "network") offline = true;
+    if (h.errorKind === "forbidden" && forbidden === null) {
+      forbidden = h.message?.trim() || FORBIDDEN_FALLBACK;
+    }
+  }
+  return { offline, forbidden };
+}
+
 /** Any poller retrying or failing → the connection dot turns amber ("degraded"). */
 export function isDegraded(health: PollerHealthMap): boolean {
   return Object.values(health).some((h) => h.state === "backing_off" || h.state === "error");

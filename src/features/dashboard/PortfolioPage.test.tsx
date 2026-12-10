@@ -34,6 +34,9 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("../../lib/ipc", () => ({
   getBalances: vi.fn(),
   getPositions: vi.fn(),
+  computeExposure: vi.fn(() =>
+    Promise.resolve({ gross: "0", net: "0", long: "0", short: "0" }),
+  ),
   getPortfolioHistory: vi.fn(),
   getExecutions: vi.fn(),
   listWatchlists: vi.fn(() => Promise.resolve([])),
@@ -388,6 +391,81 @@ describe("PortfolioPage", () => {
     // Served from the cache: no extra fetches.
     expect(ipc.getBalances).toHaveBeenCalledTimes(1);
     expect(ipc.getPositions).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("exposure tiles (P8-06)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    listeners.clear();
+    useSessionStore.getState().reset();
+    connect();
+    vi.mocked(ipc.getBalances).mockResolvedValue(balances());
+    vi.mocked(ipc.getPortfolioHistory).mockResolvedValue(HISTORY);
+    vi.mocked(ipc.getExecutions).mockResolvedValue({ items: [] });
+  });
+
+  it("shows Rust's gross, net, long and short figures for the loaded positions", async () => {
+    vi.mocked(ipc.getPositions).mockResolvedValue([STOCK, SHORT_PUT]);
+    vi.mocked(ipc.computeExposure).mockResolvedValue({
+      gross: "26137.6",
+      net: "-24857.6",
+      long: "640",
+      short: "25497.6",
+    });
+    renderPage();
+    const section = await screen.findByRole("region", { name: "Exposure" });
+    expect(await within(section).findByText("$26,137.60")).toBeInTheDocument();
+    expect(within(section).getByText("−$24,857.60")).toBeInTheDocument();
+    expect(within(section).getByText("$640.00")).toBeInTheDocument();
+    expect(within(section).getByText("$25,497.60")).toBeInTheDocument();
+    expect(within(section).getByText("Gross exposure")).toBeInTheDocument();
+    expect(within(section).getByText("Long − short")).toBeInTheDocument();
+    expect(ipc.computeExposure).toHaveBeenCalledWith([STOCK, SHORT_PUT]);
+  });
+
+  it("recomputes when a position-update arrives", async () => {
+    vi.mocked(ipc.getPositions).mockResolvedValue([STOCK]);
+    vi.mocked(ipc.computeExposure)
+      .mockResolvedValueOnce({ gross: "100", net: "100", long: "100", short: "0" })
+      .mockResolvedValue({ gross: "250", net: "250", long: "250", short: "0" });
+    renderPage();
+    const section = await screen.findByRole("region", { name: "Exposure" });
+    expect(await within(section).findAllByText("$100.00")).toHaveLength(3);
+    const moved = { ...STOCK, market_value: "250.00" };
+    act(() => {
+      listeners.get("position-update")?.({
+        payload: { at: "2026-12-04T15:45:00Z", balances: balances(), positions: [moved] },
+      });
+    });
+    expect(await within(section).findAllByText("$250.00")).toHaveLength(3);
+    expect(ipc.computeExposure).toHaveBeenLastCalledWith([moved]);
+  });
+
+  it("an empty portfolio shows zeros", async () => {
+    vi.mocked(ipc.getPositions).mockResolvedValue([]);
+    vi.mocked(ipc.computeExposure).mockResolvedValue({
+      gross: "0",
+      net: "0",
+      long: "0",
+      short: "0",
+    });
+    renderPage();
+    const section = await screen.findByRole("region", { name: "Exposure" });
+    expect(await within(section).findAllByText("$0.00")).toHaveLength(4);
+  });
+
+  it("shows a compute error with Retry", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.getPositions).mockResolvedValue([STOCK]);
+    vi.mocked(ipc.computeExposure)
+      .mockRejectedValueOnce({ kind: "internal", message: "Something went wrong inside InvestPro. This is a bug; please report it." })
+      .mockResolvedValue({ gross: "1", net: "1", long: "1", short: "0" });
+    renderPage();
+    const section = await screen.findByRole("region", { name: "Exposure" });
+    await within(section).findByRole("alert");
+    await user.click(within(section).getByRole("button", { name: "Retry" }));
+    expect(await within(section).findAllByText("$1.00")).toHaveLength(3);
   });
 });
 

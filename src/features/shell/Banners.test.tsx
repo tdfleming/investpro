@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionState } from "../../lib/types";
-import { Banners } from "./Banners";
+import { Banners, OFFLINE_TEXT } from "./Banners";
 import { useSessionStore } from "./sessionStore";
 
 type Handler = (e: { payload: unknown }) => void;
@@ -192,5 +192,86 @@ describe("Banners (UI_SPEC §6.2)", () => {
     });
     unmount();
     expect(unlistened).toContain("rate-limited");
+  });
+});
+
+describe("403 and offline banners (P8-07)", () => {
+  const FORBIDDEN = "ClearStreet says this key isn't allowed to do that. (Trading not permitted)";
+
+  function health(poller: string, state: string, errorKind?: string, message?: string) {
+    return {
+      poller,
+      state,
+      ...(errorKind ? { errorKind } : {}),
+      ...(message !== undefined ? { message } : {}),
+    };
+  }
+
+  it("offline: shows while a poller fails with a network error and clears on recovery", async () => {
+    setup(connected(daysFromNow(60)));
+    await emit("poller-health", health("quotes", "ok"));
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+
+    await emit("poller-health", health("quotes", "backing_off", "network", "Couldn't reach"));
+    await emit("poller-health", health("portfolio", "backing_off", "network", "Couldn't reach"));
+    expect(screen.getByRole("status")).toHaveTextContent(OFFLINE_TEXT);
+
+    // One poller recovering isn't enough while another still can't connect.
+    await emit("poller-health", health("quotes", "ok"));
+    expect(screen.getByText(OFFLINE_TEXT)).toBeInTheDocument();
+    await emit("poller-health", health("portfolio", "ok"));
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+  });
+
+  it("offline: other failures (5xx, 429) and Omni don't show it", async () => {
+    setup(connected(daysFromNow(60)));
+    await emit("poller-health", health("orders", "backing_off", "server", "Problem."));
+    await emit("poller-health", health("quotes", "backing_off", "rate_limited", "Slow down."));
+    await emit("poller-health", health("omni", "backing_off", "network", "Couldn't reach"));
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+  });
+
+  it("offline: dismissed stays hidden until it clears, then a new outage shows it again", async () => {
+    setup(connected(daysFromNow(60)));
+    await emit("poller-health", health("clock", "backing_off", "network"));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss connection notice" }));
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+    await emit("poller-health", health("clock", "backing_off", "network"));
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+    await emit("poller-health", health("clock", "ok"));
+    await emit("poller-health", health("clock", "backing_off", "network"));
+    expect(screen.getByText(OFFLINE_TEXT)).toBeInTheDocument();
+  });
+
+  it("403: shows Rust's message as an alert, dismissible, and clears on recovery", async () => {
+    setup(connected(daysFromNow(60)));
+    await emit("poller-health", health("orders", "backing_off", "forbidden", FORBIDDEN));
+    expect(screen.getByRole("alert")).toHaveTextContent(FORBIDDEN);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss permission notice" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    await emit("poller-health", health("orders", "ok"));
+    await emit("poller-health", health("orders", "backing_off", "forbidden", ""));
+    // No message from Rust: the §6.5 default without brackets.
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /^ClearStreet says this key isn't allowed to do that\.Dismiss$/,
+    );
+    await emit("poller-health", health("orders", "ok"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("both hide when the session isn't connected, and pausing clears them", async () => {
+    setup(connected(daysFromNow(60)));
+    await emit("poller-health", health("portfolio", "backing_off", "network"));
+    await emit("poller-health", health("orders", "backing_off", "forbidden", FORBIDDEN));
+    expect(screen.getByText(OFFLINE_TEXT)).toBeInTheDocument();
+    act(() => useSessionStore.setState({ session: { state: "locked" } }));
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+    expect(screen.queryByText(FORBIDDEN)).not.toBeInTheDocument();
+    await emit("poller-health", health("portfolio", "paused"));
+    await emit("poller-health", health("orders", "paused"));
+    act(() => useSessionStore.setState({ session: connected(daysFromNow(60)) }));
+    expect(screen.queryByText(OFFLINE_TEXT)).not.toBeInTheDocument();
+    expect(screen.queryByText(FORBIDDEN)).not.toBeInTheDocument();
   });
 });
