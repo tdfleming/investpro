@@ -16,6 +16,7 @@ export const SETTINGS: Settings = {
   notificationsExpiry: true,
   trayMode: false,
   omniDockWidth: 460,
+  safetyTourSeen: true,
 };
 
 export function draft(overrides: Partial<OrderDraft> = {}): OrderDraft {

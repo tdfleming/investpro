@@ -283,6 +283,8 @@ export type Settings = {
   selectedAccountId?: number;
   /** Watchlist shown in the dashboard right rail; first watchlist when absent or deleted. */
   railWatchlistId?: string;
+  /** First-run safety tour finished or skipped (UI_SPEC §6.4). Gates nothing. */
+  safetyTourSeen: boolean;
 };
 
 export type SettingsPatch = Partial<Settings>;

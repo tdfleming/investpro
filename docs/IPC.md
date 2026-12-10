@@ -558,9 +558,15 @@ type Settings = {
   omniDockWidth: number;
   selectedAccountId?: number;
   railWatchlistId?: string;  // dashboard right-rail watchlist; UI falls back to the first if absent/deleted
+  safetyTourSeen: boolean;   // first-run safety tour finished or skipped (P7-03); default false
 };
 ```
 `liveTrading` is deliberately **not** in Settings.
+
+`safetyTourSeen` (P7-03) only decides whether the safety tour (UI_SPEC §6.4) opens by
+itself once the session is `connected`; the UI sets it to `true` when the tour is
+finished or skipped. It gates nothing and enables nothing. Re-opening the tour from
+Settings doesn't change it. A missing or malformed stored value reads as `false`.
 
 **Single instance (prod build only).** In the `prod` build a second launch exits and the
 running app shows and focuses its main window (also from the tray). Mock/dev builds have

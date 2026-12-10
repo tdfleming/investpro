@@ -6,6 +6,7 @@ import { useAlertFired } from "../alerts/queries";
 import { OmniDock } from "../omni/OmniDock";
 import { useOmniStore } from "../omni/omniStore";
 import { useOmniResponses } from "../omni/queries";
+import { SafetyTourHost } from "../onboarding/SafetyTour";
 import { useOrderUpdates } from "../orders/useOrderData";
 import { Banners } from "./Banners";
 import { SideNav } from "./SideNav";
@@ -64,6 +65,9 @@ export function Shell() {
 
       {/* The one polite live region (UI_SPEC §9): order status changes, alert fires. */}
       <LiveRegion />
+
+      {/* First-run safety tour (UI_SPEC §6.4); also opened from Settings. */}
+      <SafetyTourHost />
     </div>
   );
 }
