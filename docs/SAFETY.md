@@ -306,7 +306,8 @@ still needs `preview_replace` → `submit_replace` (native dialog), cancel still
   `false`, error `cancelled_by_user`.
 - `set_live_trading(false)`: store `false`, emit, audit `live_off`, invalidate nothing
   (previews just can't be submitted).
-- On 401, account switch, or `forget_key`: set to `false`.
+- On 401, account switch, or `forget_key`: set to `false` (`forget_key`: as soon as the
+  user confirms, before the key is deleted, so a failed delete still leaves it off).
 - When the main window is **hidden to the tray** (tray mode, closing the window): set to
   `false` through the same force-off path (emits `live-trading-changed {on:false}`, audits
   `live_off` if it was on; `tray::on_hidden_to_tray`). Showing the window again does **not**

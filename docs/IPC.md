@@ -166,7 +166,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `connect_account` | `key: string` | `SessionState` | Validates with `GET /v1/accounts` (401/403 → `validation` "That key was rejected…"). Keychain: saves and returns `connected`. Linux fallback: returns `needs_passphrase`; the key is held in memory until `set_key_file_passphrase`. Never echoes the key. |
 | `set_key_file_passphrase` | `passphrase: string` | `SessionState` | Linux fallback only; min 10 chars (`validation` with `details.passphrase`). Encrypts the pending key to the file and returns `connected`. |
 | `unlock_key_file` | `passphrase: string` | `SessionState` | Errors: `validation` "Wrong passphrase…" with `details.triesLeft`, `blocked` with `details.retryInSeconds`. |
-| `forget_key` | — | `SessionState` | Raises native confirm ("Disconnect ClearStreet?" / Linux: "Delete the encrypted key file?"); safe button → `cancelled_by_user`. Deletes keychain entry / file, stops pollers. |
+| `forget_key` | — | `SessionState` | Raises native confirm ("Disconnect ClearStreet?" / Linux: "Delete the encrypted key file?"); safe button → `cancelled_by_user` (nothing changes). On confirm, turns live trading off **before** deleting (a failed delete still leaves it off), then deletes keychain entry / file, stops pollers, clears Omni's polls and stored answers. |
 | `select_account` | `accountId: number` | `SessionState` | Restarts account pollers and saves `selectedAccountId` to settings; the next launch opens on it (falls back to the first account if the key no longer has it). |
 
 ### `commands/accounts.rs`

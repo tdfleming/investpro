@@ -9,7 +9,9 @@ use secrecy::SecretString;
 use tauri::State;
 
 use crate::error::AppError;
+use crate::omni::poller::OmniPoller;
 use crate::safety::dialog::ConfirmDialog;
+use crate::safety::live::LiveTrading;
 use crate::session::{Session, SessionState};
 use crate::settings::{SettingsPatch, SettingsService};
 use crate::state::AppState;
@@ -70,15 +72,24 @@ pub async fn forget_key(state: State<'_, AppState>) -> Result<SessionState, AppE
         state.session.clone(),
         state.dialog.clone(),
         state.uses_key_file,
+        &state.live,
+        &state.omni,
     )
     .await
 }
 
 /// Service function behind `forget_key`, testable with a fake dialog.
+///
+/// Once the user confirms, live trading is forced off **before** the key is deleted, so a
+/// failed delete (keychain or key file error) still leaves live trading off. A cancelled
+/// dialog changes nothing. After a successful forget, Omni's polls and stored answers are
+/// dropped (as on `connect_account`).
 pub async fn forget_with_confirm(
     session: Arc<Session>,
     dialog: Arc<dyn ConfirmDialog>,
     uses_key_file: bool,
+    live: &LiveTrading,
+    omni: &OmniPoller,
 ) -> Result<SessionState, AppError> {
     let (title, message, safe, confirm) = if uses_key_file {
         (
@@ -102,7 +113,10 @@ pub async fn forget_with_confirm(
     if !confirmed {
         return Err(AppError::cancelled_by_user());
     }
-    session.forget()
+    live.force_off("disconnect");
+    let state = session.forget()?;
+    omni.clear();
+    Ok(state)
 }
 
 #[tauri::command]
@@ -140,8 +154,27 @@ mod tests {
     use crate::error::ErrorKind;
     use crate::keystore::{KeyBackend, KeyStore};
     use crate::safety::dialog::fake::FakeDialog;
+    use crate::safety::live::test_support as live_support;
     use crate::session::{Emitter, KeyHolder};
     use std::sync::Mutex;
+
+    fn omni() -> OmniPoller {
+        OmniPoller::new(Arc::new(|_| {}))
+    }
+
+    /// A keychain whose delete always fails.
+    struct FailingStore;
+    impl KeyStore for FailingStore {
+        fn load(&self) -> Result<Option<SecretString>, AppError> {
+            Ok(None)
+        }
+        fn save(&self, _: &SecretString) -> Result<(), AppError> {
+            Ok(())
+        }
+        fn delete(&self) -> Result<(), AppError> {
+            Err(AppError::internal("keychain refused"))
+        }
+    }
 
     struct Store(Mutex<bool>);
     impl KeyStore for Arc<Store> {
@@ -182,7 +215,9 @@ mod tests {
     async fn forget_needs_the_confirm_button() {
         let store = Arc::new(Store(Mutex::new(false)));
         let dialog = Arc::new(FakeDialog::answers([false]));
-        let err = forget_with_confirm(session(store.clone()), dialog.clone(), false)
+        let (live, _) = live_support::live();
+        let omni = omni();
+        let err = forget_with_confirm(session(store.clone()), dialog.clone(), false, &live, &omni)
             .await
             .expect_err("declined");
         assert_eq!(err.kind, ErrorKind::CancelledByUser);
@@ -193,7 +228,7 @@ mod tests {
         );
 
         let dialog = Arc::new(FakeDialog::answers([true]));
-        let state = forget_with_confirm(session(store.clone()), dialog, false)
+        let state = forget_with_confirm(session(store.clone()), dialog, false, &live, &omni)
             .await
             .expect("confirmed");
         assert_eq!(state, SessionState::NoKey);
@@ -201,10 +236,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn confirmed_forget_turns_live_off_before_deleting_and_clears_omni() {
+        let (live, _) = live_support::live();
+        let omni = omni();
+
+        // Cancelled: live trading and Omni untouched.
+        live_support::turn_on(&live).await;
+        omni.track("resp-1", "thread-1", 19816);
+        let dialog = Arc::new(FakeDialog::answers([false]));
+        let failing = || {
+            let emit: Emitter = Arc::new(|_| {});
+            Arc::new(Session::new(
+                KeyBackend::Store(Box::new(FailingStore)),
+                Arc::new(KeyHolder::default()),
+                emit,
+                "h".into(),
+                "mock".into(),
+            ))
+        };
+        let err = forget_with_confirm(failing(), dialog, false, &live, &omni)
+            .await
+            .expect_err("declined");
+        assert_eq!(err.kind, ErrorKind::CancelledByUser);
+        assert!(live.is_on(), "a cancelled dialog changes nothing");
+        assert_eq!(omni.tracked_account("resp-1"), Some(19816));
+
+        // Confirmed, but the keychain delete fails: live trading is already off.
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = forget_with_confirm(failing(), dialog, false, &live, &omni)
+            .await
+            .expect_err("delete failed");
+        assert_eq!(err.message, "keychain refused");
+        assert!(
+            !live.is_on(),
+            "live trading off even though the delete failed"
+        );
+
+        // Confirmed and deleted: Omni's polls and answers are dropped.
+        let store = Arc::new(Store(Mutex::new(false)));
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        forget_with_confirm(session(store), dialog, false, &live, &omni)
+            .await
+            .expect("forgotten");
+        assert_eq!(omni.tracked_account("resp-1"), None, "Omni cleared");
+    }
+
+    #[tokio::test]
     async fn key_file_wording_on_linux_fallback() {
         let store = Arc::new(Store(Mutex::new(false)));
         let dialog = Arc::new(FakeDialog::answers([false]));
-        let _ = forget_with_confirm(session(store), dialog.clone(), true).await;
+        let (live, _) = live_support::live();
+        let _ = forget_with_confirm(session(store), dialog.clone(), true, &live, &omni()).await;
         assert_eq!(
             dialog.shown.lock().expect("lock")[0].0,
             "Delete the encrypted key file?"
