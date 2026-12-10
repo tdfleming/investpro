@@ -50,6 +50,8 @@ pub struct AppState {
     pub broad_funds: Arc<crate::learn::BroadFunds>,
     /// Guided/Pro and Practice/Real (SAFETY.md §9.1, N-8).
     pub mode: Arc<crate::mode::ModeService>,
+    /// Rules-based plan health (N1-04): `plan_health`, `plan_accept`, portfolio poller.
+    pub plan_health: Arc<crate::guided::health::HealthService>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

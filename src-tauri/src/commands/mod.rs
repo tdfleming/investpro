@@ -13,6 +13,8 @@ pub mod market;
 pub mod mode;
 pub mod omni;
 pub mod orders;
+pub mod plan;
+pub mod profile;
 pub mod research;
 pub mod screeners;
 pub mod session;

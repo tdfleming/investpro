@@ -94,6 +94,14 @@
     "allow-mode-set-guided",
     "allow-mode-set-money",
     "allow-mode-pro-check-questions",
-    "allow-mode-pro-check-submit"
+    "allow-mode-pro-check-submit",
+    "allow-profile-get",
+    "allow-profile-save",
+    "allow-plan-get",
+    "allow-plan-list-versions",
+    "allow-plan-template",
+    "allow-plan-save-draft",
+    "allow-plan-accept",
+    "allow-plan-health"
   ]
 }

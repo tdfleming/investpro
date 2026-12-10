@@ -87,6 +87,14 @@ const COMMANDS: &[&str] = &[
     "mode_set_money",
     "mode_pro_check_questions",
     "mode_pro_check_submit",
+    "profile_get",
+    "profile_save",
+    "plan_get",
+    "plan_list_versions",
+    "plan_template",
+    "plan_save_draft",
+    "plan_accept",
+    "plan_health",
 ];
 
 fn main() {

@@ -207,6 +207,15 @@ the table. `db::AuditAction` gained `ModeChange`, `GuidedAck`, `CoachKeySet`,
   never replaced (a `previous_close` row may be). `close` is `Decimal::to_string()` (scale
   kept). `prune_daily_closes(today)` deletes `date < today − 400 days`; `db::prune` at
   startup calls it with the UTC date.
+- As built (N1-04): the JSON columns are written only by `guided/plan.rs`, after
+  validation. `investor_profile.profile_json` = `InvestorProfileInput` (camelCase, `goals`
+  sorted; `riskScore` / `updatedAt` are the row's columns, not in the JSON).
+  `plan_versions.plan_json` = the validated `PlanInput` (camelCase, trimmed title,
+  normalised percent strings, `wontDo` sorted); `plan_versions.source` mirrors
+  `PlanInput.source` and wins when they differ on read. Plan health reads `kv`
+  `mode_state` (`mode` / `money` only; missing row = practice), `unknown_orders`
+  (`checking` / `not_found` for the selected account) and counts `daily_closes` per held
+  instrument over the 400-day window.
 
 New `kv` keys: `mode_state` (`{"mode":"guided","money":"practice","lastGuidedMoney":"practice","proUnlockedAt":null}`),
 `pro_check_passed_at` (RFC 3339), `daily_closes_last_run` (YYYY-MM-DD). `mode_state` and `pro_check_passed_at` as built N1-03 (`mode.rs`; `proUnlockedAt` is RFC 3339 when set).

@@ -62,6 +62,15 @@ import type {
   GlossaryTerm,
 } from "./types";
 import type { ModeState, Money, ProCheckQuestions, ProCheckResult } from "./types";
+import type {
+  CurrentPlans,
+  InvestorProfile,
+  InvestorProfileInput,
+  PlanHealth,
+  PlanInput,
+  PlanVersion,
+  PlanVersionSummary,
+} from "./types";
 
 /**
  * `invoke` whose rejection is always a displayable AppError (src/lib/errors.ts), so no
@@ -375,3 +384,23 @@ export const modeProCheckQuestions = () => invoke<ProCheckQuestions>("mode_pro_c
 /** Grades the answers (question id → option id); a pass is stored in Rust. */
 export const modeProCheckSubmit = (answers: Record<string, string>) =>
   invoke<ProCheckResult>("mode_pro_check_submit", { answers });
+
+// commands/profile.rs (N1-04). Local only; never touches an order.
+/** The saved "About you" profile, or null. */
+export const profileGet = () => invoke<InvestorProfile | null>("profile_get");
+/** Validates in Rust (`validation`, `details` keyed by field) and computes `riskScore`. */
+export const profileSave = (profile: InvestorProfileInput) =>
+  invoke<InvestorProfile>("profile_save", { profile });
+
+// commands/plan.rs (N1-04). Plans never move money (no dialog).
+export const planGet = () => invoke<CurrentPlans>("plan_get");
+/** Newest first. */
+export const planListVersions = () => invoke<PlanVersionSummary[]>("plan_list_versions");
+/** Rules-based starter plan; `blocked` "Answer the About you questions first." without a profile. */
+export const planTemplate = () => invoke<PlanInput>("plan_template");
+/** Replaces the current draft. Bounds checked in Rust (`details` keys like `limits.hardCeilingPct`). */
+export const planSaveDraft = (plan: PlanInput) => invoke<PlanVersion>("plan_save_draft", { plan });
+/** Draft → accepted; the previous accepted → superseded. Rust emits `plan-health` after. */
+export const planAccept = (version: number) => invoke<PlanVersion>("plan_accept", { version });
+/** Rules-based plan health (no AI) for the current money. */
+export const planHealth = () => invoke<PlanHealth>("plan_health");
