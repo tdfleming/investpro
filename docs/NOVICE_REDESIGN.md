@@ -1,7 +1,16 @@
 # InvestPro for novice investors: redesign plan
 
-Status: **proposal, not approved.** No code has changed. Nothing here overrides
-`SAFETY.md`, `IPC.md` or `CLAUDE.md` until the user approves it and the docs are updated.
+Status: **approved 2026-12-10; specified in the docs below.** The decisions are in §9
+(and `PLAN.md` §12). The binding contracts now live in the build docs, which win over this
+file wherever they differ: `SAFETY.md` §9 (N-rules, coach rules), `IPC.md` § Novice
+redesign (planned commands and events), `DB_SCHEMA.md` (migrations 0003–0007),
+`UI_SPEC.md` §10 (Guided screens, copy, advice-language rules), `TESTING.md` §7 (fake LLM,
+mock coach, evals), `TASKS.md` § Novice redesign (N1-01…). No app code has changed yet
+(phase N0 is docs only).
+
+This file stays as the rationale. App state at approval: Phases 0–8 are complete
+(release 0.1.2). Easy-to-borrow shorts and option exercise instructions exist (Phase 6),
+option writing is blocked (D4), and the Markets and Options screens exist (Phase 8).
 
 ---
 
@@ -15,9 +24,9 @@ intent). It does nothing to protect a novice from **bad decisions**. Specific pr
 |---|---|
 | Vocabulary | Six order types, seven time-in-force values, SOR/VWAP/TWAP/DMA, `position_intent`, OSI symbols, Rule 201, margin type, borrow rate. None of these is explained anywhere in the UI. |
 | Default screen | The Portfolio page shows balances, buying power, margin and exposure tiles. It doesn't answer "Am I OK? Am I on track?" |
-| Order ticket | Every option is shown at once. A beginner can place a market order in after-hours trading, a trailing stop-limit, or a short sale (once P6-03 lands) without knowing what any of them do. |
+| Order ticket | Every option is shown at once. A beginner can place a market order in after-hours trading, a trailing stop-limit, or an easy-to-borrow short sale (enabled in P6-03) without knowing what any of them do. Option writing is already blocked (D4). |
 | Idea generation | The screener is built from the catalog's raw fields (P/E, EV/EBITDA…). A novice doesn't know which filters matter. |
-| Research | It shows raw financial statements and transcripts, with no "so what". |
+| Research | It shows raw financial statements and transcripts, with no "so what". The Markets screen (P8-01) shows the economic calendar and headlines with no link to the user's holdings. |
 | Omni AI | A chat box for people who already know what to ask. Its only actions are prefill order / chart / screener, and it has no idea what the user is trying to achieve. |
 | Behaviour | Nothing stops the classic mistakes: putting 60% into one stock, panic-selling after a drop, chasing a stock that's up 40% today, trading on margin without knowing it, over-trading. |
 | Practice | The only way to learn is with real money. The stateful mock exists, but only for developers. |
@@ -94,8 +103,9 @@ Above the existing quote and chart:
   a date).
 - **"How it fits your plan":** "Buying $1,000 would make this 14% of your portfolio,
   above your 10% limit." It also covers sector overlap with existing holdings.
-- **For funds/ETFs:** what's inside it and what it costs, as far as the API supports.
-  Gap: the spec may not expose holdings or expense ratios; see §8.
+- **For funds/ETFs:** the API has no fund data (no ETF type, holdings or expense ratio;
+  §8). Fund pages show the description and, for funds on the shipped broad-fund list, a
+  plain "what it is" line. No "what's inside" card.
 - **Bull/bear summary** clearly labelled as opinion-shaped, with no price targets from
   the AI itself. Analyst targets are shown only as "analysts' average target" with a
   source.
@@ -182,12 +192,15 @@ guardrails, structured outputs and tool use. Omni can't be configured that way.
 API)** as the "Coach engine", called **from Rust** with `reqwest` (already a
 dependency; no SDK needed). Keep Omni as an optional second source (e.g. "Ask
 ClearStreet Omni") for users who have it entitled.
-- Model tiering: a fast, small model for glossary/explanations and classification
-  (e.g. trade-reason tagging). A mid-tier model for company summaries, daily briefs and
-  pre-trade review. The most capable model only for the monthly review and rebalancing
-  explanations. Configurable; usage is metered and shown in Settings.
-- **Decision needed (D-N1):** this sends portfolio data to a second external service.
-  It needs its own consent screen, key, and an entry in `PLAN.md` §3. See §9.
+- Models (as approved): **every coach route defaults to `claude-opus-5-5`**; the model
+  is configurable per route (Opus 5.5, Sonnet 5.5, Haiku 5.5). Whether cheap routes
+  (glossary, trade-reason tagging) should default to Sonnet or Haiku is an **open
+  question** for the user (§9.1), not decided here. Depth is set per route with
+  `output_config.effort`. Usage is metered in Rust from the API's `usage` and shown in
+  Settings with a monthly cap.
+- **Decided (D-N1, yes):** this sends portfolio data to a second external service. It
+  has its own consent screen, its own key in the OS keychain (never leaves Rust) and an
+  entry in `PLAN.md` §3. Request details: `SAFETY.md` §9.3, `IPC.md` § `commands/coach.rs`.
 
 ### 4.2 Shape: a tool-using agent with read-only tools
 ```
@@ -242,13 +255,18 @@ UI ──invoke──► commands/coach.rs ──► coach/ (Rust)
 - The whole `SAFETY.md` engine: S-1…S-16, native dialogs, the live switch, preview tokens,
   reconciliation, the audit log, no automatic retries.
 - Decimal-only money, the JWT never leaving Rust, a fixed base URL, chart isolation.
-- Pro mode = today's screens, reachable on purpose. Nothing built in Phases 0–5 is thrown
+- Pro mode = today's screens, reachable on purpose. Nothing built in Phases 0–8 is thrown
   away. Guided screens are a new layer over the same commands.
 
 ## 6. New safety rules for Guided mode (enforced in Rust)
 
-Proposed as a new section in `SAFETY.md` with IDs `N-n`, enforced in `preview_batch`
-(Rust), so AI drafts and the UI can't get around them, the same as S-7.
+Now specified in `SAFETY.md` §9 with IDs `N-n` (that section wins; the table below is the
+original proposal). Enforced in `preview_batch` (Rust) and in the paper engine, so AI
+drafts and the UI can't get around them, the same as S-7. Changes made while specifying
+(after checking the API, §8): N-1 can't tell an ETF from a stock (the API has no such
+type), so it allows `COMMON_STOCK` and blocks OTC venues; N-3 uses `settled_cash` minus
+open buys; N-5 exempts a shipped list of broad-market funds up to the plan's core target;
+N-7 counts day trades locally from executions (the API has no PDT fields).
 
 | ID | Rule (Guided mode, real or practice) |
 |---|---|
@@ -266,9 +284,12 @@ Proposed as a new section in `SAFETY.md` with IDs `N-n`, enforced in `preview_ba
 Each rule gets named tests (`n2_guided_blocks_etb_short`, …), matching the existing S-test
 convention.
 
-## 7. Contract and data changes (to be specified before coding)
+## 7. Contract and data changes (specified in N0)
 
-**IPC (new groups; exact names to be agreed in `IPC.md` before any code):**
+The exact contracts are in `IPC.md` § Novice redesign, `DB_SCHEMA.md` (0003–0007) and
+`UI_SPEC.md` §10. The list below is the original outline.
+
+**IPC (new groups):**
 - `profile_*` / `plan_*`: get/save profile, get/save/accept plan (versioned), plan health.
 - `paper_*`: create/reset account, preview/submit paper orders, positions, history.
 - `journal_*`: list/add/update entries; link to order IDs.
@@ -283,40 +304,64 @@ convention.
 `paper_fills`, `coach_cache`, `coach_usage`, `lesson_progress`, `daily_closes` (§8).
 
 **Dependencies:** none needed for the LLM call (`reqwest`, `serde`, `keyring` already
-there). Possibly a Markdown renderer for coach output in the UI (needs approval per
-`CLAUDE.md` rule 9), or render a restricted subset ourselves.
+there; SSE is parsed by hand from `Response::chunk()`, so no reqwest feature change).
+Coach output is rendered by a **restricted subset renderer we write ourselves**
+(`UI_SPEC.md` §10.12); no Markdown library is added. Whether to add one later is an open
+question (§9.1).
 
 **UI_SPEC:** new tokens (`--practice`, `--coach`), Guided navigation (Today, Discover,
 Holdings, Trade, Journal, Learn, Coach ✦; Pro items behind a mode switch), copy for every
 new screen, and a reading level target (plain English, about grade 8, terms defined
 on first use).
 
-## 8. Data gaps to know up front
-- **No price history endpoint** (PLAN §5). Volatility, drawdown and "how much has this
-  moved" can't be computed from the API's past data. Mitigation: record `daily-summary`
-  closes for holdings, watchlist and the plan's funds into `daily_closes` from first run
-  onward. The coach is told plainly when history is too short. TradingView charts remain
-  visual only; the AI can't read them.
-- **ETF holdings, expense ratios and fund categories** may not be in the spec. Check the
-  OpenAPI file before promising the "what's inside this fund" card; fall back to
-  instrument description + fundamentals.
-- **Settled cash vs buying power** field names need checking for N-3.
-- **Cost basis / lots** for "gain since you bought" and wash-sale notes. Positions have
-  average cost; lot-level data may need executions history.
+## 8. Data gaps: checked against the OpenAPI spec (N0, 2026-12-10)
 
-## 9. Decisions needed from the user
+Checked in `docs/clearstreet-openapi.yaml` (version `2025-10-31`). Endpoint and schema
+names only; the spec itself stays out of the repo.
 
-| # | Question | Default if you say "go with your recommendation" |
+| Need | What exists | What's missing | Plan |
+|---|---|---|---|
+| Price history (volatility, drawdown, "how much has this moved") | `GET /v1/market-data/snapshot` → `MarketDataSnapshot.session` (`SnapshotSession`: `open`, `high`, `low`, `previous_close`, `change`, `change_percent`, `ohlv_date`) and `last_trade`. `GET /v1/market-data/daily-summary` exists but is **marked deprecated** (the spec says use the snapshot) and returns only the latest `open`/`high`/`low`/`volume`/`trade_date` (`DailySummary`), with **no close**. Account level: `GET …/portfolio-history` → `PortfolioHistorySegment` (`date`, `sod_equity`, `eod_equity`, `net_pnl`, …) per day for any `start_date`/`end_date`. Screener: catalog `lookback` windows (`FieldLookback`: `ONE_DAY` … `ONE_YEAR`) for price/change fields. Fundamentals: `fifty_two_week_high`/`_low`, `beta`. | No bars/candles for an instrument. | `daily_closes` recorder uses the **snapshot**, not `daily-summary`: after 16:15 ET record `last_trade.price` for `ohlv_date`; at the next start back-fill a missing day from `session.previous_close`. Portfolio drawdown/volatility come from `portfolio-history` (real history, no recorder needed). Per-instrument longer-range moves come from screener lookback fields **if the prod catalog offers them** (verify, TESTING.md prod catalog check) and the 52-week range. The coach says plainly when history is too short. |
+| ETF holdings, expense ratio, fund category | `Instrument.instrument_type` is `SecurityType` = `COMMON_STOCK` \| `INDEX` \| `OPTION` \| `CASH`; the search's `AssetClass` `EQUITY` "includes … ETFs, and exchange-traded mutual funds". `InstrumentFundamentals` has `description`, `sector`, `industry`. | **No ETF type, no holdings, no expense ratio, no fund category** anywhere in the spec. An ETF can't be told from a stock. | Drop the "what's inside / what it costs" card. Fund pages show the fundamentals `description` and a static, user-reviewed **broad-fund list** (symbol, plain name, "what it is"; shipped content like lessons) used for the "what it is" column, the Discover "Core" ideas and the N-5 core exemption (SAFETY.md N-5). Anything not on the list is treated as a single company. |
+| Settled cash vs buying power (N-3) | `AccountBalances`: `settled_cash` ("settled and available for withdrawal or trading"), `trade_cash`, `withdrawable_cash`, `unsettled_credits`/`unsettled_debits`, `buying_power` (includes margin × `multiplier` and `open_order_adjustment`), `margin_type`, `multiplier`. `Account.subtype` = `CASH` \| `MARGIN` \| `OTHER`. | Nothing missing for N-3. | N-3 uses `settled_cash` minus the cost of open BUY orders and earlier buys in the batch; never `buying_power`. |
+| Cost basis / lots | `Position`: `avg_price`, `cost_basis`, `unrealized_pnl`, `unrealized_pnl_pct`, `available_quantity`. `GET …/executions` (`Execution`: `price`, `quantity`, `side`, `transaction_time`, `order_id`), filterable by `instrument_ids`, `from`/`to`, paginated. `GET …/non-trade-activities` for transfers and corporate actions. | No lot-level data. | "Gain since you bought" = `unrealized_pnl` / `unrealized_pnl_pct` (average cost). Wash-sale and "bought in the last 30 days" notes use executions from the last 61 days plus the journal's price snapshot; they are worded as "may" notes, never tax advice. |
+| `is_fractionable` and fractional orders | `Instrument.is_fractionable` ("supports fractional-quantity orders"); `NewOrderRequest.quantity` "for COMMON_STOCK: shares (may be fractional if supported)". V-4 already enforces it. | **No dollar/notional order field** and **no stated decimal precision** for fractional quantities. | Dollar amounts are converted to a share quantity in Rust (`Decimal`, rounded **down**). Whole shares unless `is_fractionable`; fractional precision is an open question (§9.1 OQ-5). |
+| PDT / day-trade count (N-7) | `Account.subtype`, `AccountBalances.margin_type`, `equity`, `sod`; executions history. | **No pattern-day-trader flag, no day-trade count, no PDT equity field.** | N-7 counts day trades locally from executions (same instrument bought and sold in one New York trading day) over the last 5 trading days (market-hours calendar). ClearStreet's own checks still apply and their rejections are shown as-is. |
+
+Also noted: `Account.options_level` exists (not needed while Guided blocks options);
+`AccountSettings.risk.max_notional` is an account-level limit set by ClearStreet, shown in
+Pro only.
+
+## 9. Decisions (user, 2026-12-10)
+
+| # | Question | Decision |
 |---|---|---|
-| D-N1 | Add a second AI provider (Claude) for the coach, sending portfolio data off-device? | Yes, behind its own consent screen; Omni kept as optional |
-| D-N2 | Who is this for: you alone, or other people too? If distributed, an AI giving personalised "direction" may count as **investment advice** (in the US, adviser registration rules). That changes the copy, disclaimers and possibly the scope. | You alone (hobby); keep the coach educational and plan-relative, not "buy X" |
-| D-N3 | Does ClearStreet offer accounts to individual novice investors at all? It's largely institutional; this shapes whether Guided mode is worth building on this API vs adding another broker later. | Proceed; confirm with ClearStreet |
-| D-N4 | Is Pro mode kept as-is, or trimmed? | Kept, unlocked deliberately (N-8) |
-| D-N5 | Guided limits defaults (position limit 10%, hard ceiling 35%, cool-off over 20%) | As listed, editable in the plan within bounds |
-| D-N6 | Practice mode as the first-run default? | Yes |
-| D-N7 | Lesson content: written by you, by AI then reviewed by you, or licensed? | AI-drafted, user-reviewed, shipped static |
+| D-N1 | Add a second AI provider (Claude) for the coach, sending portfolio data off-device? | **Yes.** Claude (Anthropic Messages API) is the coach engine, called **only from Rust**. Its own consent screen lists exactly what is sent. The user's Anthropic API key lives in the OS keychain like the ClearStreet key and never leaves Rust (`SAFETY.md` C-1; `x-api-key` redacted in tracing). Monthly spend cap with a visible meter. Omni stays as an optional second source. |
+| D-N2 | Who is this for? | **The user and family/friends.** So the coach is educational and plan-relative, never "buy X" or "you should". Disclaimers on every coach surface. The advice-language review checklist (`UI_SPEC.md` §10.14) must be done before a build is shared with anyone. Copy rules in `UI_SPEC.md` §10.13. |
+| D-N3 | Does ClearStreet offer accounts to individual novice investors? | **Answered:** the user has a funded individual ClearStreet account. |
+| D-N4 | Is Pro mode kept as-is, or trimmed? | **Kept unchanged** (today's app), unlocked on purpose (N-8). |
+| D-N5 | Guided limits defaults | **Accepted:** position limit 10% (over it needs an extra acknowledgment), hard ceiling 35% (blocked), 30 s cool-off for an order over 20% of the portfolio; editable in the plan within bounds (`SAFETY.md` §9.1). |
+| D-N6 | Practice mode as the first-run default? | **Yes.** |
+| D-N7 | Lesson content | **AI-drafted, user-reviewed, shipped as static content.** |
 
-## 10. Roadmap (after approval)
+### 9.1 Open questions (recommended default in brackets; nothing is blocked on them)
+
+| # | Question | Recommended default |
+|---|---|---|
+| OQ-1 | Use Sonnet 5.5 or Haiku 5.5 for cheap routes (`explain_term`, `trade_reason_tag`, `nl_alert`, `nl_screener`)? | Keep `claude-opus-5-5` on every route as decided; switch a route only after the golden-set eval and a manual real-model run show no loss (the setting already exists per route). |
+| OQ-2 | Add a Markdown rendering library for coach output? | No. Use our own restricted subset renderer (`UI_SPEC.md` §10.12). Revisit only if the subset proves too small. |
+| OQ-3 | Default monthly coach spend cap? | $10.00 per calendar month, warning at 80%, hard stop at 100%; editable $1–$200. |
+| OQ-4 | Ship a curated broad-fund list (for "what it is", Discover "Core", and the N-5 core exemption)? | Yes: about 15 broad US/world stock and bond index ETFs, user-reviewed, static. |
+| OQ-5 | Decimal precision for fractional share quantities (not in the spec)? | Round down to 4 decimal places when `is_fractionable`; confirm with ClearStreet or one tiny live order before N3 ships real-money dollar orders. |
+| OQ-6 | Keep Guided/Pro and Practice/Real across restarts? | Yes, persisted in `kv`; live trading still starts off every launch (S-3). |
+| OQ-7 | Linux without a keychain: where does the Anthropic key go? | A second encrypted file (`anthropic-key.enc`, same passphrase scheme as `key.enc`); `unlock_key_file` unlocks both. |
+| OQ-8 | PDT numbers (4th day trade in 5 trading days; $25,000 equity) are FINRA Rule 4210 values that FINRA has proposed to change. | Keep them as two constants in `guided/rules.rs`; re-verify before N3. |
+| OQ-9 | Generate the daily brief automatically every market day (costs money daily)? | No. On demand ("Get today's brief"), cached for the day; an opt-in "Prepare it each morning" setting later. |
+| OQ-10 | Persist coach chat history? | No (memory only, cleared on restart and on account switch). |
+| OQ-11 | Simulate T+1 settlement in Practice? | No: practice cash settles at once; the Practice screen says so. |
+| OQ-12 | Prompt-cache lifetime: 5 minutes (default) or 1 hour (cache writes cost 2× instead of 1.25×)? | 5 minutes. |
+
+## 10. Roadmap (approved; also PLAN.md §9)
 
 Each phase is shippable on its own. Estimates are focused days, same as `PLAN.md` §9.
 
@@ -330,9 +375,10 @@ Each phase is shippable on its own. Estimates are focused days, same as `PLAN.md
 | **N5 Coach everywhere (4–6 d)** | Pre-trade review + golden-set evals, daily brief, NL screener, NL alerts, rebalance assistant (batch drafts) | 40-scenario eval suite passes on the fake; rebalance proposal → batch preview → one native confirm |
 | **N6 Learn + review (3–4 d)** | Lessons, lesson links, monthly review, thesis revisit prompts, graduation checklist | A user can go from first run → practice → first real trade guided end to end |
 
-Phase 6 of the current plan (research, ETB shorts, option instructions) continues as
-**Pro-mode** work. In Guided mode, research feeds the coach, and shorts and options stay
-off (N-2, N-4).
+Phase 6 of the original plan (research, ETB shorts, option instructions) is **done**
+and is Pro-mode functionality. In Guided mode, research feeds the coach, and shorts and
+options stay off (N-2, N-4). The roadmap is also in `PLAN.md` §9 (N0–N6) and broken into
+tasks in `TASKS.md` § Novice redesign.
 
 ## 11. Risks
 
