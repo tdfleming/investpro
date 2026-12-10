@@ -20,6 +20,7 @@ pub mod state;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod tray;
+pub mod updater;
 
 use std::sync::{Arc, OnceLock};
 
@@ -424,7 +425,14 @@ pub fn run() {
         tracing::info!("another launch was started; showing the running window");
         tray::show_main(app);
     }));
+    // Updater (P7-01), **prod build only**, used from Rust only (`check_for_update` /
+    // `install_update`); no updater or process permission is granted to any webview. It
+    // never checks or installs by itself.
+    #[cfg(feature = "prod")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
+        // Last update `check_for_update` found (empty in mock/dev builds).
+        .manage(updater::Updates::new())
         // Plugins are used from Rust only. None of their permissions are granted to a
         // webview (capabilities/main.json): dialogs must come from the core so the UI
         // can't fake or skip a confirm, notifications come from the alerts engine, and
@@ -539,6 +547,8 @@ pub fn run() {
             commands::research::open_news_link,
             commands::instructions::list_option_instructions,
             commands::instructions::submit_option_instruction,
+            commands::updates::check_for_update,
+            commands::updates::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

@@ -281,3 +281,23 @@ export const listOptionInstructions = () => invoke<InstructionList>("list_option
  */
 export const submitOptionInstruction = (req: InstructionRequest) =>
   invoke<InstructionResult>("submit_option_instruction", { req });
+
+// commands/updates.rs (P7-01; prod build only, mock/dev builds reject with `blocked`)
+export type UpdateCheck = {
+  available: boolean;
+  currentVersion: string;
+  /** Offered version, only when `available`. */
+  version?: string;
+  /** Release notes (plain text; never render as HTML). */
+  notes?: string;
+  /** Publish date, RFC 3339. */
+  date?: string;
+};
+/** Checks GitHub Releases for a newer version. Never installs anything. */
+export const checkForUpdate = () => invoke<UpdateCheck>("check_for_update");
+/**
+ * Installs the version the last check offered: Rust refuses while an order change is being
+ * sent, raises the native confirm (safe button → `cancelled_by_user`), turns live trading
+ * off, installs and restarts the app.
+ */
+export const installUpdate = (version: string) => invoke<void>("install_update", { version });

@@ -7,7 +7,12 @@
 //!
 //! Nothing here retries (S-12): a timeout or dropped connection comes back as an error
 //! and the caller treats the outcome as unknown (SAFETY.md §5).
+//!
+//! Every send here also holds an [`InFlight`] marker while its request is out, so the
+//! updater (P7-01) can refuse to restart the app mid-request ([`in_flight`]). Counting
+//! changes nothing about what is sent or when.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use reqwest::Method;
@@ -16,6 +21,33 @@ use serde_json::Value;
 use super::{Precheck, TradingGuard};
 use crate::clearstreet::{ClearStreetApi, Envelope};
 use crate::error::AppError;
+
+/// Order-changing requests currently being sent (from before the client's prechecks until
+/// the response or error is back). Process-wide: the app has one HTTP client.
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts one order-changing request as in flight until dropped (also when the send
+/// errors or its future is cancelled).
+struct InFlight;
+
+impl InFlight {
+    fn begin() -> Self {
+        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        InFlight
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// How many order submits / replaces / cancels / instructions are being sent right now.
+/// Read-only; used by the updater's install guard (`crate::updater`).
+pub(super) fn in_flight() -> usize {
+    IN_FLIGHT.load(Ordering::SeqCst)
+}
 
 /// SAFETY.md §4 step 6: `POST …/orders` timeout. Never retried.
 pub const SUBMIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -30,6 +62,7 @@ pub(super) async fn submit_orders(
     orders: Value,
     precheck: &Precheck<'_>,
 ) -> Result<Envelope<Value>, AppError> {
+    let _in_flight = InFlight::begin();
     let guard = TradingGuard::with_precheck(precheck);
     api.send_json(
         Method::POST,
@@ -56,6 +89,7 @@ pub(super) async fn replace_order(
     body: Value,
     precheck: &Precheck<'_>,
 ) -> Result<Envelope<Value>, AppError> {
+    let _in_flight = InFlight::begin();
     let guard = TradingGuard::with_precheck(precheck);
     api.send_json(
         Method::PATCH,
@@ -75,6 +109,7 @@ pub(super) async fn cancel_order(
     order_id: &str,
     precheck: &Precheck<'_>,
 ) -> Result<Envelope<Value>, AppError> {
+    let _in_flight = InFlight::begin();
     let guard = TradingGuard::with_precheck(precheck);
     api.send_json(
         Method::DELETE,
@@ -93,6 +128,7 @@ pub(super) async fn cancel_all_orders(
     account_id: i64,
     precheck: &Precheck<'_>,
 ) -> Result<Envelope<Value>, AppError> {
+    let _in_flight = InFlight::begin();
     let guard = TradingGuard::with_precheck(precheck);
     api.send_json(
         Method::DELETE,
@@ -120,6 +156,7 @@ pub(super) async fn submit_instructions(
     instructions: Value,
     precheck: &Precheck<'_>,
 ) -> Result<Envelope<Value>, AppError> {
+    let _in_flight = InFlight::begin();
     let guard = TradingGuard::with_precheck(precheck);
     // The instruction-only send: a 5xx may carry our REJECTED row (spec), so its body is
     // read; order endpoints keep `send_json` (5xx → `Err`).
@@ -130,4 +167,58 @@ pub(super) async fn submit_instructions(
         INSTRUCTION_TIMEOUT,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+
+    use super::*;
+
+    /// Records [`in_flight`] as seen while the request is "on the wire", then fails it.
+    #[derive(Default)]
+    struct Recording {
+        seen: Mutex<Vec<usize>>,
+    }
+
+    #[async_trait]
+    impl ClearStreetApi for Recording {
+        async fn get_json(
+            &self,
+            _path: &str,
+            _query: &[(&str, String)],
+        ) -> Result<Envelope<Value>, AppError> {
+            Err(AppError::internal("not used"))
+        }
+
+        async fn send_json(
+            &self,
+            _method: Method,
+            _path: &str,
+            _body: Option<Value>,
+            _guard: Option<&TradingGuard<'_>>,
+            _timeout: Duration,
+        ) -> Result<Envelope<Value>, AppError> {
+            self.seen.lock().expect("lock").push(in_flight());
+            Err(AppError::network("dropped"))
+        }
+    }
+
+    #[tokio::test]
+    async fn every_order_change_counts_as_in_flight_while_it_is_sent() {
+        // The counter is process-wide and other tests may be sending at the same time, so
+        // only "at least one, during the send" can be asserted here.
+        let api = Recording::default();
+        let ok: &Precheck<'_> = &|| Ok(());
+        let _ = submit_orders(&api, 1, Value::Null, ok).await;
+        let _ = replace_order(&api, 1, "o", Value::Null, ok).await;
+        let _ = cancel_order(&api, 1, "o", ok).await;
+        let _ = cancel_all_orders(&api, 1, ok).await;
+        let _ = submit_instructions(&api, 1, Value::Null, ok).await;
+        let seen = api.seen.lock().expect("lock").clone();
+        assert_eq!(seen.len(), 5);
+        assert!(seen.iter().all(|n| *n >= 1), "{seen:?}");
+    }
 }
