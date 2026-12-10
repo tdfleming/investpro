@@ -714,6 +714,14 @@ contracts already notified).
 | Offline / network errors | live | "Can't reach ClearStreet. Retrying…" | — |
 | Mock build | accent-soft, not dismissible | "Mock build: no real orders, sample data." | — |
 
+As built (P7-04 review): the 401, key-expiry, rate-limit (from the `rate-limited` event,
+`role="status"`, dismissible) and mock banners exist (`features/shell/Banners.tsx`). The
+**403 and offline banners are not built**: a 403 shows as the `forbidden` error where the
+action was started (text in §6.4; the brackets are left out when ClearStreet gave no
+reason), and network trouble shows as the `network` error there plus the amber connection
+dot in the status bar (`poller-health`). Whether to add those two global banners is an
+open question.
+
 ### 6.3 Native dialog copy (Rust, `tauri-plugin-dialog`)
 Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
 
@@ -779,6 +787,40 @@ blocks. In the main-window dialog (§5.7) "Review and send…" starts at most on
 time (a synchronous guard, so a double click can't start two); Rust also refuses a
 second concurrent instruction for the account with `blocked` "An instruction is already
 being sent."
+
+### 6.4 Error messages (`AppError.kind`, task P7-04)
+Rust writes the user-facing `message` (`src-tauri/src/error.rs`); the UI shows it as is.
+`src/lib/errors.ts` is the only place the UI turns a rejection into text: every `invoke`
+rejection goes through `toAppError` (in `lib/ipc.ts`). It keeps a well-formed error
+unchanged; a known kind with an empty message (or one that looks like it carries a JWT /
+bearer token) gets the default below; an unknown kind or anything else becomes `internal`
+with the generic text, keeping `requestId`. Components never map kinds to text themselves.
+
+Rules for every message: one or two plain sentences ending in a full stop; say what
+happened and what to do; no Rust, serde, HTTP or OS detail (that goes to the log via
+`tracing`); never the API key. Nothing about an order change (`outcome_unknown`, an
+accepted-but-unreadable replace, `internal` from a bug) suggests trying again; they point
+to the order list. Where it's shown: data views use `ErrorState` (message + "Request ID:
+{id}" in mono + "Retry"); actions show a callout or line where the action was started,
+with the request ID when there is one. Tone: amber (`live`) only for `outcome_unknown`,
+loss colours for everything else (`errorTone`). `cancelled_by_user` is normally not shown
+(the safe button means nothing happened); where an action reports it, it's the muted line
+"Cancelled. Nothing was sent.".
+
+| kind | When | Message (Rust default; the UI fallback is the same unless noted) |
+|---|---|---|
+| `unauthorized` | 401 from any call (also `session-changed` → `expired` banner, §6.2) | "Key expired or revoked. Paste a new key to reconnect." On Connect: "That key was rejected. Check it hasn't expired or been revoked." (§5.1) |
+| `forbidden` | 403 | "ClearStreet says this key isn't allowed to do that. ({ClearStreet's message})"; without a message, no brackets. Submit: "This key isn't allowed to place orders." |
+| `validation` | our own checks failed; `details` holds field errors shown on their fields | "Some fields need attention." or a specific sentence (e.g. "Change at least one field.") |
+| `api` | ClearStreet 4xx with an envelope error | ClearStreet's own message (e.g. "Buying Power: required > available"); fallback "ClearStreet refused the request." |
+| `rate_limited` | 429 on a read or a non-order write | "ClearStreet is rate limiting requests. Wait a moment, then try again." (the banner keeps its own §6.2 text; order changes during a pause are `blocked`, §6.3) |
+| `network` | timeout, DNS, TLS, connection (reads and non-order writes; order changes become `outcome_unknown`) | "Couldn't reach ClearStreet. Check your connection and try again." / timeout: "ClearStreet didn't respond in time. Check your connection and try again." |
+| `server` | ClearStreet 5xx after retries (GET only) | "ClearStreet had a problem. Try again in a moment." |
+| `blocked` | a safety gate refused; nothing sent | the gate's sentence (§6.3 refusals, SAFETY.md); UI fallback "That isn't allowed right now. Nothing was sent." |
+| `cancelled_by_user` | safe button in a native dialog | "Cancelled. Nothing was sent." |
+| `outcome_unknown` | a cancel / replace / cancel-all timed out or failed after leaving the app | with the read-back: "ClearStreet didn't confirm the {cancel\|replace}. The order now shows as {STATUS}. Nothing was retried. Check the order list for the final status." Cancel all: "… {n} order(s) still show as open. …". Read-back failed: "ClearStreet didn't confirm the {what}, and the order couldn't be read back. Nothing was retried. Check the order list for the final status before you act on it again." Default: "ClearStreet didn't confirm in time, so it may or may not have gone through. Nothing was retried. Check the order list before you act on it again." (Batch submits report unknown orders in the result, §5.4; instructions use the §5.7 UNKNOWN text.) |
+| `not_connected` | no key loaded | "Connect your ClearStreet account first." |
+| `internal` | a bug or local failure | a specific sentence when the user can act ("Couldn't use the system keychain. Check it's unlocked and try again.", "The key file is damaged.", "Local database error. Restart the app; if it persists, report it."); a replace ClearStreet accepted but whose answer and read-back both failed: "ClearStreet accepted the replace, but the order couldn't be read back. Check the order list for its status. Don't replace it again until it shows there."; otherwise "Something went wrong inside InvestPro. This is a bug; please report it." (also the UI fallback for unknown kinds) |
 
 ---
 
