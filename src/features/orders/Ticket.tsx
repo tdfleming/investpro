@@ -302,6 +302,9 @@ export function Ticket() {
 
   // Settings → Trading defaults (P8-03). Usually already cached by the time the ticket
   // mounts; if they arrive later, they are applied once to fields the user hasn't touched.
+  // A prefill or a post-add reset counts as applying them (`defaultsApplied`), and a late
+  // default never moves the ticket off a limit-price type while a limit price is entered,
+  // so a price on screen is never hidden or stripped.
   const settings = useSettings();
   const defaults = ticketDefaults(settings.data);
   const form = useForm<TicketValues, unknown, OrderDraft>({
@@ -313,7 +316,13 @@ export function Ticket() {
     if (defaultsApplied.current || !settings.data) return;
     defaultsApplied.current = true;
     const late = ticketDefaults(settings.data);
-    if (!form.getFieldState("orderType").isDirty) form.setValue("orderType", late.orderType);
+    const keepsPrice =
+      usesLimitPrice(form.getValues("orderType")) &&
+      form.getValues("limitPrice") !== "" &&
+      !usesLimitPrice(late.orderType);
+    if (!form.getFieldState("orderType").isDirty && !keepsPrice) {
+      form.setValue("orderType", late.orderType);
+    }
     if (!form.getFieldState("timeInForce").isDirty) {
       form.setValue("timeInForce", late.timeInForce);
     }
@@ -356,6 +365,8 @@ export function Ticket() {
     // type if it does, else Limit.
     const d = ticketDefaults(queryClient.getQueryData<Settings>(settingsKey));
     const orderType = request.limitPrice && !usesLimitPrice(d.orderType) ? "LIMIT" : d.orderType;
+    // The prefill chose the type; settings that load later must not override it.
+    defaultsApplied.current = true;
     form.reset(
       emptyTicket(
         {
@@ -436,6 +447,8 @@ export function Ticket() {
   }
 
   function resetAfterAdd() {
+    // The kept type/TIF are the user's; settings that load later must not override them.
+    defaultsApplied.current = true;
     form.reset(
       emptyTicket({
         symbol: values.symbol,

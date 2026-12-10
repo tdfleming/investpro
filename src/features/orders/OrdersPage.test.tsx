@@ -594,6 +594,40 @@ describe("Settings → Trading defaults (P8-03)", () => {
     expect((field("Time in force") as HTMLSelectElement).value).toBe("FILL_OR_KILL");
   });
 
+  it("late defaults never override a prefill or strip its limit price", async () => {
+    let resolve: (s: Settings) => void = () => {};
+    vi.mocked(ipc.getSettings).mockReturnValue(new Promise((r) => (resolve = r)));
+    useTicketStore
+      .getState()
+      .openTicket({ symbol: "XLE", instrumentId: XLE_ID, limitPrice: "89.40" });
+    renderWith();
+    await waitFor(() =>
+      expect((field("Limit price") as HTMLInputElement | null)?.value).toBe("89.40"),
+    );
+    await act(async () => {
+      resolve({ ...SETTINGS, defaultOrderType: "MARKET", defaultTif: "GOOD_TILL_CANCEL" });
+    });
+    await act(async () => {});
+    expect((field("Order type") as HTMLSelectElement).value).toBe("LIMIT");
+    expect((field("Limit price") as HTMLInputElement).value).toBe("89.40");
+  });
+
+  it("late defaults keep Limit while a typed limit price is on screen", async () => {
+    let resolve: (s: Settings) => void = () => {};
+    vi.mocked(ipc.getSettings).mockReturnValue(new Promise((r) => (resolve = r)));
+    renderWith();
+    await userEvent.type(field("Limit price") as HTMLInputElement, "90");
+    await act(async () => {
+      resolve({ ...SETTINGS, defaultOrderType: "MARKET", defaultTif: "GOOD_TILL_CANCEL" });
+    });
+    // TIF was untouched, so the saved default applies once settings arrive.
+    await waitFor(() =>
+      expect((field("Time in force") as HTMLSelectElement).value).toBe("GOOD_TILL_CANCEL"),
+    );
+    expect((field("Order type") as HTMLSelectElement).value).toBe("LIMIT");
+    expect((field("Limit price") as HTMLInputElement).value).toBe("90");
+  });
+
   it("a prefilled price keeps Limit when the default type has no limit price", () => {
     const client = createQueryClient();
     client.setQueryData(settingsKey, { ...SETTINGS, defaultOrderType: "MARKET" });
