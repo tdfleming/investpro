@@ -78,7 +78,7 @@ export function useAcceptPlan() {
   return useMutation({
     mutationFn: async (plan: PlanInput) => {
       const draft = await planSaveDraft(plan);
-      return planAccept(draft.version);
+      return planAccept(draft.version, draft.createdAt);
     },
     // Also on failure: a saved draft whose accept failed is still a new draft.
     onSettled: () => invalidatePlans(queryClient),

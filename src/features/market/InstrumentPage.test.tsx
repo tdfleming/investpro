@@ -7,6 +7,7 @@ import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { Instrument } from "../../lib/types";
 import { useTicketStore } from "../orders/useTicketStore";
+import { useModeStore } from "../shell/modeStore";
 import { borrowLine, instrumentBadges, instrumentPath } from "./instrument";
 import { InstrumentPage } from "./InstrumentPage";
 
@@ -138,6 +139,27 @@ describe("InstrumentPage", () => {
     expect(await screen.findByText("Orders page")).toBeInTheDocument();
     expect(useTicketStore.getState().prefill).toMatchObject({ symbol: "AAPL", side: "BUY" });
     useTicketStore.getState().reset();
+  });
+
+  it("Guided mode: no Buy / Sell and B / S do nothing (Guided trade lands in N3)", async () => {
+    useTicketStore.getState().reset();
+    useModeStore.getState().setState({
+      mode: "guided",
+      money: "real",
+      canTurnOnPro: false,
+      proBlockers: ["plan_not_accepted", "check_not_passed"],
+      epoch: 0,
+    });
+    getInstrument.mockResolvedValue(instrument());
+    const user = userEvent.setup();
+    renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    await screen.findByRole("button", { name: "Research" });
+    expect(screen.queryByRole("button", { name: "Buy" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sell" })).not.toBeInTheDocument();
+    await user.keyboard("bs");
+    expect(useTicketStore.getState().prefill).toBeNull();
+    expect(useTicketStore.getState().batch).toEqual([]);
+    expect(screen.queryByText("Orders page")).not.toBeInTheDocument();
   });
 
   it("B / S do nothing while typing in an input or with a modifier", async () => {

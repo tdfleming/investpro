@@ -96,6 +96,7 @@ describe("ProCheck", () => {
       money: "practice",
       canTurnOnPro: true,
       proBlockers: [],
+      epoch: 0,
     };
     vi.mocked(ipc.modeGet).mockResolvedValue(passedState);
     vi.mocked(ipc.modeProCheckSubmit).mockResolvedValueOnce({ passed: true, wrong: [] });

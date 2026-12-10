@@ -2,7 +2,14 @@ import { useEffect } from "react";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
 import { resetOmniState } from "./features/omni/queries";
-import { homePath, useMode, useModeStore, useModeSync } from "./features/shell/modeStore";
+import {
+  homePath,
+  MODE_ERROR_MESSAGE,
+  retryMode,
+  useMode,
+  useModeStore,
+  useModeSync,
+} from "./features/shell/modeStore";
 import { useSessionStore } from "./features/shell/sessionStore";
 import { useTauriEvent } from "./lib/events";
 import { getBuildInfo, getSessionState } from "./lib/ipc";
@@ -24,6 +31,7 @@ export function SessionBootstrap() {
   // Guided/Pro (N1-07): `mode_get` on launch, then every `mode-changed`.
   useModeSync();
   const modeLoading = useModeStore((s) => s.status === "loading");
+  const modeError = useModeStore((s) => s.status === "error");
   const home = homePath(useMode());
 
   useTauriEvent("session-changed", (next) => {
@@ -77,6 +85,27 @@ export function SessionBootstrap() {
     return (
       <main className="flex h-full items-center justify-center bg-bg text-[14px] text-muted">
         Starting InvestPro…
+      </main>
+    );
+  }
+
+  // `mode_get` failed: never guess Pro (fail closed). Retry reads it again.
+  if (session && modeError) {
+    return (
+      <main className="flex h-full items-center justify-center bg-bg p-6">
+        <div
+          role="alert"
+          className="flex max-w-[440px] flex-col items-start gap-3 rounded-lg border border-loss-line bg-loss-soft p-6 text-[14px] text-loss-text"
+        >
+          <p>{MODE_ERROR_MESSAGE}</p>
+          <button
+            type="button"
+            onClick={retryMode}
+            className="h-9 rounded-sm border border-line bg-s2 px-3.5 text-[13px] font-medium text-text hover:bg-s3"
+          >
+            Retry
+          </button>
+        </div>
       </main>
     );
   }

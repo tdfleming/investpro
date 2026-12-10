@@ -1281,6 +1281,8 @@ export type ModeState = {
   /** Plan accepted && Pro check passed. */
   canTurnOnPro: boolean;
   proBlockers: ("plan_not_accepted" | "check_not_passed")[];
+  /** Bumped by every committed change in this app run; the store ignores older replies. */
+  epoch: number;
 };
 
 export type ProCheckQuestion = {

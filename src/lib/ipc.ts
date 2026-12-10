@@ -400,7 +400,12 @@ export const planListVersions = () => invoke<PlanVersionSummary[]>("plan_list_ve
 export const planTemplate = () => invoke<PlanInput>("plan_template");
 /** Replaces the current draft. Bounds checked in Rust (`details` keys like `limits.hardCeilingPct`). */
 export const planSaveDraft = (plan: PlanInput) => invoke<PlanVersion>("plan_save_draft", { plan });
-/** Draft → accepted; the previous accepted → superseded. Rust emits `plan-health` after. */
-export const planAccept = (version: number) => invoke<PlanVersion>("plan_accept", { version });
+/**
+ * Draft → accepted; the previous accepted → superseded. Rust emits `plan-health` after.
+ * `createdAt` is the draft's `createdAt` as shown: a draft saved again since is `blocked`
+ * "Your draft changed. Review it and accept again."
+ */
+export const planAccept = (version: number, createdAt: string) =>
+  invoke<PlanVersion>("plan_accept", { version, createdAt });
 /** Rules-based plan health (no AI) for the current money. */
 export const planHealth = () => invoke<PlanHealth>("plan_health");

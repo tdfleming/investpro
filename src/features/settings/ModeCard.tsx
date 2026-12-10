@@ -1,6 +1,7 @@
 // Settings → Mode (UI_SPEC §10.11, task N1-07). Rust decides everything (IPC.md
-// `commands/mode.rs`): Pro needs an accepted plan and the Pro check (N-8) and raises the
-// native "Turn on Pro mode?" dialog; real money raises "Use real money?". The card shows the
+// `commands/mode.rs`): the first Pro unlock needs an accepted plan and the Pro check (N-8);
+// after that (`proUnlockedAt` set) a plain "Switch to Pro mode" button. Either way Rust
+// raises the native "Turn on Pro mode?" dialog; real money raises "Use real money?". The card shows the
 // state Rust returns; the `mode-changed` event then routes to the new mode's home.
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -20,6 +21,8 @@ export const MODE_COPY = {
   useReal: "Use real money…",
   usePractice: "Use practice money",
   turnOnPro: "Turn on Pro mode…",
+  // Once Pro has been unlocked (`proUnlockedAt`), switching back needs only the native dialog.
+  switchToPro: "Switch to Pro mode",
   backToGuided: "Back to Guided mode",
   takeCheck: "Take the check",
   blocker: {
@@ -75,8 +78,11 @@ export function ModeCardBody() {
   }
 
   const practice = state.money === "practice";
-  const blocker = state.canTurnOnPro ? undefined : state.proBlockers[0];
-  const needsCheck = !state.canTurnOnPro && state.proBlockers.includes("check_not_passed");
+  // After the first unlock Rust reports no blockers; the card shows a plain switch button.
+  const unlocked = state.proUnlockedAt !== undefined;
+  const blocker = unlocked || state.canTurnOnPro ? undefined : state.proBlockers[0];
+  const needsCheck =
+    !unlocked && !state.canTurnOnPro && state.proBlockers.includes("check_not_passed");
 
   return (
     <div className="flex flex-col gap-3">
@@ -88,13 +94,19 @@ export function ModeCardBody() {
         >
           {practice ? MODE_COPY.useReal : MODE_COPY.usePractice}
         </Button>
-        <Button
-          disabled={busy !== null || !state.canTurnOnPro}
-          aria-describedby={blocker ? "mode-pro-blocker" : undefined}
-          onClick={() => void run("pro", modeSetPro)}
-        >
-          {MODE_COPY.turnOnPro}
-        </Button>
+        {unlocked ? (
+          <Button disabled={busy !== null} onClick={() => void run("pro", modeSetPro)}>
+            {MODE_COPY.switchToPro}
+          </Button>
+        ) : (
+          <Button
+            disabled={busy !== null || !state.canTurnOnPro}
+            aria-describedby={blocker ? "mode-pro-blocker" : undefined}
+            onClick={() => void run("pro", modeSetPro)}
+          >
+            {MODE_COPY.turnOnPro}
+          </Button>
+        )}
       </div>
       {blocker && (
         <div className="flex flex-wrap items-center gap-2">

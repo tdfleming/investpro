@@ -13,6 +13,7 @@ import { UpdateNotice } from "../settings/UpdateNotice";
 import { useOrderUpdates } from "../orders/useOrderData";
 import { useFirstRunRedirect } from "../welcome/firstRun";
 import { Banners } from "./Banners";
+import { useModeStore } from "./modeStore";
 import { SideNav } from "./SideNav";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
@@ -33,13 +34,16 @@ function useOmniShortcut(): void {
   }, [toggle]);
 }
 
+/** The money the mode store shows (plan-health payloads for another money are dropped). */
+const currentMoney = () => useModeStore.getState().state?.money;
+
 export function Shell() {
   // Portfolio poller → ['balances', id] / ['positions', id] query cache.
   usePositionUpdates();
   // Quote poller → ['snapshot', instrumentId] query cache.
   useMarketDataUpdates();
   // `plan-health` → ['plan', 'health'] query cache (Guided Today, N1-09).
-  usePlanHealthUpdates();
+  usePlanHealthUpdates(currentMoney);
   // Orders poller → ['orders','open',id] / ['executions','today',id] + live region.
   useOrderUpdates();
   // Omni poller → ['omni','turns'] query cache.

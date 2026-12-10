@@ -10,6 +10,7 @@ import type {
   AppErrorKind,
   MarketDataSnapshot,
   ModeState,
+  Money,
   OmniResponseEvent,
   OrderUpdate,
   PlanHealth,
@@ -163,11 +164,14 @@ export function useMarketDataUpdates(): void {
 /**
  * Mount once (in the Shell): writes every `plan-health` into the `['plan', 'health']` query
  * cache (IPC.md). A `mode-changed` (Practice/Real or Guided/Pro) changes which money the
- * health is for, so it marks the cached value stale and refetches it.
+ * health is for, so it marks the cached value stale and refetches it. A payload for another
+ * money than `currentMoney()` (computed before a switch, delivered after it) is dropped.
+ * `currentMoney` reads the mode store (passed in, so this module doesn't import it).
  */
-export function usePlanHealthUpdates(): void {
+export function usePlanHealthUpdates(currentMoney: () => Money | undefined): void {
   const queryClient = useQueryClient();
   useTauriEvent("plan-health", (payload) => {
+    if (payload.money !== currentMoney()) return;
     queryClient.setQueryData(planHealthKey, payload);
   });
   useTauriEvent("mode-changed", () => {

@@ -12,7 +12,7 @@ import type { ModeState } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
 import { AppRoutes } from "../../routes";
 import { ModeChip, RealMoneyChip } from "./ModeChips";
-import { useModeStore, useModeSync } from "./modeStore";
+import { refreshMode, useModeStore, useModeSync } from "./modeStore";
 import { GUIDED_PRIMARY_ITEMS, SideNav } from "./SideNav";
 
 type Listener = (e: { payload: unknown }) => void;
@@ -53,6 +53,7 @@ const GUIDED_PRACTICE: ModeState = {
   money: "practice",
   canTurnOnPro: false,
   proBlockers: ["plan_not_accepted", "check_not_passed"],
+  epoch: 0,
 };
 const GUIDED_REAL: ModeState = { ...GUIDED_PRACTICE, money: "real" };
 const PRO: ModeState = {
@@ -61,6 +62,7 @@ const PRO: ModeState = {
   canTurnOnPro: true,
   proBlockers: [],
   proUnlockedAt: "2026-12-10T15:00:00Z",
+  epoch: 0,
 };
 
 function Where() {
@@ -150,11 +152,13 @@ describe("Guided routes (UI_SPEC §10.3)", () => {
     },
   );
 
-  it("behaves as Pro when mode_get fails", async () => {
+  it("never falls back to Pro when mode_get fails", async () => {
     vi.mocked(ipc.modeGet).mockRejectedValue({ kind: "internal", message: "x" });
-    renderApp("/today");
-    await waitFor(() => expect(where()).toHaveTextContent("/portfolio"));
-    expect(screen.getByRole("link", { name: "Orders" })).toBeInTheDocument();
+    renderApp("/portfolio");
+    await waitFor(() => expect(useModeStore.getState().status).toBe("error"));
+    // (SessionBootstrap shows the error screen; an unknown mode is never Pro.)
+    await waitFor(() => expect(where()).toHaveTextContent("/today"));
+    expect(screen.queryByRole("link", { name: "Orders" })).not.toBeInTheDocument();
   });
 });
 
@@ -222,9 +226,19 @@ describe("Guided side nav", () => {
     vi.mocked(ipc.modeGet).mockReturnValue(new Promise((r) => (resolve = r)));
     renderApp("/");
     await waitFor(() => expect(listeners.has("mode-changed")).toBe(true));
-    emit("mode-changed", PRO);
+    emit("mode-changed", { ...PRO, epoch: 1 });
     await act(async () => resolve(GUIDED_PRACTICE));
-    expect(useModeStore.getState().state).toEqual(PRO);
+    expect(useModeStore.getState().state).toEqual({ ...PRO, epoch: 1 });
+  });
+
+  it("refreshMode never overwrites a newer state with an older reply", async () => {
+    useModeStore.getState().setState({ ...PRO, epoch: 3 });
+    vi.mocked(ipc.modeGet).mockResolvedValue({ ...GUIDED_PRACTICE, epoch: 2 });
+    await refreshMode();
+    expect(useModeStore.getState().state).toEqual({ ...PRO, epoch: 3 });
+    vi.mocked(ipc.modeGet).mockResolvedValue({ ...PRO, canTurnOnPro: false, epoch: 3 });
+    await refreshMode();
+    expect(useModeStore.getState().state?.canTurnOnPro).toBe(false);
   });
 });
 

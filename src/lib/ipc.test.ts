@@ -96,7 +96,7 @@ describe("profile and plan wrappers (N1-04)", () => {
     await ipc.planListVersions();
     await ipc.planTemplate();
     await ipc.planSaveDraft(plan);
-    await ipc.planAccept(3);
+    await ipc.planAccept(3, "2026-12-10T15:00:00.123+00:00");
     await ipc.planHealth();
     expect(invoke.mock.calls).toEqual([
       ["profile_get"],
@@ -105,7 +105,7 @@ describe("profile and plan wrappers (N1-04)", () => {
       ["plan_list_versions"],
       ["plan_template"],
       ["plan_save_draft", { plan }],
-      ["plan_accept", { version: 3 }],
+      ["plan_accept", { version: 3, createdAt: "2026-12-10T15:00:00.123+00:00" }],
       ["plan_health"],
     ]);
   });

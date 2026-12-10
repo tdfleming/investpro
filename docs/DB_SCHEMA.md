@@ -223,7 +223,7 @@ the table. `db::AuditAction` gained `ModeChange`, `GuidedAck`, `CoachKeySet`,
   instrument over the 400-day window.
 
 New `kv` keys: `mode_state` (`{"mode":"guided","money":"practice","lastGuidedMoney":"practice","proUnlockedAt":null}`),
-`pro_check_passed_at` (RFC 3339), `daily_closes_last_run` (YYYY-MM-DD). `mode_state` and `pro_check_passed_at` as built N1-03 (`mode.rs`; `proUnlockedAt` is RFC 3339 when set).
+`pro_check_passed_at` (RFC 3339), `daily_closes_last_run` (YYYY-MM-DD). `mode_state` and `pro_check_passed_at` as built N1-03 (`mode.rs`; `proUnlockedAt` is RFC 3339 when set). Review fixes (N1): `ModeState.epoch` is memory only (starts at 0 each run), never in `kv`. With no `mode_state` row, the first-run choice is saved at once: an install with any `audit_log` row gets `{"mode":"pro","money":"real","lastGuidedMoney":"practice","proUnlockedAt":"<now>"}`, a new one the Guided default above. Each `plan_save_draft` gives the draft a strictly later `created_at` (previous + 1 ms if needed), which `plan_accept` compares.
 
 `daily_closes` recorder (`history.rs`): instruments = holdings (real and paper),
 watchlist items, the accepted plan's core funds; once per New York trading day after

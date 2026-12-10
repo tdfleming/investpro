@@ -433,8 +433,14 @@ the tasks that build them (N2, N4). Guided limits are N1-04/N3.
 
 - `ModeState` (IPC.md) = `mode` (`guided` | `pro`) + `money` (`practice` | `real`). Held
   in Rust app state behind a `Mutex` and persisted in SQLite `kv` key `mode_state`
-  (open question OQ-6: persisted is the default). First run: `guided` + `practice`
-  (D-N6). Pro mode is always `real` (Practice exists only in Guided).
+  (open question OQ-6: persisted is the default). First run (no `mode_state` row): a
+  **new install** starts `guided` + `practice` (D-N6). An **existing install** (any
+  `audit_log` row, e.g. the `key_connected` row every 0.1.x install that connected a key
+  has; user decision 2026-12-10) starts `pro` + `real` with `proUnlockedAt` = now and an
+  audit `mode_change` row "first run: existing install → pro/real". The decision is
+  saved at once, so later activity can't flip it. Pro mode is always `real` (Practice
+  exists only in Guided). `ModeState.epoch` rises with every committed change; the UI
+  ignores replies older than the state it holds.
 - Every `mode` or `money` change: turns live trading off through the S-3 force-off path
   (`live-trading-changed {on:false}`, audit `live_off` if it was on), drops every preview
   token (`preview-invalidated {reason:'mode_changed'}`) and every paper preview token,
@@ -442,7 +448,25 @@ the tasks that build them (N2, N4). Guided limits are N1-04/N3.
   `mode-changed`. Only after all of that (as built, N1 integration) is plan health
   recomputed for the new money and `plan-health` emitted (read-only; a failure is only
   logged). The mode service is the single source of truth for the current money; plan
-  health reads it from there, not from `kv`.
+  health reads it from there, not from `kv`. That after-change step runs under a 3 s
+  timeout (`mode::HOOK_TIMEOUT`), so a slow plan-health read can't hold the mode
+  commands; `mode-changed` is always emitted before it. If reading the Pro blockers fails
+  after a change is saved, the change still stands and is still emitted (the blockers
+  default to both, logged). The poll-path plan-health refresh is single-flight and
+  re-checks the money and account before it emits; the UI also drops a `plan-health`
+  payload whose `money` isn't the current mode's.
+- **Practice gate (N-9, review fix M1).** `safety::money::MoneyGate` is shared by
+  `LiveTrading` and `PreviewStore`, starts **closed** (practice) and is opened only by the
+  mode service once it has loaded a `real` state. While it is closed, real previews,
+  replace previews, submits (`begin_submit`/`consume`), option instructions and turning
+  live trading on are `blocked` "You're using practice money. Switch to real money in
+  Settings → Mode to trade for real." Cancels stay allowed: they only touch existing real
+  orders and only reduce risk. Going to practice closes the gate before anything else;
+  going to real opens it only after the change is saved. Guided + Real is not blocked.
+- **Free switching (user decision 2026-12-10).** The plan and check blockers apply only to
+  the **first** Pro unlock. Once `proUnlockedAt` is set, `canTurnOnPro` is true,
+  `proBlockers` is empty, and `mode_set_pro` needs only the native dialog.
+  `mode_set_guided` stays dialog-free.
 - **Guided limits** come from the accepted plan (`plan_versions`, DB_SCHEMA.md). With no
   accepted plan the defaults apply. Rust validates bounds on `plan_save_draft`; the UI
   only mirrors them.
@@ -495,7 +519,7 @@ can't drift. A blocked draft fails the whole preview with `blocked` and the rule
 | N-5 | **Concentration.** For a BUY of a company: `weight_after = (current market value of that instrument + estimated cost of this and earlier BUY drafts for it) ÷ portfolio value × 100`. Above `hardCeilingPct` → blocked. Above `positionLimitPct` → allowed only with an extra acknowledgment: `PreviewResult.guided.acknowledge` is set, and `submit_batch` / `paper_submit` raise the **"Go above your plan's limit?"** native dialog (UI_SPEC §10.11) *before* the normal submit dialog; both must be confirmed. | `guided_concentration_ceiling` → "This would make {SYM} {w}% of your portfolio. Guided mode stops at {ceiling}%." · acknowledgment declined → `cancelled_by_user` |
 | N-6 | **Size cool-off.** An order whose estimated cost or proceeds is more than `coolOffOverPct` of the portfolio value gets `coolOffUntil = previewed_at + 30 s` on the stored batch (Rust clock, not the UI's). `submit_batch` / `paper_submit` before that instant → `blocked` with the message; the token is kept. The 60 s token life (S-6) is unchanged. | `guided_cool_off` → "Take a moment: this order is {p}% of your portfolio. You can submit in {n} s." |
 | N-7 | **Day trades.** Only for a real margin account (`margin_type` ∉ {`NONE`, `OTHER`} or `Account.subtype == MARGIN`) with `equity < 25000` (constant, OQ-8). A draft *creates a day trade* if it sells an instrument bought today or buys one sold today (New York trading day). `count` = day trades in the last 5 trading days including today, from `GET …/executions` (`from` = start of the 5th trading day back, all pages; trading days from the market-hours calendar, weekdays if that fails). `count == 2` → warning on the preview (`guided.warnings` contains `day_trade_third`). `count ≥ 3` → blocked. Executions can't be read → blocked. Practice: never counted. | `guided_day_trade_limit` → "This would be your 4th day trade in 5 trading days. Guided mode stops here to avoid pattern-day-trader limits." · `guided_day_trades_unknown` → "Couldn't check your recent trades, so nothing was previewed. Try again." |
-| N-8 | **Mode switch.** (As built N1-03.) Guided → Pro (`mode_set_pro`) requires, in Rust: an accepted plan, the Pro knowledge check passed (`kv` `pro_check_passed_at`), then the native **"Turn on Pro mode?"** dialog (UI_SPEC §10.11) confirmed. Pro → Guided (`mode_set_guided`) is one click, no dialog. Guided Practice → Real (`mode_set_money('real')`) raises the native **"Use real money?"** dialog; Real → Practice needs none. No coach output, tool or event can change the mode. | `blocked` → "Accept your plan first." / "Pass the Pro mode check first." · safe button → `cancelled_by_user` |
+| N-8 | **Mode switch.** (As built N1-03.) Guided → Pro (`mode_set_pro`) requires, in Rust: a selected account (else `not_connected`); on the **first** unlock only, an accepted plan and the Pro knowledge check passed (`kv` `pro_check_passed_at`); then the native **"Turn on Pro mode?"** dialog (UI_SPEC §10.11, names the real-money account) confirmed. After the dialog Rust re-checks that no other mode change landed (else `blocked` "Your mode changed while the confirmation was open. Try again.") and that the selected account is the same one (else `blocked` "The account changed while you were confirming. Your mode didn't change. Try again.") Once unlocked (`proUnlockedAt` set) only the dialog is needed. The same account re-check follows the "Use real money?" dialog. Pro → Guided (`mode_set_guided`) is one click, no dialog. Guided Practice → Real (`mode_set_money('real')`) raises the native **"Use real money?"** dialog; Real → Practice needs none. No coach output, tool or event can change the mode. | `blocked` → "Accept your plan first." / "Pass the Pro mode check first." (first unlock only) · `not_connected` with no account · safe button → `cancelled_by_user` |
 | N-9 | **Practice never reaches ClearStreet's order endpoints.** `paper/` only reads (snapshot, instrument, market hours) through `ReadOnlyApi` (C-3), never imports `safety::trading`, never holds or builds a `TradingGuard`, never calls `send_json` / `send_instruction_json`. Paper submits still raise a native confirm (UI_SPEC §10.11 "Practice order") but don't need live trading on (no real money moves). | — |
 | N-10 | **Coach proposals obey N-1…N-7** when a proposal is turned into drafts (`coach_proposal_to_drafts`; for UX, blocked drafts come back as "Not added: {SYM} — {message}") **and again at preview** (authoritative). A proposal never carries a token, never skips the native dialog, and is dropped on a mode, money, account or session change. | — |
 
@@ -551,7 +575,18 @@ FakeDialog, FakeClock), one per name:
   `n8_set_pro_requires_dialog_confirm`, `n8_set_pro_safe_button_keeps_guided`,
   `n8_set_guided_needs_no_dialog`, `n8_money_real_requires_dialog`,
   `n8_mode_change_turns_live_off_and_drops_tokens`, `n8_mode_persists_across_restart`,
-  `n8_first_run_is_guided_practice`.
+  `n8_first_run_is_guided_practice`, `n8_existing_install_starts_pro_unlocked`,
+  `n8_brand_new_install_stays_guided_practice_after_later_activity`,
+  `n8_set_pro_after_unlock_needs_only_dialog`, `n8_set_pro_needs_a_selected_account`,
+  `mode_account_switch_during_a_mode_dialog_is_refused`,
+  `mode_committed_change_survives_a_failed_blockers_read`,
+  `mode_slow_after_change_hook_does_not_hold_the_commands`,
+  `mode_epoch_increases_with_every_change`, `mode_dialog_copy_is_exact`.
+- N-9 practice gate (`safety/money.rs` and the gate users): `n9_gate_starts_closed_and_follows_money`,
+  `n9_practice_blocks_live_on`, `n9_practice_blocks_real_preview`,
+  `n9_practice_blocks_real_submit`, `n9_practice_blocks_real_replace`,
+  `n9_practice_blocks_option_instruction`, `n9_mode_service_drives_the_practice_gate`,
+  `n9_load_refuses_two_different_gates`.
 - N-9: `n9_paper_never_references_trading_guard` (scans the `src/paper/**/*.rs` sources
   for `TradingGuard`, `safety::trading`, `send_json`, `send_instruction_json`),
   `n9_paper_cycle_makes_only_get_requests` (FakeApi records zero non-GET calls across

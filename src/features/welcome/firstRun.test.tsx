@@ -16,8 +16,15 @@ const GUIDED: ModeState = {
   money: "practice",
   canTurnOnPro: false,
   proBlockers: ["plan_not_accepted", "check_not_passed"],
+  epoch: 0,
 };
-const PRO: ModeState = { mode: "pro", money: "real", canTurnOnPro: true, proBlockers: [] };
+const PRO: ModeState = {
+  mode: "pro",
+  money: "real",
+  canTurnOnPro: true,
+  proBlockers: [],
+  epoch: 0,
+};
 const CONNECTED = { state: "connected" } as SessionState;
 
 function Probe() {
