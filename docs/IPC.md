@@ -997,8 +997,11 @@ are stored sorted.
   in `mode.rs`, the single source of truth, which persists `kv` `mode_state`; first run =
   practice for a new install, D-N6; real for an existing one). As changed in the N1 integration: `guided/health.rs` no longer reads
   `kv` `mode_state` itself and uses the shared `mode::Money` type.
-  **Practice has no paper engine until N2**, so practice holdings are unknown
-  (`mix: null`, status `unknown`, or `no_plan` without an accepted plan). Real money reads
+  Practice reads the paper account valued at a fresh snapshot (N2-02); without a practice
+  account (or a held instrument without a price) the holdings are unknown (`mix: null`,
+  status `unknown`, or `no_plan` without an accepted plan). With practice money
+  `unknown_order` is never produced: it is about the real account's unconfirmed orders
+  (N2-03, test `practice_health_has_no_unknown_order_from_the_real_account`). Real money reads
   balances and positions for the selected account (read-only GETs); a failed read gives
   `unknown` (logged), not an error.
 - Portfolio value = `equity`; ≤ 0 → `unknown`. Mix: core = Σ `market_value` of positions on
@@ -1283,7 +1286,7 @@ never the reverse.
 |---|---|---|---|
 | `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
 | `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept`, and after every committed mode change (after `mode-changed`; payload `money` is the new money; as built N1 integration) | `setQueryData(['plan','health'])`. As built N1-09: `usePlanHealthUpdates` in `src/lib/events.ts` (mounted in the Shell; key `planHealthKey`), which drops a payload whose `money` isn't the mode store's current money (review fix L2; the poll path also re-checks money and account in Rust before it emits, and runs one at a time), which also invalidates `['plan','health']` on `mode-changed`; Today refetches `plan_health` once a minute for fresh figures. |
-| `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). As built N2-02: main window only; `recentFills` newest first, up to 20; the paper engine also emits `plan-health` (practice) after a fill or reset that changed it. TS: `usePaperUpdates` in `src/lib/events.ts` (keys `paperKeys`; not mounted yet, the screens are N2-03). |
+| `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). As built N2-02: main window only; `recentFills` newest first, up to 20; the paper engine also emits `plan-health` (practice) after a fill or reset that changed it. TS: `usePaperUpdates` in `src/lib/events.ts` (keys `paperKeys`), mounted in the Shell (N2-03): also invalidates `['plan','health']` (the mix moves with every fill even when `plan-health` is not emitted) and announces each fill it has not seen that is within 60 s of `at` ("Practice order filled: Bought 4 AAPL at 210.14."). |
 | `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 
 ---

@@ -1,7 +1,12 @@
 import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { DensityContext, LiveRegion } from "../../components";
-import { useMarketDataUpdates, usePlanHealthUpdates, usePositionUpdates } from "../../lib/events";
+import {
+  useMarketDataUpdates,
+  usePaperUpdates,
+  usePlanHealthUpdates,
+  usePositionUpdates,
+} from "../../lib/events";
 import { modalOpen } from "../../lib/keyboard";
 import { useSettings } from "../../lib/settings";
 import { useAlertFired } from "../alerts/queries";
@@ -45,6 +50,8 @@ export function Shell() {
   useMarketDataUpdates();
   // `plan-health` → ['plan', 'health'] query cache (Guided Today, N1-09).
   usePlanHealthUpdates(currentMoney);
+  // Paper engine → ['paper', …] caches, plan health refresh, fill announcements (N2-03).
+  usePaperUpdates();
   // Orders poller → ['orders','open',id] / ['executions','today',id] + live region.
   useOrderUpdates();
   // Omni poller → ['omni','turns'] query cache.

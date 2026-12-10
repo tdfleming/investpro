@@ -47,6 +47,7 @@ vi.mock("../orders/OrdersPage", () => ({ OrdersPage: () => <h1>Orders</h1> }));
 vi.mock("../market/InstrumentPage", () => ({ InstrumentPage: () => <h1>Instrument</h1> }));
 vi.mock("../settings/SettingsPage", () => ({ SettingsPage: () => <h1>Settings</h1> }));
 vi.mock("../today/TodayPage", () => ({ TodayPage: () => <h1>Today</h1> }));
+vi.mock("../practice/PracticePage", () => ({ PracticePage: () => <h1>Practice</h1> }));
 
 const GUIDED_PRACTICE: ModeState = {
   mode: "guided",

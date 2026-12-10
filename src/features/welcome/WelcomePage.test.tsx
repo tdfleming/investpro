@@ -24,6 +24,8 @@ vi.mock("../../lib/ipc", () => ({
   planSaveDraft: vi.fn(),
   planAccept: vi.fn(),
   modeSetMoney: vi.fn(),
+  paperGetAccount: vi.fn(() => Promise.resolve(null)),
+  paperCreateAccount: vi.fn(() => Promise.resolve({})),
 }));
 
 const TEMPLATE: PlanInput = {

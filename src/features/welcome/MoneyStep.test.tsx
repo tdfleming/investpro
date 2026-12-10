@@ -5,12 +5,26 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
-import type { ModeState } from "../../lib/types";
+import type { ModeState, PaperAccount } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
 import { useModeStore } from "../shell/modeStore";
 import { MoneyStep } from "./MoneyStep";
 
-vi.mock("../../lib/ipc", () => ({ modeSetMoney: vi.fn() }));
+vi.mock("../../lib/ipc", () => ({
+  modeSetMoney: vi.fn(),
+  paperGetAccount: vi.fn(),
+  paperCreateAccount: vi.fn(),
+}));
+
+const ACCOUNT: PaperAccount = {
+  id: "pa-1",
+  startingCash: "10000",
+  cash: "10000",
+  equity: "10000",
+  marketValue: "0",
+  createdAt: "2026-12-10T15:00:00Z",
+  resetCount: 0,
+};
 
 const GUIDED_PRACTICE: ModeState = {
   mode: "guided",
@@ -35,9 +49,12 @@ function renderStep() {
 const practice = () => screen.getByRole("radio", { name: "Practice (recommended)" });
 const real = () => screen.getByRole("radio", { name: "Real money" });
 const finish = () => screen.getByRole("button", { name: "Finish" });
+const amount = () => screen.getByRole("textbox", { name: /Choose your practice amount/ });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(ipc.paperGetAccount).mockResolvedValue(null);
+  vi.mocked(ipc.paperCreateAccount).mockResolvedValue(ACCOUNT);
   useModeStore.getState().setState(GUIDED_PRACTICE);
 });
 
@@ -61,19 +78,86 @@ describe("Welcome step 4: practice or real money", () => {
     renderStep();
     await user.click(finish());
     expect(ipc.modeSetMoney).not.toHaveBeenCalled();
-    expect(onDone).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
     expect(useModeStore.getState().state?.money).toBe("practice");
   });
 
-  it("practice with real money switches back (no dialog in Rust), then Today", async () => {
+  it("practice asks for the amount ($10,000 default) and creates the account with it", async () => {
+    const user = userEvent.setup();
+    renderStep();
+    const input = amount();
+    expect(input).toHaveValue("10000");
+    expect(input).toHaveAccessibleDescription("Whole dollars, from $1,000 to $1,000,000.");
+    await user.clear(input);
+    await user.type(input, "25000");
+    await user.click(finish());
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(ipc.paperCreateAccount).toHaveBeenCalledWith("25000");
+    expect(unnamedControls()).toEqual([]);
+  });
+
+  it("an amount out of range is caught before Rust", async () => {
+    const user = userEvent.setup();
+    renderStep();
+    await user.clear(amount());
+    await user.type(amount(), "500");
+    await user.click(finish());
+    expect(amount()).toHaveAccessibleDescription(
+      "Whole dollars, from $1,000 to $1,000,000. Choose a whole-dollar amount from $1,000 to $1,000,000.",
+    );
+    expect(amount()).toHaveAttribute("aria-invalid", "true");
+    expect(ipc.paperCreateAccount).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("Rust's startingCash error lands on the amount field", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.paperCreateAccount).mockRejectedValue({
+      kind: "validation",
+      message: "Some fields need attention.",
+      details: { startingCash: "Use whole dollars." },
+    });
+    renderStep();
+    await user.click(finish());
+    expect(await screen.findByText("Use whole dollars.")).toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("an existing practice account is kept: no amount, no create", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.paperGetAccount).mockResolvedValue(ACCOUNT);
+    renderStep();
+    await waitFor(() =>
+      expect(screen.queryByLabelText(/Choose your practice amount/)).not.toBeInTheDocument(),
+    );
+    await user.click(finish());
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(ipc.paperCreateAccount).not.toHaveBeenCalled();
+  });
+
+  it("practice with real money switches back (no dialog in Rust), then creates the account", async () => {
     const user = userEvent.setup();
     useModeStore.getState().setState(GUIDED_REAL);
     vi.mocked(ipc.modeSetMoney).mockResolvedValue({ ...GUIDED_PRACTICE, epoch: 2 });
     renderStep();
+    // Paper commands are blocked with real money: nothing read before the switch.
+    expect(ipc.paperGetAccount).not.toHaveBeenCalled();
     await user.click(finish());
     expect(ipc.modeSetMoney).toHaveBeenCalledWith("practice");
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(ipc.paperCreateAccount).toHaveBeenCalledWith("10000");
     expect(useModeStore.getState().state?.money).toBe("practice");
+  });
+
+  it("real money hides the amount and never creates a practice account", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.modeSetMoney).mockResolvedValue(GUIDED_REAL);
+    renderStep();
+    await user.click(real());
+    expect(screen.queryByLabelText(/Choose your practice amount/)).not.toBeInTheDocument();
+    await user.click(finish());
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+    expect(ipc.paperCreateAccount).not.toHaveBeenCalled();
   });
 
   it("real money calls mode_set_money('real') and applies the returned state", async () => {

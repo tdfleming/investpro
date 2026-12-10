@@ -402,6 +402,19 @@ dependencies). The **mock build's coach base URL is `http://localhost:4011/coach
 - Manual (mock smoke, N2): Practice → buy $1,000 of AAPL → "Practice order filled at
   {ask}"; the mock log shows **no** `POST …/orders` or `/orders/preview`; `{"prices":
   "ramp_down"}` → a resting practice limit sell fills when the bid crosses.
+- As built (N2-03), the mock smoke headless: `src-tauri/src/testing/paper_mock_smoke.rs`
+  `paper_mock_smoke_full_cycle_calls_no_order_endpoint` (`#[ignore]`; run `pnpm mock`, then
+  `cd src-tauri && cargo test paper_mock_smoke -- --ignored`; `INVESTPRO_MOCK_URL`
+  overrides `http://localhost:4011` and must be localhost). The real `PaperEngine` over the
+  real `HttpClient` against the mock: market buy 4 AAPL fills at the mock ask (210.14),
+  market sell 2 at the bid (210.10), a limit sell 2 at 215 rests, `POST /__mock/price`
+  215.50 then a polled snapshot fills it; cash ends at 10,010.60. Every request is recorded
+  at the `ClearStreetApi` boundary (all GETs, none to an `/orders` path, no
+  `send_json`), and the mock's own order books for both seeded accounts have the same
+  number of orders before and after. The Phase N2 "zero calls to order endpoints" is
+  covered by this smoke plus `n9_paper_cycle_makes_only_get_requests` (always run, fake).
+  Not automated: the app-level clicks (there is no practice order ticket until N3's
+  Guided trade flow) and Prism's own request log.
 
 ### 7.4 Golden-set evals (40 pre-trade scenarios, CI, against the fake)
 

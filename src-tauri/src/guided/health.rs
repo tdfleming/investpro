@@ -622,9 +622,15 @@ impl HealthService {
                     .collect()
             })
             .unwrap_or_default();
+        // `unknown_order` is about real orders on the selected account: with practice money
+        // the real account's unconfirmed orders are not part of this health (N2-03).
+        let unknown_account = match local.money {
+            Money::Real => account_id,
+            Money::Practice => None,
+        };
         let facts = blocking(&self.db, move |db| {
             Ok(HoldingFacts {
-                unknown_orders: unknown_order_count(db, account_id)?,
+                unknown_orders: unknown_order_count(db, unknown_account)?,
                 history_days: history_counts(db, &ids, now)?,
             })
         })
@@ -1458,6 +1464,67 @@ mod tests {
                 .all(|c| c.method == reqwest::Method::GET && !c.guarded),
             "read-only"
         );
+    }
+
+    /// N2-03: an unconfirmed real order on the selected account is an `unknown_order`
+    /// reason with real money only; practice health never carries it.
+    #[tokio::test]
+    async fn practice_health_has_no_unknown_order_from_the_real_account() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::paper::ledger;
+        use crate::testing::fake_api::FakeApi;
+
+        let store = Arc::new(Db::open_in_memory().expect("db"));
+        db::insert_unknown_order(
+            &store,
+            &db::UnknownOrder {
+                client_order_id: "ip-1".into(),
+                account_id: 1,
+                draft_json: "{}".into(),
+                request_json: "{}".into(),
+                summary: "Buy 1 AAPL".into(),
+                state: UnknownState::Checking,
+                attempts: 0,
+                broker_order_id: None,
+                last_error: None,
+                created_at: now(),
+                updated_at: now(),
+            },
+        )
+        .expect("unknown order");
+        let api = Arc::new(FakeApi::new());
+        let real = Arc::new(AtomicBool::new(false));
+        let r = real.clone();
+        let service = HealthService::new(
+            store.clone(),
+            api.clone(),
+            Arc::new(BroadFunds::new()),
+            Arc::new(move || {
+                if r.load(Ordering::SeqCst) {
+                    Money::Real
+                } else {
+                    Money::Practice
+                }
+            }),
+            Arc::new(|| None),
+            Arc::new(|| Some(1)),
+        );
+        let draft = plan::save_draft(&store, &plan("60", "30", "10"), now()).expect("draft");
+        plan::accept(&store, draft.version, &draft.created_at, now()).expect("accept");
+        ledger::create_account(&store, dec!(10000), now()).expect("account");
+
+        let h = service.current(now()).await.expect("health");
+        assert_eq!(h.money, Money::Practice);
+        assert!(
+            !kinds(&h).contains(&ReasonKind::UnknownOrder),
+            "practice health must not report the real account's unknown orders"
+        );
+
+        real.store(true, Ordering::SeqCst);
+        let h = service.current(now()).await.expect("health");
+        assert_eq!(h.money, Money::Real);
+        assert!(kinds(&h).contains(&ReasonKind::UnknownOrder));
     }
 
     #[tokio::test]

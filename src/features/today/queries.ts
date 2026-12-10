@@ -3,7 +3,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { planHealthKey } from "../../lib/events";
 import { getInstrument, getResearch, guidedBroadFunds, planGet, planHealth } from "../../lib/ipc";
-import type { BroadFund, Position } from "../../lib/types";
+import type { BroadFund, PaperPosition, Position } from "../../lib/types";
 import { instrumentKey } from "../market/InstrumentPage";
 import { researchKey } from "../research/queries";
 import { planCurrentKey } from "../plan/queries";
@@ -98,6 +98,41 @@ export function useSectors(instrumentIds: readonly string[]): Map<string, string
     if (sector) sectors.set(instrumentIds[i], sector);
   });
   return sectors;
+}
+
+/**
+ * Practice holdings as `Position` rows for the holdings table (N2-03). The paper engine
+ * holds long stocks and funds only, valued at its last quote; a holding without a quote
+ * counts at cost, as in `PaperAccount.marketValue`. `instrument_type` is `COMMON_STOCK`,
+ * the same as Rust's practice plan health (`paper::engine::practice_portfolio`).
+ * `unrealized_pnl_pct` is already a percent, like the real API's.
+ */
+export function paperHoldingPositions(positions: readonly PaperPosition[]): Position[] {
+  return positions.map((p) => ({
+    account_id: 0,
+    instrument_id: p.instrumentId,
+    instrument_type: "COMMON_STOCK",
+    symbol: p.symbol,
+    position_type: "LONG",
+    quantity: p.quantity,
+    available_quantity: p.quantity,
+    market_value: p.marketValue ?? p.costBasis,
+    avg_price: p.avgPrice,
+    cost_basis: p.costBasis,
+    instrument_price: p.lastPrice,
+    unrealized_pnl: p.unrealizedPnl,
+    unrealized_pnl_pct: p.unrealizedPnlPct,
+  }));
+}
+
+/** Names the paper engine already knows (its snapshot cache), skipping symbol fallbacks. */
+export function paperNames(positions: readonly PaperPosition[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const p of positions) {
+    const name = p.name.trim();
+    if (name && name !== p.symbol) names.set(p.instrumentId, name);
+  }
+  return names;
 }
 
 /** Positions shown as holdings: everything but cash rows. */

@@ -13,6 +13,7 @@ import { ChainPage } from "./features/options/ChainPage";
 import { OptionsPage } from "./features/options/OptionsPage";
 import { OrdersPage } from "./features/orders/OrdersPage";
 import { PlanPage } from "./features/plan/PlanPage";
+import { PracticePage } from "./features/practice/PracticePage";
 import { ResearchPage } from "./features/research/ResearchPage";
 import { ScreenerPage } from "./features/screener/ScreenerPage";
 import { ProCheck } from "./features/settings/ProCheck";
@@ -45,9 +46,7 @@ function guidedShellRoutes(practice: boolean) {
       <Route path="/learn/:lessonId" element={<GuidedPlaceholder title="Learn" />} />
       <Route
         path="/practice"
-        element={
-          practice ? <GuidedPlaceholder title="Practice" /> : <Navigate to="/today" replace />
-        }
+        element={practice ? <PracticePage /> : <Navigate to="/today" replace />}
       />
       <Route path="/plan" element={<PlanPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
