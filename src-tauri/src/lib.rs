@@ -17,6 +17,7 @@ pub mod mode;
 pub mod omni;
 pub mod option_chain;
 pub mod orders;
+pub mod paper;
 pub mod pollers;
 pub mod research;
 pub mod safety;

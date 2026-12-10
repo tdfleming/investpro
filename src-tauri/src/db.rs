@@ -20,6 +20,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_pending_send.sql")),
     (3, include_str!("../migrations/0003_guided_foundations.sql")),
+    (4, include_str!("../migrations/0004_paper.sql")),
 ];
 
 /// Unknown-order rows in these final states are pruned after this many days.
@@ -46,6 +47,20 @@ impl Db {
             .map_err(|_| AppError::internal("Local database lock was poisoned. Restart the app."))
     }
 
+    /// Runs `f` inside one transaction, committed only if `f` returns `Ok` (dropping the
+    /// transaction on `Err` rolls everything back). For modules that own their tables'
+    /// SQL, e.g. the paper ledger (`paper/ledger.rs`).
+    pub(crate) fn with_transaction<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     /// Runs raw SQL (tests only, e.g. to simulate an unreadable table).
     #[cfg(test)]
     pub(crate) fn execute_batch_for_test(&self, sql: &str) -> Result<(), AppError> {
@@ -67,7 +82,7 @@ pub fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn parse_ts(s: &str) -> Result<DateTime<Utc>, AppError> {
+pub(crate) fn parse_ts(s: &str) -> Result<DateTime<Utc>, AppError> {
     DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&Utc))
         .map_err(|e| AppError::bug(format_args!("bad timestamp in local database: {s} ({e})")))
@@ -1327,9 +1342,9 @@ mod tests {
     #[test]
     fn migrations_set_user_version_and_rerun_is_a_no_op() {
         let db = Db::open_in_memory().expect("open");
-        assert_eq!(user_version(&db), 3);
+        assert_eq!(user_version(&db), 4);
         migrate(&mut db.conn().expect("conn")).expect("second migrate");
-        assert_eq!(user_version(&db), 3);
+        assert_eq!(user_version(&db), 4);
         kv_set(&db, "k", "v").expect("tables still usable");
     }
 
@@ -1372,8 +1387,8 @@ mod tests {
         insert_unknown_order(&db, &unknown("ip-old", UnknownState::Checking, t(1)))
             .expect("other tables untouched");
 
-        migrate(&mut db.conn().expect("conn")).expect("to v3");
-        assert_eq!(user_version(&db), 3);
+        migrate(&mut db.conn().expect("conn")).expect("to latest");
+        assert_eq!(user_version(&db), 4);
 
         type AuditRow = (i64, String, Option<String>, Option<String>, Option<String>);
         let rows: Vec<AuditRow> = {
@@ -1752,7 +1767,7 @@ mod tests {
             "v1 doesn't know pending_send"
         );
         migrate(&mut db.conn().expect("conn")).expect("to latest");
-        assert_eq!(user_version(&db), 3);
+        assert_eq!(user_version(&db), 4);
         let old = get_unknown_order(&db, "ip-old")
             .expect("get")
             .expect("kept");
@@ -2124,6 +2139,106 @@ mod tests {
             .map(|i| i.client_instruction_id)
             .collect();
         assert_eq!(ins, vec!["ipi-new".to_string()]);
+    }
+
+    #[test]
+    fn migration_4_keeps_v3_rows_and_adds_the_paper_tables() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        for (_, sql) in &MIGRATIONS[..3] {
+            conn.execute_batch(sql).expect("v1..v3");
+        }
+        conn.pragma_update(None, "user_version", 3).expect("v3");
+        let db = Db(Mutex::new(conn));
+
+        // Data written under version 3.
+        let audit_id = audit(&db, &entry(AuditAction::PaperReset, t(1))).expect("audit");
+        save_investor_profile(
+            &db,
+            &InvestorProfileRow {
+                profile_json: r#"{"goal":"grow"}"#.into(),
+                risk_score: 40,
+                updated_at: t(1),
+            },
+        )
+        .expect("profile");
+        let close = DailyClose {
+            instrument_id: "aapl".into(),
+            date: NaiveDate::from_ymd_opt(2026, 11, 2).expect("date"),
+            close: Decimal::new(21_512, 2),
+            source: CloseSource::PreviousClose,
+            recorded_at: t(3),
+        };
+        upsert_daily_closes(&db, std::slice::from_ref(&close)).expect("close");
+        kv_set(&db, "mode", "guided").expect("kv");
+        assert!(
+            db.execute_batch_for_test("SELECT 1 FROM paper_accounts")
+                .is_err(),
+            "v3 has no paper tables"
+        );
+
+        migrate(&mut db.conn().expect("conn")).expect("to v4");
+        assert_eq!(user_version(&db), 4);
+
+        // Everything from v3 is still there.
+        assert_eq!(
+            audit_rows(&db),
+            vec![("paper_reset".to_string(), None)],
+            "audit row {audit_id} kept"
+        );
+        let profile = get_investor_profile(&db).expect("get").expect("kept");
+        assert_eq!(profile.risk_score, 40);
+        assert_eq!(
+            get_daily_closes(&db, "aapl", close.date, close.date).expect("closes"),
+            vec![close]
+        );
+        assert_eq!(kv_get(&db, "mode").expect("kv"), Some("guided".into()));
+
+        // The paper tables exist, with their checks and cascades.
+        let conn = db.conn().expect("conn");
+        conn.execute_batch(
+            "INSERT INTO paper_accounts (id, starting_cash, cash, created_at, updated_at)
+               VALUES ('acc', '10000', '10000', 'a', 'a');
+             INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
+                 quantity, order_type, time_in_force, status, created_at, updated_at)
+               VALUES ('pp-1', 'acc', '{}', 'aapl', 'AAPL', 'BUY', '1', 'MARKET', 'DAY',
+                 'filled', 'a', 'a');
+             INSERT INTO paper_fills (id, order_id, account_id, instrument_id, symbol, side,
+                 quantity, price, at)
+               VALUES ('f-1', 'pp-1', 'acc', 'aapl', 'AAPL', 'BUY', '1', '215.12', 'a');
+             INSERT INTO paper_positions (account_id, instrument_id, symbol, quantity,
+                 avg_price, updated_at)
+               VALUES ('acc', 'aapl', 'AAPL', '1', '215.12', 'a');",
+        )
+        .expect("paper rows");
+        let reset_count: i64 = conn
+            .query_row("SELECT reset_count FROM paper_accounts", [], |r| r.get(0))
+            .expect("reset_count");
+        assert_eq!(reset_count, 0, "defaults to 0");
+        for bad in [
+            "INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
+                 quantity, order_type, time_in_force, status, created_at, updated_at)
+               VALUES ('pp-2', 'acc', '{}', 'aapl', 'AAPL', 'SELL_SHORT', '1', 'MARKET', 'DAY',
+                 'open', 'a', 'a')",
+            "INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
+                 quantity, order_type, time_in_force, status, created_at, updated_at)
+               VALUES ('pp-2', 'acc', '{}', 'aapl', 'AAPL', 'BUY', '1', 'STOP', 'DAY',
+                 'open', 'a', 'a')",
+            "INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
+                 quantity, order_type, time_in_force, status, created_at, updated_at)
+               VALUES ('pp-2', 'nobody', '{}', 'aapl', 'AAPL', 'BUY', '1', 'MARKET', 'DAY',
+                 'open', 'a', 'a')",
+        ] {
+            assert!(conn.execute(bad, []).is_err(), "{bad}");
+        }
+        conn.execute("DELETE FROM paper_accounts WHERE id = 'acc'", [])
+            .expect("delete account");
+        for table in ["paper_orders", "paper_fills", "paper_positions"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .expect("count");
+            assert_eq!(n, 0, "{table} cascades");
+        }
     }
 
     #[test]
