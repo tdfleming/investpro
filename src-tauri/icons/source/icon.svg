@@ -1,0 +1,7 @@
+<!-- App icon source (Windows, Linux, tray): the src/assets/logo.svg tile at 1024 px, full bleed (UI_SPEC §5.1). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <g transform="scale(32)">
+    <rect width="32" height="32" rx="8" fill="#2F6BEA"/>
+    <path d="M8.5 9.25H11.5V22.75H8.5V9.25ZM14.5 9.25H19.65C22.4 9.25 24.25 10.95 24.25 13.55C24.25 16.15 22.4 17.85 19.65 17.85H17.5V22.75H14.5V9.25ZM17.5 11.8V15.3H19.35C20.55 15.3 21.25 14.62 21.25 13.55C21.25 12.48 20.55 11.8 19.35 11.8H17.5Z" fill="#FFFFFF"/>
+  </g>
+</svg>

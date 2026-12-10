@@ -163,7 +163,10 @@ string-based formatter, or ask before adding a library).
   monogram, then the wordmark "Invest" (`--text`) + "Pro" (`--accent-text`), Inter 800
   17 px, tracking −0.02em. The SVG is in the canvas's Main board; copy it to
   `src/assets/logo.svg`. App icons (all OSes) are generated from the same tile at
-  1024 px.
+  1024 px: `src-tauri/icons/source/icon.svg` (full bleed: Windows, Linux, tray) and
+  `icon-macos.svg` (824 px tile with a 100 px margin, for `icon.icns`). To regenerate,
+  run `pnpm tauri icon` on each source into a temporary folder. Copy the PNGs and
+  `icon.ico` from the first and `icon.icns` from the second into `src-tauri/icons/`.
 - **Account picker**: `<select>`; hidden when there's only one account. Label "Account"
   (visually hidden). Option text `Margin · ••••9816` (type from balances `margin_type`:
   `NONE` → "Cash", otherwise "Margin").
