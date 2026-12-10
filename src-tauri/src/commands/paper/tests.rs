@@ -1,0 +1,475 @@
+//! `commands/paper.rs` tests: dialogs, the practice-money rule, the reset audit, and that
+//! paper and real tokens never mix (SAFETY.md N-9; TESTING.md §7.3).
+
+use std::sync::{Arc, Mutex};
+
+use chrono::{TimeZone, Utc};
+use reqwest::Method;
+use rust_decimal_macros::dec;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::clearstreet::read_only::ReadOnlyClient;
+use crate::db::{self, Db};
+use crate::error::ErrorKind;
+use crate::paper::engine::{CoolOff, GuidedGate, GuidedRules, RuleContext, no_guided_rules};
+use crate::paper::ledger;
+use crate::safety::dialog::fake::FakeDialog;
+use crate::safety::money::MoneyGate;
+use crate::safety::preview::test_support::store;
+use crate::testing::fake_api::{AAPL_ID, ACCOUNT, FakeApi};
+
+fn snap(bid: &str, ask: &str) -> Value {
+    json!({
+        "instrument_id": AAPL_ID,
+        "symbol": "AAPL",
+        "session": { "ohlv_applicable": true },
+        "last_quote": { "bid": bid, "ask": ask },
+        "short_sale_restricted": false
+    })
+}
+
+fn draft(id: &str, side: &str, qty: &str, limit: Option<&str>) -> OrderDraft {
+    serde_json::from_value(json!({
+        "draftId": id,
+        "symbol": "AAPL",
+        "side": side,
+        "quantity": qty,
+        "orderType": if limit.is_some() { "LIMIT" } else { "MARKET" },
+        "limitPrice": limit,
+        "timeInForce": "DAY",
+        "strategy": "SOR",
+        "extendedHours": false,
+        "source": "ticket"
+    }))
+    .expect("draft")
+}
+
+struct Harness {
+    fake: Arc<FakeApi>,
+    db: Arc<Db>,
+    engine: PaperEngine,
+    money: Arc<Mutex<Money>>,
+}
+
+impl Harness {
+    fn new(rules: GuidedRules) -> Self {
+        let fake = Arc::new(FakeApi::new().with_snapshots(vec![snap("214.90", "215.10")]));
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 10, 15, 0, 0)
+            .single()
+            .expect("t");
+        let engine = PaperEngine::new(
+            db.clone(),
+            Arc::new(ReadOnlyClient::new(fake.clone())),
+            Arc::new(move || now),
+            rules,
+        );
+        ledger::create_account(&db, dec!(10000), now).expect("account");
+        Self {
+            fake,
+            db,
+            engine,
+            money: Arc::new(Mutex::new(Money::Practice)),
+        }
+    }
+
+    fn money_fn(&self) -> impl Fn() -> Money + Send + Sync + use<> {
+        let m = self.money.clone();
+        move || *m.lock().expect("lock")
+    }
+
+    async fn submit(
+        &self,
+        dialog: Arc<FakeDialog>,
+        token: &str,
+    ) -> Result<PaperSubmitResult, AppError> {
+        let money = self.money_fn();
+        submit(
+            &PaperDeps {
+                engine: &self.engine,
+                money: &money,
+                dialog,
+                db: self.db.clone(),
+            },
+            token,
+        )
+        .await
+    }
+
+    async fn reset(
+        &self,
+        dialog: Arc<FakeDialog>,
+        amount: &str,
+    ) -> Result<PaperAccountView, AppError> {
+        let money = self.money_fn();
+        reset(
+            &PaperDeps {
+                engine: &self.engine,
+                money: &money,
+                dialog,
+                db: self.db.clone(),
+            },
+            amount,
+        )
+        .await
+    }
+
+    async fn preview(&self, drafts: &[OrderDraft]) -> Result<PreviewResult, AppError> {
+        let money = self.money_fn();
+        preview(&self.engine, &money, drafts, None).await
+    }
+
+    fn shown(dialog: &FakeDialog) -> Vec<(String, String)> {
+        dialog.shown.lock().expect("lock").clone()
+    }
+}
+
+/// SAFETY.md N-9: a practice submit raises the native "Practice order" dialog (exact
+/// UI_SPEC §10.11 copy) and fills, with live trading off and the real-money gate closed;
+/// nothing but read-only GETs reaches ClearStreet.
+#[tokio::test]
+async fn n9_paper_submit_raises_practice_dialog_without_live_trading() {
+    let h = Harness::new(no_guided_rules());
+    // The real-money gate is closed in practice: live trading can't even be turned on.
+    let gate = MoneyGate::closed();
+    assert_eq!(
+        gate.require_real().expect_err("closed").kind,
+        ErrorKind::Blocked
+    );
+
+    let res = h
+        .preview(&[draft("d1", "BUY", "10", None)])
+        .await
+        .expect("preview");
+    let dialog = Arc::new(FakeDialog::answers([true]));
+    let out = h
+        .submit(dialog.clone(), &res.token)
+        .await
+        .expect("submitted");
+    assert_eq!(out.filled.len(), 1);
+    assert_eq!(out.filled[0].filled_price, Some(dec!(215.10)));
+    assert_eq!(
+        Harness::shown(&dialog),
+        vec![(
+            "Send 1 practice order?".to_string(),
+            "PRACTICE MONEY: nothing is sent to ClearStreet.\n\n\
+             BUY 10 AAPL MKT DAY OPEN\n\n\
+             Est. cost  $2,151.00"
+                .to_string()
+        )]
+    );
+    let calls = h.fake.calls();
+    assert!(
+        calls.iter().all(|c| c.method == Method::GET && !c.guarded),
+        "only unguarded GETs: {calls:?}"
+    );
+    assert!(h.fake.submits().is_empty());
+    assert!(h.fake.mutations().is_empty());
+}
+
+#[tokio::test]
+async fn paper_submit_safe_button_sends_nothing_and_keeps_the_token() {
+    let h = Harness::new(no_guided_rules());
+    let res = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect("preview");
+    let err = h
+        .submit(Arc::new(FakeDialog::answers([false])), &res.token)
+        .await
+        .expect_err("safe button");
+    assert_eq!(err.kind, ErrorKind::CancelledByUser);
+    assert!(
+        ledger::list_orders(&h.db, false, 10)
+            .expect("read")
+            .is_empty()
+    );
+    // Still usable, once.
+    h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+        .await
+        .expect("second try");
+    let err = h
+        .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+        .await
+        .expect_err("single use");
+    assert_eq!(err.message, engine::MSG_TOKEN_EXPIRED);
+}
+
+#[tokio::test]
+async fn paper_commands_are_refused_with_real_money() {
+    let h = Harness::new(no_guided_rules());
+    let res = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect("preview");
+    *h.money.lock().expect("lock") = Money::Real;
+    let dialog = Arc::new(FakeDialog::answers([true, true]));
+    let errors = [
+        h.preview(&[draft("d1", "BUY", "1", None)])
+            .await
+            .expect_err("preview"),
+        h.submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("submit"),
+        h.reset(dialog.clone(), "10000").await.expect_err("reset"),
+        require_practice(&h.money_fn()).expect_err("reads"),
+    ];
+    for e in errors {
+        assert_eq!(
+            (e.kind, e.message.as_str()),
+            (ErrorKind::Blocked, REAL_MONEY_MESSAGE)
+        );
+    }
+    assert!(Harness::shown(&dialog).is_empty(), "no dialog");
+    assert!(
+        ledger::list_orders(&h.db, false, 10)
+            .expect("read")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn paper_submit_refuses_if_money_turned_real_during_the_dialog() {
+    let h = Harness::new(no_guided_rules());
+    let res = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect("preview");
+    // The dialog "takes a while": the user switches money meanwhile.
+    struct SwitchingDialog(Arc<Mutex<Money>>);
+    impl ConfirmDialog for SwitchingDialog {
+        fn confirm(&self, _: &str, _: &str, _: &str, _: &str) -> bool {
+            *self.0.lock().expect("lock") = Money::Real;
+            true
+        }
+    }
+    let money = h.money_fn();
+    let err = submit(
+        &PaperDeps {
+            engine: &h.engine,
+            money: &money,
+            dialog: Arc::new(SwitchingDialog(h.money.clone())),
+            db: h.db.clone(),
+        },
+        &res.token,
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(err.message, REAL_MONEY_MESSAGE);
+    assert!(
+        ledger::list_orders(&h.db, false, 10)
+            .expect("read")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn paper_reset_raises_its_dialog_and_audits_paper_reset() {
+    let h = Harness::new(no_guided_rules());
+    let dialog = Arc::new(FakeDialog::answers([false]));
+    let err = h.reset(dialog.clone(), "5000").await.expect_err("kept");
+    assert_eq!(err.kind, ErrorKind::CancelledByUser);
+    assert_eq!(
+        Harness::shown(&dialog),
+        vec![(
+            "Reset practice account?".to_string(),
+            "All practice orders and holdings will be deleted and your practice cash set \
+             back. Your journal is kept."
+                .to_string()
+        )]
+    );
+    let account = ledger::get_account(&h.db).expect("read").expect("account");
+    assert_eq!((account.cash, account.reset_count), (dec!(10000), 0));
+
+    let account = h
+        .reset(Arc::new(FakeDialog::answers([true])), "5000")
+        .await
+        .expect("reset");
+    assert_eq!((account.cash, account.reset_count), (dec!(5000), 1));
+    assert_eq!(
+        db::audit_rows(&h.db),
+        vec![
+            ("dialog_declined".to_string(), Some("declined".to_string())),
+            ("paper_reset".to_string(), Some("ok".to_string())),
+        ]
+    );
+    // Bad amounts never reach the dialog.
+    let dialog = Arc::new(FakeDialog::answers([true]));
+    let err = h.reset(dialog.clone(), "999").await.expect_err("bounds");
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(Harness::shown(&dialog).is_empty());
+    assert!(
+        h.fake.calls().is_empty(),
+        "a reset reads nothing from ClearStreet"
+    );
+}
+
+/// Paper tokens live in the engine's own map; real tokens in `PreviewStore`. Neither is
+/// usable by the other's submit.
+#[tokio::test]
+async fn paper_and_real_tokens_never_mix() {
+    let h = Harness::new(no_guided_rules());
+    let paper = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect("preview");
+    let (real_store, _) = store();
+    let real = real_store.insert(ACCOUNT, vec![]);
+    assert!(paper.token.starts_with("pt-") && real.token.starts_with("pv-"));
+
+    let err = real_store
+        .begin_submit(&paper.token, ACCOUNT)
+        .expect_err("paper token in submit_batch");
+    assert_eq!(err.message, crate::safety::preview::PREVIEW_EXPIRED_MESSAGE);
+    let err = h
+        .submit(Arc::new(FakeDialog::answers([true])), &real.token)
+        .await
+        .expect_err("real token in paper_submit");
+    assert_eq!(err.message, engine::MSG_TOKEN_EXPIRED);
+    // The paper token is untouched by either attempt.
+    h.submit(Arc::new(FakeDialog::answers([true])), &paper.token)
+        .await
+        .expect("paper token still works");
+}
+
+#[tokio::test]
+async fn acknowledgment_dialog_comes_first_and_declining_sends_nothing() {
+    let rules: GuidedRules = Arc::new(|_: &RuleContext<'_>| {
+        Ok(GuidedGate {
+            cool_off: None,
+            acknowledge: Some(
+                "This makes AAPL 22% of your portfolio. Your plan's limit is 10%.".into(),
+            ),
+        })
+    });
+    let h = Harness::new(rules);
+    let res = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect("preview");
+    let dialog = Arc::new(FakeDialog::answers([false]));
+    let err = h
+        .submit(dialog.clone(), &res.token)
+        .await
+        .expect_err("declined");
+    assert_eq!(err.kind, ErrorKind::CancelledByUser);
+    let shown = Harness::shown(&dialog);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].0, "Go above your plan's limit?");
+    assert_eq!(
+        shown[0].1,
+        "This makes AAPL 22% of your portfolio. Your plan's limit is 10%.\n\nYou can change \
+         your limits in your plan."
+    );
+    let dialog = Arc::new(FakeDialog::answers([true, true]));
+    h.submit(dialog.clone(), &res.token)
+        .await
+        .expect("both confirmed");
+    let titles: Vec<String> = Harness::shown(&dialog).into_iter().map(|s| s.0).collect();
+    assert_eq!(
+        titles,
+        vec!["Go above your plan's limit?", "Send 1 practice order?"]
+    );
+}
+
+#[tokio::test]
+async fn cool_off_is_refused_before_any_dialog() {
+    let rules: GuidedRules = Arc::new(|ctx: &RuleContext<'_>| {
+        Ok(GuidedGate {
+            cool_off: Some(CoolOff {
+                until: ctx.now + chrono::Duration::seconds(30),
+                pct: "40".into(),
+            }),
+            acknowledge: None,
+        })
+    });
+    let h = Harness::new(rules);
+    let res = h
+        .preview(&[draft("d1", "BUY", "1", None)])
+        .await
+        .expect("preview");
+    let dialog = Arc::new(FakeDialog::answers([true]));
+    let err = h
+        .submit(dialog.clone(), &res.token)
+        .await
+        .expect_err("cool-off");
+    assert_eq!(
+        err.message,
+        "Take a moment: this order is 40% of your portfolio. You can submit in 30 s."
+    );
+    assert!(Harness::shown(&dialog).is_empty());
+}
+
+#[tokio::test]
+async fn preview_result_carries_paper_ids_and_local_figures() {
+    let h = Harness::new(no_guided_rules());
+    let res = h
+        .preview(&[draft("d1", "BUY", "2", Some("150"))])
+        .await
+        .expect("preview");
+    assert_eq!((res.ready_count, res.rejected_count), (1, 0));
+    let PreviewEntry::Ready(e) = &res.entries[0] else {
+        panic!("ready");
+    };
+    assert!(e.client_order_id.starts_with("pp-"));
+    assert_eq!(e.net_amount, dec!(300.00));
+    assert_eq!(e.buying_power_change, dec!(-300.00));
+    let json = serde_json::to_value(&res).expect("json");
+    assert_eq!(json["entries"][0]["netAmount"], json!("300"));
+}
+
+#[test]
+fn order_filter_is_open_or_all() {
+    let f = |s: Option<&str>| PaperOrderFilter {
+        status: s.map(str::to_string),
+    };
+    assert!(!parse_order_filter(&f(None)).expect("ok"));
+    assert!(!parse_order_filter(&f(Some("all"))).expect("ok"));
+    assert!(parse_order_filter(&f(Some("open"))).expect("ok"));
+    assert_eq!(
+        parse_order_filter(&f(Some("filled")))
+            .expect_err("bad")
+            .kind,
+        ErrorKind::Validation
+    );
+}
+
+#[test]
+fn views_serialise_to_the_ipc_shape() {
+    let order = PaperOrderView {
+        id: "pp-1".into(),
+        draft: draft("d1", "BUY", "1", Some("150")),
+        status: "open",
+        limit_price: Some(dec!(150)),
+        filled_price: None,
+        filled_at: None,
+        reject_reason: None,
+        created_at: "2026-12-10T15:00:00+00:00".into(),
+        updated_at: "2026-12-10T15:00:00+00:00".into(),
+    };
+    let v = serde_json::to_value(&order).expect("json");
+    assert_eq!(v["limitPrice"], json!("150"));
+    assert!(v.get("filledPrice").is_none() && v.get("rejectReason").is_none());
+    assert_eq!(v["draft"]["draftId"], json!("d1"));
+    let pos = PaperPositionView {
+        instrument_id: AAPL_ID.into(),
+        symbol: "AAPL".into(),
+        name: "Apple".into(),
+        quantity: dec!(1),
+        avg_price: dec!(150),
+        cost_basis: dec!(150.00),
+        last_price: None,
+        market_value: None,
+        unrealized_pnl: None,
+        unrealized_pnl_pct: None,
+    };
+    let v = serde_json::to_value(&pos).expect("json");
+    assert_eq!(
+        v["lastPrice"],
+        Value::Null,
+        "null, not missing (IPC: string | null)"
+    );
+    assert_eq!(v["costBasis"], json!("150.00"));
+}

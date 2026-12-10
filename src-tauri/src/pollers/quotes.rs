@@ -35,6 +35,13 @@ const _: () = assert!(
 
 pub const QUOTE_INTERVALS: Intervals = Intervals::new(QUOTE_OPEN_INTERVAL, QUOTE_CLOSED_INTERVAL);
 
+/// Quote owners set from Rust only, polled even while the window is hidden: the alerts
+/// engine and the practice engine (open paper orders and positions, N2-02).
+pub const BACKGROUND_OWNERS: [&str; 2] = [
+    crate::alerts::QUOTE_OWNER,
+    crate::paper::engine::QUOTE_OWNER,
+];
+
 /// The snapshot endpoint accepts 1–100 `instrument_ids` per call (spec `get_snapshots`).
 pub const SNAPSHOT_CHUNK: usize = 100;
 
@@ -189,7 +196,10 @@ impl QuoteSubscriptions {
     }
 
     /// The ids the next poll fetches (see [`PollPlan`]). While alerts-only, the views'
-    /// ids are skipped.
+    /// ids are skipped. The Rust-owned background owners ([`BACKGROUND_OWNERS`]: the
+    /// alerts engine and the practice engine's resting orders, N2-02) go in the `alerts`
+    /// list, so they keep polling while the window is hidden and a bad id among them
+    /// can't break the views' quotes.
     pub fn plan(&self) -> PollPlan {
         let alerts_only = self.is_alerts_only();
         let owners = self.lock();
@@ -198,19 +208,17 @@ impl QuoteSubscriptions {
         } else {
             owners
                 .iter()
-                .filter(|(owner, _)| owner.as_str() != crate::alerts::QUOTE_OWNER)
+                .filter(|(owner, _)| !BACKGROUND_OWNERS.contains(&owner.as_str()))
                 .flat_map(|(_, ids)| ids)
                 .collect()
         };
-        let alerts: Vec<String> = owners
-            .get(crate::alerts::QUOTE_OWNER)
-            .map(|ids| {
-                ids.iter()
-                    .filter(|id| !views.contains(id))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let background: BTreeSet<&String> = BACKGROUND_OWNERS
+            .iter()
+            .filter_map(|owner| owners.get(*owner))
+            .flatten()
+            .filter(|id| !views.contains(id))
+            .collect();
+        let alerts: Vec<String> = background.into_iter().cloned().collect();
         PollPlan {
             views: views.into_iter().cloned().collect(),
             alerts,
@@ -378,8 +386,9 @@ pub fn set_subscriptions(
     ids: Vec<String>,
 ) -> Result<(), AppError> {
     validate_subscription(owner, &ids)?;
-    // The alerts engine owns its subscription (set from Rust); a view can't replace it.
-    if owner == crate::alerts::QUOTE_OWNER {
+    // The alerts and practice engines own their subscriptions (set from Rust); a view
+    // can't replace them.
+    if BACKGROUND_OWNERS.contains(&owner) {
         let mut details = BTreeMap::new();
         details.insert("owner".to_string(), "This owner is reserved.".to_string());
         return Err(AppError::validation(details));
@@ -816,6 +825,31 @@ mod tests {
 
         assert!(subs.set_alerts_only(false));
         assert_eq!(subs.plan().views, ids(&["A", "B"]));
+    }
+
+    /// N2-02: the practice engine's owner polls in the background list (also while the
+    /// window is hidden) and can't be set from the UI.
+    #[test]
+    fn paper_owner_is_a_reserved_background_owner() {
+        let subs = QuoteSubscriptions::new();
+        let quiet: HealthEmitter = Arc::new(|_| {});
+        let hub = PollerHub::new_paused(quiet);
+        subs.set("watchlist:1", ids(&["A"]));
+        subs.set(ALERTS, ids(&["C"]));
+        subs.set(crate::paper::engine::QUOTE_OWNER, ids(&["A", "P"]));
+        assert_eq!(
+            subs.plan(),
+            PollPlan {
+                views: ids(&["A"]),
+                alerts: ids(&["C", "P"]),
+            }
+        );
+        subs.set_alerts_only(true);
+        assert_eq!(subs.plan().alerts, ids(&["A", "C", "P"]));
+        let err = set_subscriptions(&subs, &hub, crate::paper::engine::QUOTE_OWNER, vec![])
+            .expect_err("reserved");
+        assert_eq!(err.kind, crate::error::ErrorKind::Validation);
+        assert!(subs.union().contains(&"P".to_string()));
     }
 
     fn recorder() -> (MarketDataEmitter, Arc<Mutex<Vec<MarketDataEvent>>>) {

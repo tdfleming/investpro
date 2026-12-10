@@ -1076,6 +1076,34 @@ type PaperSubmitResult = { filled: PaperOrder[]; open: PaperOrder[]; rejected: P
 | `paper_submit` | `token: string` | `PaperSubmitResult` | N-5 acknowledgment dialog first if needed, N-6 cool-off, then the native "Practice order" dialog (no live trading needed, N-9). Fills from a **fresh** snapshot: MARKET BUY at ask / SELL at bid; LIMIT fills at once if marketable (at ask/bid), else rests `open` and fills on a later quote poll that crosses; DAY expires at 16:00 ET. No snapshot → `rejected` "No live price right now." No partial fills, no fees. Emits `paper-update`. |
 | `paper_cancel_order` | `orderId: string` | `void` | No dialog (no money). Only `open` orders. Emits `paper-update`. |
 
+As built (N2-02): `src-tauri/src/commands/paper.rs` (thin wrappers and the dialogs) over
+`src-tauri/src/paper/engine.rs` (fill engine); TS wrappers `paperGetAccount` …
+`paperCancelOrder` in `src/lib/ipc.ts`, types `PaperAccount`, `PaperPosition`,
+`PaperOrder`, `PaperFill`, `PaperSubmitResult`, `PaperFillsPage`, `PaperOrderFilter`,
+`PaperUpdate` in `src/lib/types.ts`. Differences and decisions:
+- **Every** `paper_*` command is `blocked` "You're using real money. Switch to practice
+  money in Settings → Mode to use your practice account." while the money is real (the
+  table only said "Guided practice only" for `paper_preview`). `paper_submit` checks again
+  after its dialog.
+- `paper_list_orders`: `filter.status` absent means all (an unknown value is
+  `validation`, `details.status`). Open DAY orders past their close are expired before
+  the list is read.
+- `paper_list_fills`: newest first; `pageToken` is the opaque string from the previous
+  page.
+- `paper_preview`: the token starts `pt-` (real tokens start `pv-`); the entries' ids are
+  the paper order ids (`pp-…`) the submit will use; figures are local estimates (MARKET at
+  ask/bid from a fresh snapshot). Mode changes and resets drop paper tokens silently (no
+  `preview-invalidated`). Shapes practice can't hold (short sells, options, stops,
+  extended hours, IOC/FOK/other TIFs…) and sells beyond the paper holding (counting
+  earlier drafts in the batch) are rejected entries. The N-rules are a no-op hook until N3.
+- `paper_submit`: no partial fills; a resting BUY has **no cash reserved**: cash is
+  re-checked when it fills and a fill that no longer fits is `rejected`. DAY expiry is the
+  next 16:00 New York on a weekday (DST-safe; market holidays not skipped). Resting orders
+  fill on any polled quote that crosses (quote owner `"paper"`, a reserved background
+  owner like `"alerts"`), whatever the session; a 60 s timer sweeps DAY expiry.
+- `paper_reset_account`: audit row `paper_reset` on confirm, `dialog_declined` on the safe
+  button. Emits `paper-update` and, when it changed, `plan-health`.
+
 ### `commands/journal.rs` (N3)
 ```ts
 type JournalEntry = {
@@ -1255,7 +1283,7 @@ never the reverse.
 |---|---|---|---|
 | `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
 | `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept`, and after every committed mode change (after `mode-changed`; payload `money` is the new money; as built N1 integration) | `setQueryData(['plan','health'])`. As built N1-09: `usePlanHealthUpdates` in `src/lib/events.ts` (mounted in the Shell; key `planHealthKey`), which drops a payload whose `money` isn't the mode store's current money (review fix L2; the poll path also re-checks money and account in Rust before it emits, and runs one at a time), which also invalidates `['plan','health']` on `mode-changed`; Today refetches `plan_health` once a minute for fresh figures. |
-| `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). |
+| `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). As built N2-02: main window only; `recentFills` newest first, up to 20; the paper engine also emits `plan-health` (practice) after a fill or reset that changed it. TS: `usePaperUpdates` in `src/lib/events.ts` (keys `paperKeys`; not mounted yet, the screens are N2-03). |
 | `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 
 ---

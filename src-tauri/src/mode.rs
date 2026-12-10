@@ -286,6 +286,8 @@ pub struct ModeService {
     /// Set once at startup (plan health is built after the mode service, because it
     /// reads the current money from it).
     after_change: OnceLock<ModeChangedHook>,
+    /// Drops every paper preview token (the paper engine is built after this service).
+    drop_paper_tokens: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// Bound on the after-change hook ([`HOOK_TIMEOUT`]; shorter in tests).
     hook_timeout: Duration,
 }
@@ -336,6 +338,7 @@ impl ModeService {
             replaces,
             emit,
             after_change: OnceLock::new(),
+            drop_paper_tokens: OnceLock::new(),
             hook_timeout: HOOK_TIMEOUT,
         })
     }
@@ -391,6 +394,14 @@ impl ModeService {
     pub fn set_after_change(&self, hook: ModeChangedHook) {
         if self.after_change.set(hook).is_err() {
             tracing::warn!("mode after-change hook already set; ignored");
+        }
+    }
+
+    /// Installs the paper-token drop run with every change (N2-02, SAFETY.md §9.1). Only
+    /// the first call takes effect.
+    pub fn set_paper_token_drop(&self, drop: Arc<dyn Fn() + Send + Sync>) {
+        if self.drop_paper_tokens.set(drop).is_err() {
+            tracing::warn!("paper token drop already set; ignored");
         }
     }
 
@@ -512,8 +523,10 @@ impl ModeService {
         self.previews
             .invalidate_all(InvalidationReason::ModeChanged);
         self.replaces.clear();
-        // Paper preview tokens and coach proposals are dropped here too once they exist
-        // (N2, N4; SAFETY.md §9.1).
+        if let Some(drop) = self.drop_paper_tokens.get() {
+            drop();
+        }
+        // Coach proposals are dropped here too once they exist (N4; SAFETY.md §9.1).
 
         let json = serde_json::to_string(&next)?;
         let db = self.db.clone();
@@ -1148,6 +1161,27 @@ mod tests {
             assert_eq!(err.message, "Practice is only available in Guided mode.");
         }
         assert_eq!(h.mode.current(), (Mode::Pro, Money::Real));
+    }
+
+    #[tokio::test]
+    async fn n8_mode_change_drops_paper_tokens() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let h = unlockable();
+        let drops = Arc::new(AtomicUsize::new(0));
+        let d = drops.clone();
+        h.mode.set_paper_token_drop(Arc::new(move || {
+            d.fetch_add(1, Ordering::SeqCst);
+        }));
+        h.mode
+            .set_money(Money::Real, dialog([true]), Some(MARGIN), &selected)
+            .await
+            .expect("real");
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        h.mode
+            .set_money(Money::Practice, dialog([]), Some(MARGIN), &selected)
+            .await
+            .expect("practice");
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

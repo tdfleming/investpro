@@ -9,12 +9,14 @@
 //! - [`ledger`]: the local paper account, orders, fills and positions (one transaction
 //!   per change, `Decimal` money).
 //! - [`fills`]: fresh quotes and the price an order fills at.
-//!
-//! The commands and the fill engine (resting limits, DAY expiry, `paper-update`) come in
-//! N2-02.
+//! - [`engine`] (N2-02): paper previews and tokens, submits, resting limits filled on
+//!   quote polls (owner `"paper"`), DAY expiry at 16:00 ET, `paper-update`, and the
+//!   practice portfolio plan health reads. The commands are in `commands/paper.rs` (outside
+//!   this module, because they raise the native dialogs).
 //!
 //! [`ReadOnlyApi`]: crate::clearstreet::read_only::ReadOnlyApi
 
+pub mod engine;
 pub mod fills;
 pub mod ledger;
 
