@@ -512,6 +512,22 @@ pub fn place_order(
     new: &NewPaperOrder,
     now: DateTime<Utc>,
 ) -> Result<PaperOrder, AppError> {
+    place_order_with_id(db, &new_order_id(), new, now)
+}
+
+/// A new paper order id: `pp-<uuidv7>` (never sent anywhere).
+pub fn new_order_id() -> String {
+    format!("pp-{}", uuid::Uuid::now_v7())
+}
+
+/// [`place_order`] with an id chosen earlier: the engine assigns ids at preview, so the
+/// preview entries (and, later, the journal) can name an order before it exists.
+pub fn place_order_with_id(
+    db: &Db,
+    id: &str,
+    new: &NewPaperOrder,
+    now: DateTime<Utc>,
+) -> Result<PaperOrder, AppError> {
     let mut details = std::collections::BTreeMap::new();
     if new.quantity <= Decimal::ZERO {
         details.insert("quantity".into(), "Must be more than 0.".into());
@@ -548,7 +564,6 @@ pub fn place_order(
                 )));
             }
         }
-        let id = format!("pp-{}", uuid::Uuid::now_v7());
         tx.execute(
             "INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
                  quantity, order_type, limit_price, time_in_force, status, reject_reason,
@@ -569,7 +584,45 @@ pub fn place_order(
                 ts(now),
             ],
         )?;
-        query_order(tx, &id)?
+        query_order(tx, id)?
+            .ok_or_else(|| AppError::bug(format_args!("paper order {id} vanished on insert")))
+    })
+}
+
+/// Records an order that couldn't be placed (e.g. a sell larger than the position by the
+/// time it was submitted) as `rejected` with `reason`, so the submit result and the order
+/// history can show it. No cash or position changes.
+pub fn insert_rejected_order(
+    db: &Db,
+    id: &str,
+    new: &NewPaperOrder,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<PaperOrder, AppError> {
+    db.with_transaction(|tx| {
+        let account = require_account(tx)?;
+        tx.execute(
+            "INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
+                 quantity, order_type, limit_price, time_in_force, status, reject_reason,
+                 guided_plan_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'rejected', ?11, ?12, ?13, ?13)",
+            params![
+                id,
+                account.id,
+                new.draft_json,
+                new.instrument_id,
+                new.symbol,
+                new.side.as_str(),
+                new.quantity.to_string(),
+                new.order_type.as_str(),
+                new.limit_price.map(|p| p.to_string()),
+                new.time_in_force.as_str(),
+                reason,
+                new.guided_plan_id,
+                ts(now),
+            ],
+        )?;
+        query_order(tx, id)?
             .ok_or_else(|| AppError::bug(format_args!("paper order {id} vanished on insert")))
     })
 }
@@ -772,12 +825,31 @@ pub fn list_positions(db: &Db) -> Result<Vec<PaperPosition>, AppError> {
 /// Fills, newest first: `limit` rows after skipping `offset`.
 pub fn list_fills(db: &Db, offset: u32, limit: u32) -> Result<Vec<PaperFill>, AppError> {
     db.with_transaction(|tx| {
-        let mut stmt = tx.prepare(
+        query_fills(
+            tx,
+            "ORDER BY at DESC, id DESC LIMIT ?1 OFFSET ?2",
+            params![limit, offset],
+        )
+    })
+}
+
+/// The fill of one order, if it filled (at most one: no partial fills).
+pub fn fill_for_order(db: &Db, order_id: &str) -> Result<Option<PaperFill>, AppError> {
+    db.with_transaction(|tx| Ok(query_fills(tx, "WHERE order_id = ?1", [order_id])?.pop()))
+}
+
+fn query_fills(
+    tx: &Transaction<'_>,
+    tail_sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<PaperFill>, AppError> {
+    {
+        let mut stmt = tx.prepare(&format!(
             "SELECT id, order_id, account_id, instrument_id, symbol, side, quantity, price, at
-               FROM paper_fills ORDER BY at DESC, id DESC LIMIT ?1 OFFSET ?2",
-        )?;
+               FROM paper_fills {tail_sql}"
+        ))?;
         let rows = stmt
-            .query_map(params![limit, offset], |r| {
+            .query_map(params, |r| {
                 Ok([
                     r.get::<_, String>(0)?,
                     r.get(1)?,
@@ -818,7 +890,7 @@ pub fn list_fills(db: &Db, offset: u32, limit: u32) -> Result<Vec<PaperFill>, Ap
                 },
             )
             .collect()
-    })
+    }
 }
 
 #[cfg(test)]

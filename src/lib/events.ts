@@ -13,6 +13,7 @@ import type {
   Money,
   OmniResponseEvent,
   OrderUpdate,
+  PaperUpdate,
   PlanHealth,
   Position,
   SessionState,
@@ -71,6 +72,16 @@ export const fillsTodayKey = (accountId: number | undefined) =>
 /** Query key for the rules-based plan health (IPC.md `plan_health`, `plan-health`). */
 export const planHealthKey = ["plan", "health"] as const;
 
+/** Query keys for the practice account (IPC.md `paper_*`, `paper-update`). */
+export const paperKeys = {
+  all: ["paper"] as const,
+  account: ["paper", "account"] as const,
+  positions: ["paper", "positions"] as const,
+  openOrders: ["paper", "orders", "open"] as const,
+  allOrders: ["paper", "orders", "all"] as const,
+  fills: ["paper", "fills"] as const,
+};
+
 export type TauriEventMap = {
   "session-changed": SessionState;
   "live-trading-changed": { on: boolean };
@@ -95,6 +106,11 @@ export type TauriEventMap = {
    * money) and after `plan_accept`. Refetch `plan_health` for fresher figures.
    */
   "plan-health": PlanHealth;
+  /**
+   * N2-02: the practice account after a paper submit, a fill on a quote poll, a cancel, a
+   * DAY expiry or a reset (main window only).
+   */
+  "paper-update": PaperUpdate;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(
@@ -158,6 +174,22 @@ export function useMarketDataUpdates(): void {
     for (const snapshot of payload.snapshots) {
       queryClient.setQueryData(snapshotKey(snapshot.instrument_id), snapshot, options);
     }
+  });
+}
+
+/**
+ * Mount once (N2-03 Shell): writes every `paper-update` into the practice account, positions
+ * and open-orders caches (`paperKeys`) and marks the all-orders and fills lists stale, since
+ * the event carries only open orders and the latest fills.
+ */
+export function usePaperUpdates(): void {
+  const queryClient = useQueryClient();
+  useTauriEvent("paper-update", (payload) => {
+    queryClient.setQueryData(paperKeys.account, payload.account);
+    queryClient.setQueryData(paperKeys.positions, payload.positions);
+    queryClient.setQueryData(paperKeys.openOrders, payload.openOrders);
+    void queryClient.invalidateQueries({ queryKey: paperKeys.allOrders });
+    void queryClient.invalidateQueries({ queryKey: paperKeys.fills });
   });
 }
 

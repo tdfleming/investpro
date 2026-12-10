@@ -443,7 +443,8 @@ the tasks that build them (N2, N4). Guided limits are N1-04/N3.
   ignores replies older than the state it holds.
 - Every `mode` or `money` change: turns live trading off through the S-3 force-off path
   (`live-trading-changed {on:false}`, audit `live_off` if it was on), drops every preview
-  token (`preview-invalidated {reason:'mode_changed'}`) and every paper preview token,
+  token (`preview-invalidated {reason:'mode_changed'}`) and every paper preview token
+  (as built N2-02: `ModeService::set_paper_token_drop`, no event for paper tokens),
   drops pending coach proposals, writes an `audit_log` row (`mode_change`), then emits
   `mode-changed`. Only after all of that (as built, N1 integration) is plan health
   recomputed for the new money and `plan-health` emitted (read-only; a failure is only
@@ -520,7 +521,7 @@ can't drift. A blocked draft fails the whole preview with `blocked` and the rule
 | N-6 | **Size cool-off.** An order whose estimated cost or proceeds is more than `coolOffOverPct` of the portfolio value gets `coolOffUntil = previewed_at + 30 s` on the stored batch (Rust clock, not the UI's). `submit_batch` / `paper_submit` before that instant → `blocked` with the message; the token is kept. The 60 s token life (S-6) is unchanged. | `guided_cool_off` → "Take a moment: this order is {p}% of your portfolio. You can submit in {n} s." |
 | N-7 | **Day trades.** Only for a real margin account (`margin_type` ∉ {`NONE`, `OTHER`} or `Account.subtype == MARGIN`) with `equity < 25000` (constant, OQ-8). A draft *creates a day trade* if it sells an instrument bought today or buys one sold today (New York trading day). `count` = day trades in the last 5 trading days including today, from `GET …/executions` (`from` = start of the 5th trading day back, all pages; trading days from the market-hours calendar, weekdays if that fails). `count == 2` → warning on the preview (`guided.warnings` contains `day_trade_third`). `count ≥ 3` → blocked. Executions can't be read → blocked. Practice: never counted. | `guided_day_trade_limit` → "This would be your 4th day trade in 5 trading days. Guided mode stops here to avoid pattern-day-trader limits." · `guided_day_trades_unknown` → "Couldn't check your recent trades, so nothing was previewed. Try again." |
 | N-8 | **Mode switch.** (As built N1-03.) Guided → Pro (`mode_set_pro`) requires, in Rust: a selected account (else `not_connected`); on the **first** unlock only, an accepted plan and the Pro knowledge check passed (`kv` `pro_check_passed_at`); then the native **"Turn on Pro mode?"** dialog (UI_SPEC §10.11, names the real-money account) confirmed. After the dialog Rust re-checks that no other mode change landed (else `blocked` "Your mode changed while the confirmation was open. Try again.") and that the selected account is the same one (else `blocked` "The account changed while you were confirming. Your mode didn't change. Try again.") Once unlocked (`proUnlockedAt` set) only the dialog is needed. The same account re-check follows the "Use real money?" dialog. Pro → Guided (`mode_set_guided`) is one click, no dialog. Guided Practice → Real (`mode_set_money('real')`) raises the native **"Use real money?"** dialog; Real → Practice needs none. No coach output, tool or event can change the mode. | `blocked` → "Accept your plan first." / "Pass the Pro mode check first." (first unlock only) · `not_connected` with no account · safe button → `cancelled_by_user` |
-| N-9 | **Practice never reaches ClearStreet's order endpoints.** `paper/` only reads (snapshot, instrument, market hours) through `ReadOnlyApi` (C-3), never imports `safety::trading`, never holds or builds a `TradingGuard`, never calls `send_json` / `send_instruction_json`. Paper submits still raise a native confirm (UI_SPEC §10.11 "Practice order") but don't need live trading on (no real money moves). As built (N2-01): `ReadOnlyApi` / `ReadOnlyClient` in `clearstreet/read_only.rs`; `paper/ledger.rs` and `paper/fills.rs` (the paper commands and engine come in N2-02). | — |
+| N-9 | **Practice never reaches ClearStreet's order endpoints.** `paper/` only reads (snapshot, instrument, market hours) through `ReadOnlyApi` (C-3), never imports `safety::trading`, never holds or builds a `TradingGuard`, never calls `send_json` / `send_instruction_json`. Paper submits still raise a native confirm (UI_SPEC §10.11 "Practice order") but don't need live trading on (no real money moves). As built (N2-01): `ReadOnlyApi` / `ReadOnlyClient` in `clearstreet/read_only.rs`; `paper/ledger.rs` and `paper/fills.rs`. As built (N2-02): `paper/engine.rs` (fill engine, own paper-token map, `pt-` tokens) holds only a `ReadOnlyApi`; the native dialogs are raised from `commands/paper.rs` (outside `paper/`, which may not import `safety::`). Every `paper_*` command is refused with `blocked` "You're using real money. Switch to practice money in Settings → Mode to use your practice account." while the money is real (decided in N2-02; IPC.md only said so for `paper_preview`); the engine still runs in real money, so resting practice orders keep filling or expiring. `paper_submit` re-checks the money after its dialog. | — |
 | N-10 | **Coach proposals obey N-1…N-7** when a proposal is turned into drafts (`coach_proposal_to_drafts`; for UX, blocked drafts come back as "Not added: {SYM} — {message}") **and again at preview** (authoritative). A proposal never carries a token, never skips the native dialog, and is dropped on a mode, money, account or session change. | — |
 
 Cancels: `cancel_order` and `cancel_all_orders` work in every mode (the kill switch stays
@@ -595,8 +596,17 @@ FakeDialog, FakeClock), one per name:
   safety import), `ClearStreetApi` and `HttpClient`, so `paper/` can reach ClearStreet only
   through `ReadOnlyApi` (`clearstreet/read_only.rs`, C-3); the cycle test runs on
   `ReadOnlyClient` over `FakeApi` and asserts exactly two unguarded snapshot GETs and no
-  submits or mutations. `n9_paper_submit_raises_practice_dialog_without_live_trading`
-  comes with the paper commands (N2-02).
+  submits or mutations. As built (N2-02, `commands/paper/tests.rs`):
+  `n9_paper_submit_raises_practice_dialog_without_live_trading` (live trading stays off and
+  can't be turned on, the exact "Practice order" copy is shown, the order fills, FakeApi
+  records no submits and no mutations), plus `paper_commands_are_refused_with_real_money`,
+  `paper_submit_refuses_if_money_turned_real_during_the_dialog`,
+  `paper_submit_safe_button_sends_nothing_and_keeps_the_token`,
+  `paper_and_real_tokens_never_mix`, `paper_reset_raises_its_dialog_and_audits_paper_reset`,
+  `acknowledgment_dialog_comes_first_and_declining_sends_nothing`,
+  `cool_off_is_refused_before_any_dialog`; `mode.rs` `n8_mode_change_drops_paper_tokens`.
+  The N-rules themselves are N3: in N2-02 the engine calls a `GuidedRules` hook
+  (`paper::engine::no_guided_rules`, a no-op) with the paper state, so N3 only plugs in.
 - N-10: `n10_coach_order_proposal_blocked_draft_not_added`,
   `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`.
 - Conversion: `guided_dollars_to_whole_shares_rounds_down`,

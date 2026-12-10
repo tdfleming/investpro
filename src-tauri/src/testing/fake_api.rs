@@ -346,6 +346,10 @@ impl FakeApi {
         self.st().snapshots = snapshots;
         self
     }
+    /// Replaces the snapshots served from now on (prices moving between polls).
+    pub fn set_snapshots(&self, snapshots: Vec<Value>) {
+        self.st().snapshots = snapshots;
+    }
     /// Every snapshot request fails with `e`.
     pub fn snapshot_error(self, e: AppError) -> Self {
         self.st().snapshot_error = Some(e);

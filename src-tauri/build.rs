@@ -95,6 +95,15 @@ const COMMANDS: &[&str] = &[
     "plan_save_draft",
     "plan_accept",
     "plan_health",
+    "paper_get_account",
+    "paper_create_account",
+    "paper_reset_account",
+    "paper_get_positions",
+    "paper_list_orders",
+    "paper_list_fills",
+    "paper_preview",
+    "paper_submit",
+    "paper_cancel_order",
 ];
 
 fn main() {

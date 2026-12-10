@@ -491,3 +491,52 @@ describe("mode wrappers (N1-03)", () => {
     await expect(ipc.modeSetPro()).rejects.toMatchObject({ kind: "cancelled_by_user" });
   });
 });
+
+describe("paper wrappers (N2-02)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  const draft = {
+    draftId: "d1",
+    symbol: "VTI",
+    side: "BUY" as const,
+    quantity: "1",
+    orderType: "MARKET" as const,
+    timeInForce: "DAY" as const,
+    strategy: "SOR" as const,
+    extendedHours: false,
+    source: "ticket" as const,
+  };
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue({});
+    await ipc.paperGetAccount();
+    await ipc.paperCreateAccount("10000");
+    await ipc.paperResetAccount("25000");
+    await ipc.paperGetPositions();
+    await ipc.paperListOrders({ status: "open" });
+    await ipc.paperListFills();
+    await ipc.paperListFills("50");
+    await ipc.paperPreview([draft]);
+    await ipc.paperPreview([draft], "plan-1");
+    await ipc.paperSubmit("pt-abc");
+    await ipc.paperCancelOrder("pp-1");
+    expect(invoke.mock.calls).toEqual([
+      ["paper_get_account"],
+      ["paper_create_account", { startingCash: "10000" }],
+      ["paper_reset_account", { startingCash: "25000" }],
+      ["paper_get_positions"],
+      ["paper_list_orders", { filter: { status: "open" } }],
+      ["paper_list_fills", { pageToken: undefined }],
+      ["paper_list_fills", { pageToken: "50" }],
+      ["paper_preview", { drafts: [draft], guidedPlanId: undefined }],
+      ["paper_preview", { drafts: [draft], guidedPlanId: "plan-1" }],
+      ["paper_submit", { token: "pt-abc" }],
+      ["paper_cancel_order", { orderId: "pp-1" }],
+    ]);
+  });
+
+  it("passes a real-money refusal through as a blocked AppError", async () => {
+    invoke.mockRejectedValueOnce({ kind: "blocked", message: "You're using real money." });
+    await expect(ipc.paperSubmit("pt-abc")).rejects.toMatchObject({ kind: "blocked" });
+  });
+});

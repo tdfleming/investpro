@@ -13,6 +13,7 @@ pub mod market;
 pub mod mode;
 pub mod omni;
 pub mod orders;
+pub mod paper;
 pub mod plan;
 pub mod profile;
 pub mod research;

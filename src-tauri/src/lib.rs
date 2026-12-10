@@ -307,6 +307,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let quotes = Arc::new(pollers::quotes::QuoteSubscriptions::new());
 
+    // Practice engine (N2-02): reads ClearStreet only through the read-only view (N-9).
+    // Its hooks (events, the `"paper"` quote owner, plan health) are installed below.
+    let paper = Arc::new(paper::engine::PaperEngine::new(
+        db.clone(),
+        Arc::new(clearstreet::read_only::ReadOnlyClient::new(api.clone())),
+        Arc::new(chrono::Utc::now),
+        paper::engine::no_guided_rules(),
+    ));
+    // Every mode/money change drops the paper tokens too (SAFETY.md §9.1).
+    let token_paper = paper.clone();
+    mode.set_paper_token_drop(Arc::new(move || token_paper.invalidate_tokens()));
+
     // Alerts engine (P5-03): checks rules on every quote / portfolio poll. Fires are sent
     // to the main window as `alert-fired` plus an OS notification (if the setting is on).
     // It only notifies: it has no API client and never touches an order.
@@ -366,12 +378,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Daily closes recorder (N1-06): once per trading day after 16:15 New York time (or
     // at the next start), one chunked snapshot read into `daily_closes`. Fed by the
     // portfolio poller (only while connected). Read-only. Extra ids: the broad-fund ids
-    // that resolved, from the cache only (no lookups of its own); practice holdings join
-    // in N2.
+    // that resolved, from the cache only (no lookups of its own), and the practice
+    // positions' ids (from the paper engine's memory, N2-02).
+    let fund_ids = history::broad_fund_extra_ids(broad_funds.clone());
+    let closes_paper = paper.clone();
     let closes = Arc::new(history::DailyCloseRecorder::new(
         api.clone(),
         db.clone(),
-        history::broad_fund_extra_ids(broad_funds.clone()),
+        Arc::new(move || {
+            let mut ids = fund_ids();
+            ids.extend(closes_paper.position_ids());
+            ids
+        }),
         Arc::new(chrono::Utc::now),
     ));
     // Plan health (N1-04): rules-based, read-only; `plan-health` only when it changes,
@@ -398,6 +416,46 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tracing::warn!(error = %e, "couldn't emit plan-health");
         }
     });
+    // Practice engine hooks: `paper-update` to the main window; the `"paper"` quote owner
+    // (polls at once when a new instrument appears); plan health after a practice fill or
+    // reset (emitted only when it changed, practice money only).
+    let (paper_handle, paper_quotes, paper_pollers) =
+        (handle.clone(), quotes.clone(), pollers.clone());
+    let (paper_health, paper_health_emit) = (plan_health.clone(), health_emit.clone());
+    paper.set_hooks(paper::engine::EngineHooks {
+        emit: Arc::new(move |update| {
+            if let Err(e) = paper_handle.emit_to("main", "paper-update", update) {
+                tracing::warn!(error = %e, "couldn't emit paper-update");
+            }
+        }),
+        watch: Arc::new(move |ids| {
+            if paper_quotes.set(paper::engine::QUOTE_OWNER, ids) {
+                paper_pollers.trigger(pollers::PollerKind::Quotes);
+            }
+        }),
+        holdings_changed: Arc::new(move || {
+            let (health, emit) = (paper_health.clone(), paper_health_emit.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Some(h) = health.after_paper_change(chrono::Utc::now()).await {
+                    emit(&h);
+                }
+            });
+        }),
+    });
+    // At start: watch the practice instruments, expire DAY orders that ended while the app
+    // was closed, then sweep once a minute (DAY orders end at 16:00 New York time).
+    let sweep_paper = paper.clone();
+    tauri::async_runtime::spawn(async move {
+        sweep_paper.refresh_watch().await;
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            if let Err(e) = sweep_paper.expire_due().await {
+                tracing::warn!(error = %e.message, "practice DAY order sweep failed");
+            }
+        }
+    });
+
     // Mode change → plan health for the new money, emitted after `mode-changed`.
     let (mode_health, mode_health_emit) = (plan_health.clone(), health_emit.clone());
     mode.set_after_change(Arc::new(move |_state| {
@@ -454,6 +512,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let quotes_handle = handle.clone();
     let quotes_alerts = alerts.clone();
     let quotes_pause = alert_pause.clone();
+    let quotes_paper = paper.clone();
     pollers::quotes::register_quote_poller(
         &pollers,
         api.clone(),
@@ -461,6 +520,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(move |event| {
             quotes_pause.poll_succeeded(std::time::Instant::now());
             quotes_alerts.on_market_data(&event.snapshots);
+            // Resting practice limits fill on a crossing quote (N2-02).
+            quotes_paper.on_market_data(&event.snapshots);
             if let Err(e) = quotes_handle.emit("market-data", event) {
                 tracing::warn!(error = %e, "couldn't emit market-data");
             }
@@ -500,6 +561,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         broad_funds,
         mode,
         plan_health,
+        paper,
         uses_key_file,
     });
     Ok(())
@@ -668,6 +730,15 @@ pub fn run() {
             commands::plan::plan_save_draft,
             commands::plan::plan_accept,
             commands::plan::plan_health,
+            commands::paper::paper_get_account,
+            commands::paper::paper_create_account,
+            commands::paper::paper_reset_account,
+            commands::paper::paper_get_positions,
+            commands::paper::paper_list_orders,
+            commands::paper::paper_list_fills,
+            commands::paper::paper_preview,
+            commands::paper::paper_submit,
+            commands::paper::paper_cancel_order,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

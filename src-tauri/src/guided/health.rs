@@ -19,11 +19,13 @@ use serde::Serialize;
 
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{AccountBalances, Position, SecurityType};
+use crate::clearstreet::read_only::ReadOnlyClient;
 use crate::commands::accounts::{fetch_balances, fetch_positions};
 use crate::db::{self, Db, UnknownState};
 use crate::error::AppError;
 use crate::guided::plan::{self, PlanInput, PlanNumbers};
 use crate::learn::{BroadFundEntry, BroadFundList, BroadFunds};
+use crate::paper::engine::practice_portfolio;
 use crate::session::expiry_warning_days;
 
 /// A holding whose price moved this much (either way, percent of the last close) since
@@ -139,7 +141,8 @@ pub struct PlanHealth {
 /// The account's holdings for one computation.
 #[derive(Debug, Clone, Copy)]
 pub struct Holdings<'a> {
-    pub balances: &'a AccountBalances,
+    /// Portfolio value: `AccountBalances.equity` (real) or paper equity (practice).
+    pub equity: Decimal,
     pub positions: &'a [Position],
 }
 
@@ -150,7 +153,8 @@ pub struct HealthInputs<'a> {
     pub money: Money,
     /// The accepted plan.
     pub plan: Option<&'a PlanInput>,
-    /// `None`: the holdings couldn't be read (or practice money, until N2's paper engine).
+    /// `None`: the holdings couldn't be read (practice: no paper account yet, or a held
+    /// instrument without a live price).
     pub holdings: Option<Holdings<'a>>,
     pub core_funds: &'a [BroadFundEntry],
     /// Every id lookup of the broad-fund list finished ([`BroadFunds::list_with_status`]).
@@ -271,9 +275,9 @@ pub fn compute(inp: &HealthInputs<'_>) -> Result<PlanHealth, AppError> {
 
     let mut mix = None;
     if let Some(h) = inp.holdings
-        && h.balances.equity > Decimal::ZERO
+        && h.equity > Decimal::ZERO
     {
-        let value = h.balances.equity;
+        let value = h.equity;
         let unclassified =
             |p: &Position| is_unclassified(p, inp.core_funds, inp.core_funds_complete);
         let mut core = Decimal::ZERO;
@@ -599,7 +603,7 @@ impl HealthService {
         &self,
         local: LocalFacts,
         account_id: Option<i64>,
-        portfolio: Option<(AccountBalances, Vec<Position>)>,
+        portfolio: Option<(Decimal, Vec<Position>)>,
         now: DateTime<Utc>,
     ) -> Result<PlanHealth, AppError> {
         let core_funds = match &portfolio {
@@ -629,8 +633,8 @@ impl HealthService {
             now,
             money: local.money,
             plan: local.plan.as_ref(),
-            holdings: portfolio.as_ref().map(|(balances, positions)| Holdings {
-                balances,
+            holdings: portfolio.as_ref().map(|(equity, positions)| Holdings {
+                equity: *equity,
                 positions,
             }),
             core_funds: &core_funds.entries,
@@ -641,9 +645,10 @@ impl HealthService {
         })
     }
 
-    /// `plan_health`: real money reads balances and positions now; a read failure gives
-    /// status `unknown` (logged), not an error. Practice has no paper engine until N2, so
-    /// its holdings are unknown.
+    /// `plan_health`: real money reads balances and positions now; practice money reads
+    /// the paper account valued at a fresh snapshot (`paper::engine::practice_portfolio`,
+    /// through the read-only API; N2-02). A read failure, no practice account yet, or a
+    /// held instrument without a price gives status `unknown` (logged), not an error.
     pub async fn current(&self, now: DateTime<Utc>) -> Result<PlanHealth, AppError> {
         let local = self.local().await?;
         let account_id = (self.selected)();
@@ -653,16 +658,47 @@ impl HealthService {
                     fetch_balances(self.api.as_ref(), id),
                     fetch_positions(self.api.as_ref(), id)
                 ) {
-                    Ok(p) => Some(p),
+                    Ok((balances, positions)) => Some((balances.equity, positions)),
                     Err(e) => {
                         tracing::warn!(kind = ?e.kind, error = %e.message, request_id = ?e.request_id, "plan health couldn't read the portfolio");
                         None
                     }
                 }
             }
-            _ => None,
+            (Money::Practice, _) => {
+                let ro = ReadOnlyClient::new(self.api.clone());
+                match practice_portfolio(&self.db, &ro).await {
+                    Ok(p) => p.map(|p| (p.equity, p.positions)),
+                    Err(e) => {
+                        tracing::warn!(kind = ?e.kind, error = %e.message, request_id = ?e.request_id, "plan health couldn't read the practice account");
+                        None
+                    }
+                }
+            }
+            (Money::Real, None) => None,
         };
         self.compute_with(local, account_id, portfolio, now).await
+    }
+
+    /// After a practice fill or reset (paper engine): the new health when money is
+    /// practice and it changed (`plan-health` only on change), else `None`. Failures are
+    /// logged and give `None`.
+    pub async fn after_paper_change(&self, now: DateTime<Utc>) -> Option<PlanHealth> {
+        if (self.money)() != Money::Practice {
+            return None;
+        }
+        let h = match self.current(now).await {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(kind = ?e.kind, error = %e.message, "plan health after a practice change failed");
+                return None;
+            }
+        };
+        // The money may have changed while it computed (the mode change emits its own).
+        if h.money != Money::Practice || (self.money)() != Money::Practice {
+            return None;
+        }
+        self.monitor.observe(&h).then_some(h)
     }
 
     /// `plan_accept`: recomputes and records the result, so the next poll doesn't emit
@@ -709,7 +745,12 @@ impl HealthService {
             return Ok(None);
         }
         let h = self
-            .compute_with(local, Some(account_id), Some((balances, positions)), now)
+            .compute_with(
+                local,
+                Some(account_id),
+                Some((balances.equity, positions)),
+                now,
+            )
             .await?;
         // The money or the account may have changed while it computed (the mode change
         // already emitted the health for the new money): drop the stale result.
@@ -841,7 +882,7 @@ mod tests {
                 money: Money::Real,
                 plan: self.plan.as_ref(),
                 holdings: self.balances.as_ref().map(|b| Holdings {
-                    balances: b,
+                    equity: b.equity,
                     positions: &self.positions,
                 }),
                 core_funds: &funds,
@@ -1284,7 +1325,7 @@ mod tests {
             Arc::new(|| None),
             Arc::new(|| Some(1)),
         );
-        // Practice, no paper engine yet: no plan → no_plan; accepted plan → unknown.
+        // Practice without a practice account: no plan → no_plan; accepted plan → unknown.
         let h = service.current(now()).await.expect("health");
         assert_eq!((h.money, h.status), (Money::Practice, HealthStatus::NoPlan));
         let draft = plan::save_draft(&store, &plan("60", "30", "10"), now()).expect("draft");
@@ -1297,13 +1338,120 @@ mod tests {
         assert!(h.mix.is_none());
         assert!(
             api.calls().is_empty(),
-            "practice reads nothing from ClearStreet"
+            "practice without an account reads nothing from ClearStreet"
         );
         // The mode service says real: the portfolio is read (and the hook result is kept).
         real.store(true, Ordering::SeqCst);
         let h = service.after_mode_change(now()).await.expect("health");
         assert_eq!(h.money, Money::Real);
         assert!(!api.calls().is_empty());
+        assert!(
+            api.calls()
+                .iter()
+                .all(|c| c.method == reqwest::Method::GET && !c.guarded),
+            "read-only"
+        );
+    }
+
+    /// N2-02: with practice money, plan health reads the paper account valued at a fresh
+    /// snapshot (read-only), and `after_paper_change` reports only changes.
+    #[tokio::test]
+    async fn practice_plan_health_comes_from_the_paper_account() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::paper::ledger::{
+            self, FillOutcome, NewPaperOrder, PaperOrderType, PaperSide, PaperTimeInForce,
+        };
+        use crate::testing::fake_api::{AAPL_ID as FAKE_AAPL, FakeApi};
+
+        let store = Arc::new(Db::open_in_memory().expect("db"));
+        let api = Arc::new(FakeApi::new().with_snapshots(vec![json!({
+            "instrument_id": FAKE_AAPL, "symbol": "AAPL",
+            "session": { "ohlv_applicable": true, "previous_close": "100" },
+            "last_quote": { "bid": "99.90", "ask": "100.10" },
+            "last_trade": { "price": "100", "size": 1 },
+            "short_sale_restricted": false
+        })]));
+        let real = Arc::new(AtomicBool::new(false));
+        let r = real.clone();
+        let service = HealthService::new(
+            store.clone(),
+            api.clone(),
+            Arc::new(BroadFunds::new()),
+            Arc::new(move || {
+                if r.load(Ordering::SeqCst) {
+                    Money::Real
+                } else {
+                    Money::Practice
+                }
+            }),
+            Arc::new(|| None),
+            Arc::new(|| None),
+        );
+        let draft = plan::save_draft(&store, &plan("60", "30", "10"), now()).expect("draft");
+        plan::accept(&store, draft.version, &draft.created_at, now()).expect("accept");
+
+        // A practice account with only cash: 100 % cash.
+        ledger::create_account(&store, dec!(10000), now()).expect("account");
+        let h = service.current(now()).await.expect("health");
+        assert_eq!(h.money, Money::Practice);
+        let mix = h.mix.clone().expect("mix");
+        assert_eq!(
+            (
+                mix.core_pct.as_str(),
+                mix.companies_pct.as_str(),
+                mix.cash_pct.as_str()
+            ),
+            ("0", "0", "100")
+        );
+
+        // Buy $5,000 of AAPL at 100: half the portfolio in one company.
+        let order = ledger::place_order(
+            &store,
+            &NewPaperOrder {
+                draft_json: "{}".into(),
+                instrument_id: FAKE_AAPL.into(),
+                symbol: "AAPL".into(),
+                side: PaperSide::Buy,
+                quantity: dec!(50),
+                order_type: PaperOrderType::Market,
+                limit_price: None,
+                time_in_force: PaperTimeInForce::Day,
+                guided_plan_id: None,
+            },
+            now(),
+        )
+        .expect("order");
+        let FillOutcome::Filled(_) =
+            ledger::fill_order(&store, &order.id, dec!(100), now()).expect("fill")
+        else {
+            panic!("filled");
+        };
+        let h = service
+            .after_paper_change(now())
+            .await
+            .expect("changed: emitted");
+        assert_eq!(h.status, HealthStatus::NeedsAttention);
+        let mix = h.mix.clone().expect("mix");
+        assert_eq!(
+            (mix.companies_pct.as_str(), mix.cash_pct.as_str()),
+            ("50", "50")
+        );
+        let over = h
+            .reasons
+            .iter()
+            .find(|r| r.kind == ReasonKind::PositionOverLimit)
+            .expect("over the limit");
+        assert_eq!(over.symbol.as_deref(), Some("AAPL"));
+        assert_eq!(
+            over.figures.get("weightPct").map(String::as_str),
+            Some("50")
+        );
+        // Same again: no change, nothing to emit.
+        assert!(service.after_paper_change(now()).await.is_none());
+        // Real money: practice changes don't emit.
+        real.store(true, Ordering::SeqCst);
+        assert!(service.after_paper_change(now()).await.is_none());
         assert!(
             api.calls()
                 .iter()

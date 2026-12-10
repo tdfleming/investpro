@@ -375,6 +375,30 @@ dependencies). The **mock build's coach base URL is `http://localhost:4011/coach
   `a_failed_reset_changes_nothing`, `create_account_once`, `orders_need_an_account`,
   `list_orders_newest_first_with_filter`; `db.rs`
   `migration_4_keeps_v3_rows_and_adds_the_paper_tables`.
+- As built (N2-02, `paper/engine/tests.rs`, `FakeApi` behind `ReadOnlyClient` +
+  `FakeClock`; no `FakeReadOnly` was needed): `market_buy_fills_at_ask_and_sell_at_bid`,
+  `marketable_limit_fills_at_once_at_the_ask_not_the_limit`,
+  `resting_limit_fills_on_a_later_poll_that_crosses`,
+  `resting_buys_recheck_cash_at_fill_and_cash_never_goes_negative`,
+  `day_orders_expire_at_1600_new_york_across_dst`,
+  `day_order_expires_after_the_close_and_gtc_stays_open`,
+  `fractional_only_when_the_instrument_is_fractionable`,
+  `no_snapshot_means_rejected_no_live_price`,
+  `paper_token_is_single_use_and_expires_after_60_seconds`,
+  `n_rules_hook_sees_paper_state_and_a_cool_off_keeps_the_token`,
+  `shapes_practice_cant_hold_are_blocked`,
+  `selling_more_than_you_own_is_blocked_at_preview_counting_the_batch`,
+  `preview_entries_are_local_estimates_and_the_dialog_copy_is_exact`,
+  `cancel_only_open_orders_and_list_fills_pages`, `reset_drops_tokens_and_clears_holdings`,
+  `starting_cash_is_whole_dollars_in_range`,
+  `practice_portfolio_values_holdings_at_a_fresh_snapshot`; commands in
+  `commands/paper/tests.rs` (SAFETY.md §9.3); `guided/health.rs`
+  `practice_plan_health_comes_from_the_paper_account`; `pollers/quotes.rs`
+  `paper_owner_is_a_reserved_background_owner`. The N-rules item stays N3-02 (N2-02 calls
+  a no-op `GuidedRules` hook). Decisions: no cash is reserved for resting BUYs (cash is
+  re-checked at fill; a fill that no longer fits is `rejected`); DAY orders expire at the
+  next 16:00 New York on a weekday, market holidays not skipped; resting orders fill on
+  any polled quote that crosses, whatever the session.
 - Manual (mock smoke, N2): Practice → buy $1,000 of AAPL → "Practice order filled at
   {ask}"; the mock log shows **no** `POST …/orders` or `/orders/preview`; `{"prices":
   "ramp_down"}` → a resting practice limit sell fills when the bid crosses.

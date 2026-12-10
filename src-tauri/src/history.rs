@@ -13,7 +13,8 @@
 //! - **What.** Holdings of the selected account (stocks and funds; options and cash are
 //!   left out), every watchlist item, and the extra ids from [`ExtraInstruments`]: the
 //!   broad-fund ("core fund") ids that resolved, read from the `BroadFunds` cache
-//!   ([`broad_fund_extra_ids`], no lookups of its own); practice holdings join in N2.
+//!   ([`broad_fund_extra_ids`], no lookups of its own) and, as built N2-02, the practice
+//!   holdings (`PaperEngine::position_ids`, added in `lib.rs`).
 //!   One chunked snapshot read (≤ 100 ids per request).
 //! - **How a snapshot becomes rows** ([`closes_from_snapshots`]):
 //!   - `last_trade.price` is written for `session.ohlv_date` (`source = 'last_trade'`) only
@@ -74,7 +75,7 @@ pub type ExtraInstruments = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 /// Extra ids = the broad-fund ("core fund") instrument ids that resolved, from the
 /// [`BroadFunds`] cache only ([`BroadFunds::resolved_ids`]): it never starts a lookup of
 /// its own, so it adds no API calls. Empty until something (plan health, the broad-fund
-/// command) has resolved the list this run. Practice holdings join in N2.
+/// command) has resolved the list this run. `lib.rs` adds the practice holdings (N2-02).
 pub fn broad_fund_extra_ids(funds: Arc<BroadFunds>) -> ExtraInstruments {
     Arc::new(move || funds.resolved_ids())
 }

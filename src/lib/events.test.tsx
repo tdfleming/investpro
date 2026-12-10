@@ -1,9 +1,23 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { balancesKey, positionsKey, usePositionUpdates, useTauriEvent } from "./events";
+import {
+  balancesKey,
+  paperKeys,
+  positionsKey,
+  usePaperUpdates,
+  usePositionUpdates,
+  useTauriEvent,
+} from "./events";
 import { createQueryClient } from "./queryClient";
-import type { AccountBalances, Position } from "./types";
+import type {
+  AccountBalances,
+  PaperAccount,
+  PaperOrder,
+  PaperPosition,
+  PaperUpdate,
+  Position,
+} from "./types";
 
 type Listener = (event: { payload: unknown }) => void;
 
@@ -81,5 +95,51 @@ describe("usePositionUpdates", () => {
     const cached = client.getQueryData<Position[]>(positionsKey(19816));
     expect(cached?.[0]?.symbol).toBe("TSLA  270115C00250000");
     expect(client.getQueryData(balancesKey(22070))).toBeUndefined();
+  });
+});
+
+function PaperUpdatesSubscriber() {
+  usePaperUpdates();
+  return null;
+}
+
+describe("usePaperUpdates", () => {
+  beforeEach(() => {
+    listeners.clear();
+    unlistenSpies.length = 0;
+  });
+
+  it("writes paper-update into the paper caches and marks the full lists stale", async () => {
+    const client = createQueryClient();
+    client.setQueryData(paperKeys.fills, { items: [] });
+    render(
+      <QueryClientProvider client={client}>
+        <PaperUpdatesSubscriber />
+      </QueryClientProvider>,
+    );
+    await Promise.resolve();
+
+    const account = {
+      id: "pa-1",
+      startingCash: "10000",
+      cash: "9700",
+      equity: "10000",
+      marketValue: "300",
+      createdAt: "2026-12-05T15:00:00Z",
+      resetCount: 0,
+    } satisfies PaperAccount;
+    const payload = {
+      at: "2026-12-05T15:00:01Z",
+      account,
+      positions: [] as PaperPosition[],
+      openOrders: [] as PaperOrder[],
+      recentFills: [],
+    } satisfies PaperUpdate;
+    listeners.get("paper-update")?.({ payload });
+
+    expect(client.getQueryData(paperKeys.account)).toEqual(account);
+    expect(client.getQueryData(paperKeys.positions)).toEqual([]);
+    expect(client.getQueryData(paperKeys.openOrders)).toEqual([]);
+    expect(client.getQueryState(paperKeys.fills)?.isInvalidated).toBe(true);
   });
 });
