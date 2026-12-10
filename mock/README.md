@@ -48,6 +48,15 @@ Environment overrides (optional): `MOCK_PORT` (default `4011`), `MOCK_HOST` (def
   `POST /v1/watchlists/{id}/items`, `DELETE /v1/watchlists/{id}/items/{item_id}`) are
   stateful: changes persist until `/__mock/reset`. Duplicate names and duplicate
   instruments return 409; `instrument_id` may be a UUID or an exact symbol.
+- **Markets screen** (P8-01, `mock/markets.mjs`):
+  - Index ETFs `SPY`, `QQQ`, `DIA`, `IWM` (`5b1a0000-…-00000000000{1..4}`) are served at
+    `/v1/instruments/{id or symbol}` and `/v1/market-data/snapshot` (static prices). They are
+    kept out of `/v1/instruments`, search and the screener universe.
+  - `GET /v1/calendars/economic-events`: ten US events dated from today (New York) to 7 days
+    ahead (CPI, FOMC, payrolls…), sorted by time; honours `country`, `impact` and
+    `timestamp.gte/gt/lt/lte` (bad timestamp → 400).
+  - `GET /v1/news` **without** `instrument_ids`: six general headlines, newest first (one has a
+    `javascript:` link the app must show without a button). With `instrument_ids` → Prism.
 - **Orders, executions, position instructions**: none at start; see below.
 - **Omni AI**: no threads; Omni not enabled for either account; see below.
 

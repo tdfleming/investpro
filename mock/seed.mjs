@@ -2,6 +2,7 @@
 // All decimal money/quantity fields are strings matching the ClearStreet OpenAPI schema
 // and Rust models under src-tauri/src/clearstreet/models/.
 
+import { makeMarketEtfInstruments, makeMarketEtfSnapshots } from "./markets.mjs";
 import { createOmniSeed } from "./omni.mjs";
 
 export const INSTRUMENT_IDS = {
@@ -805,8 +806,11 @@ export function createSeedState() {
     balances: makeBalances(),
     positions: makePositions(),
     instruments: makeInstruments(),
+    // Index ETFs for the Markets screen (P8-01): kept apart so the screener universe and
+    // instrument lists stay as they were; `/v1/instruments/{id or symbol}` finds them.
+    marketInstruments: makeMarketEtfInstruments(),
     // Seeded snapshots win over generated chain snapshots (keeps the TSLA_CALL quote).
-    snapshots: { ...chain.snapshots, ...makeSnapshots() },
+    snapshots: { ...chain.snapshots, ...makeSnapshots(), ...makeMarketEtfSnapshots() },
     optionContracts: chain.contracts,
     borrowRates: makeBorrowRates(),
     // Stateful trading data (task P3-01): every account starts with none.

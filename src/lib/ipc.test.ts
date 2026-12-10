@@ -51,6 +51,20 @@ describe("research wrappers", () => {
   });
 });
 
+describe("markets wrappers", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command name and an optional params object", async () => {
+    invoke.mockResolvedValue([]);
+    await ipc.getEconomicEvents();
+    await ipc.getEconomicEvents({ days: 3 });
+    expect(invoke.mock.calls).toEqual([
+      ["get_economic_events", undefined],
+      ["get_economic_events", { params: { days: 3 } }],
+    ]);
+  });
+});
+
 describe("live trading wrappers", () => {
   beforeEach(() => invoke.mockReset());
 

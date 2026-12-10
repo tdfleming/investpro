@@ -469,6 +469,30 @@ export type MarketHoursDetail = {
   next_sessions: TradingSessions;
 };
 
+export type EconomicEventImpact = "NONE" | "LOW" | "MEDIUM" | "HIGH" | "OTHER";
+
+/**
+ * API `EconomicEvent` (GET /v1/calendars/economic-events, P8-01), passed through unchanged.
+ * The figures are display-only provider text (e.g. "0.30", "215"): show them as given with
+ * `unit`, never parse them. `null` = no data.
+ */
+export type EconomicEvent = {
+  timestamp: string;
+  name: string;
+  country: string;
+  currency: string | null;
+  impact: EconomicEventImpact | null;
+  unit: string | null;
+  actual: string | null;
+  estimate: string | null;
+  previous: string | null;
+  change: string | null;
+  change_percentage: string | null;
+};
+
+/** `get_economic_events` params: days after today (New York) to include, 1–30, default 7. */
+export type EconomicEventsParams = { days?: number };
+
 /** Mirrors Rust `MarketDataSnapshot` (GET /v1/market-data/snapshot). Prices are strings. */
 export type MarketDataSnapshot = {
   instrument_id: string;

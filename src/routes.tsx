@@ -5,6 +5,7 @@ import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
+import { MarketsPage } from "./features/markets/MarketsPage";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
 import { OptionsPage } from "./features/options/OptionsPage";
@@ -50,7 +51,7 @@ export function AppRoutes() {
         <Route path="/" element={<Navigate to="/portfolio" replace />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
         <Route path="/orders" element={<OrdersPage />} />
-        <Route path="/markets" element={<PlaceholderPage title="Markets" />} />
+        <Route path="/markets" element={<MarketsPage />} />
         <Route path="/instrument/:id" element={<InstrumentPage />} />
         <Route path="/watchlists" element={<WatchlistsPage />} />
         <Route path="/watchlists/:id" element={<WatchlistsPage />} />

@@ -26,6 +26,7 @@
     "allow-get-live-trading",
     "allow-set-live-trading",
     "allow-get-market-status",
+    "allow-get-economic-events",
     "allow-get-snapshots",
     "allow-set-quote-subscriptions",
     "allow-search-instruments",

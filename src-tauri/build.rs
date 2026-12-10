@@ -18,6 +18,7 @@ const COMMANDS: &[&str] = &[
     "get_live_trading",
     "set_live_trading",
     "get_market_status",
+    "get_economic_events",
     "get_snapshots",
     "set_quote_subscriptions",
     "search_instruments",
