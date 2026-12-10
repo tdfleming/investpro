@@ -90,6 +90,20 @@ function hasBearerAuth(headers) {
 }
 
 /** Collects comma-separated and repeated query values, e.g. ?instrument_ids=a,b&instrument_ids=c */
+/** A copy of `snap` whose quote's present bid/ask carry `at` as their timestamps. */
+function withQuoteTime(snap, at) {
+  const q = snap.last_quote;
+  if (!q) return snap;
+  return {
+    ...snap,
+    last_quote: {
+      ...q,
+      ...(q.bid != null ? { bid_timestamp: at } : {}),
+      ...(q.ask != null ? { ask_timestamp: at } : {}),
+    },
+  };
+}
+
 function getListParam(searchParams, key) {
   const raw = searchParams.getAll(key);
   if (raw.length === 0) return [];
@@ -648,7 +662,14 @@ export function createMockHandler({
       }
       // `prices` ramp scenarios move seeded stocks one step per poll (./prices.mjs).
       stepPrices(state, scenario, ids);
-      const matched = ids.map((id) => state.snapshots[id]).filter(Boolean);
+      // Each served quote is "live": its bid/ask timestamps are the time of this request
+      // (the practice engine fills a resting order only from a quote at or after the
+      // order was placed, and skips quotes without a time). The stored seed is unchanged.
+      const quotedAt = new Date().toISOString();
+      const matched = ids
+        .map((id) => state.snapshots[id])
+        .filter(Boolean)
+        .map((s) => withQuoteTime(s, quotedAt));
       if (matched.length > 0) {
         sendJson(res, 200, envelope(matched));
         return true;

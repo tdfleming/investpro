@@ -3,8 +3,11 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
+import { announce } from "./announce";
+import { fmtPrice, fmtQty } from "./format";
 import type { UpdateCheck } from "./ipc";
 import type {
+  PaperFill,
   AccountBalances,
   AlertFiredEvent,
   AppErrorKind,
@@ -13,6 +16,7 @@ import type {
   Money,
   OmniResponseEvent,
   OrderUpdate,
+  PaperUpdate,
   PlanHealth,
   Position,
   SessionState,
@@ -71,6 +75,16 @@ export const fillsTodayKey = (accountId: number | undefined) =>
 /** Query key for the rules-based plan health (IPC.md `plan_health`, `plan-health`). */
 export const planHealthKey = ["plan", "health"] as const;
 
+/** Query keys for the practice account (IPC.md `paper_*`, `paper-update`). */
+export const paperKeys = {
+  all: ["paper"] as const,
+  account: ["paper", "account"] as const,
+  positions: ["paper", "positions"] as const,
+  openOrders: ["paper", "orders", "open"] as const,
+  allOrders: ["paper", "orders", "all"] as const,
+  fills: ["paper", "fills"] as const,
+};
+
 export type TauriEventMap = {
   "session-changed": SessionState;
   "live-trading-changed": { on: boolean };
@@ -95,6 +109,11 @@ export type TauriEventMap = {
    * money) and after `plan_accept`. Refetch `plan_health` for fresher figures.
    */
   "plan-health": PlanHealth;
+  /**
+   * N2-02: the practice account after a paper submit, a fill on a quote poll, a cancel, a
+   * DAY expiry or a reset (main window only).
+   */
+  "paper-update": PaperUpdate;
 };
 
 export function useTauriEvent<K extends keyof TauriEventMap>(
@@ -157,6 +176,50 @@ export function useMarketDataUpdates(): void {
     const options = Number.isNaN(polledAt) ? undefined : { updatedAt: polledAt };
     for (const snapshot of payload.snapshots) {
       queryClient.setQueryData(snapshotKey(snapshot.instrument_id), snapshot, options);
+    }
+  });
+}
+
+/** How recent a fill in `paper-update` must be (vs the event's `at`) to be announced. */
+export const PAPER_FILL_ANNOUNCE_WINDOW_MS = 60_000;
+
+/** "Practice order filled: Bought 4 AAPL at 210.14." (live region, IPC.md `paper-update`). */
+export function paperFillAnnouncement(fill: PaperFill): string {
+  const verb = fill.side === "BUY" ? "Bought" : "Sold";
+  return `Practice order filled: ${verb} ${fmtQty(fill.quantity)} ${fill.symbol} at ${fmtPrice(fill.price)}.`;
+}
+
+/**
+ * Mount once (N2-03, in the Shell): writes every `paper-update` into the practice account,
+ * positions and open-orders caches (`paperKeys`); marks the all-orders and fills lists and
+ * plan health stale (the paper engine emits `plan-health` only when the status or reasons
+ * change, but the mix figures move with every fill); and announces each fill it hasn't seen
+ * that happened within a minute of the event (the payload carries the latest 20 fills).
+ * Fills are announced only while `currentMoney()` is `practice`: with real money a resting
+ * practice order can still fill, but "Practice order filled" would be confusing next to
+ * real orders. The caches are refreshed either way, and such fills count as seen (they are
+ * not announced later after a switch to practice). `currentMoney` reads the mode store.
+ */
+export function usePaperUpdates(currentMoney: () => Money | undefined): void {
+  const queryClient = useQueryClient();
+  const seen = useRef(new Set<string>());
+  useTauriEvent("paper-update", (payload) => {
+    queryClient.setQueryData(paperKeys.account, payload.account);
+    queryClient.setQueryData(paperKeys.positions, payload.positions);
+    queryClient.setQueryData(paperKeys.openOrders, payload.openOrders);
+    void queryClient.invalidateQueries({ queryKey: paperKeys.allOrders });
+    void queryClient.invalidateQueries({ queryKey: paperKeys.fills });
+    void queryClient.invalidateQueries({ queryKey: planHealthKey });
+    const at = new Date(payload.at).getTime();
+    const practice = currentMoney() === "practice";
+    // Oldest first, so several fills are read in the order they happened.
+    for (const fill of [...payload.recentFills].reverse()) {
+      if (seen.current.has(fill.id)) continue;
+      seen.current.add(fill.id);
+      if (!practice) continue;
+      const filledAt = new Date(fill.at).getTime();
+      if (Number.isNaN(at) || Number.isNaN(filledAt)) continue;
+      if (at - filledAt <= PAPER_FILL_ANNOUNCE_WINDOW_MS) announce(paperFillAnnouncement(fill));
     }
   });
 }

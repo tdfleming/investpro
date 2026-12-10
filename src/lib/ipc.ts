@@ -71,6 +71,14 @@ import type {
   PlanVersion,
   PlanVersionSummary,
 } from "./types";
+import type {
+  PaperAccount,
+  PaperFillsPage,
+  PaperOrder,
+  PaperOrderFilter,
+  PaperPosition,
+  PaperSubmitResult,
+} from "./types";
 
 /**
  * `invoke` whose rejection is always a displayable AppError (src/lib/errors.ts), so no
@@ -409,3 +417,38 @@ export const planAccept = (version: number, createdAt: string) =>
   invoke<PlanVersion>("plan_accept", { version, createdAt });
 /** Rules-based plan health (no AI) for the current money. */
 export const planHealth = () => invoke<PlanHealth>("plan_health");
+
+// commands/paper.rs (N2-02; SAFETY.md §9.1, N-9). Practice money only: every paper command
+// is `blocked` while the money is real. Nothing here reaches a ClearStreet trading endpoint.
+/** The practice account, or null before one is created. */
+export const paperGetAccount = () => invoke<PaperAccount | null>("paper_get_account");
+/** Whole dollars, 1,000–1,000,000 (`validation`, `details.startingCash`). Fails if one exists. */
+export const paperCreateAccount = (startingCash: string) =>
+  invoke<PaperAccount>("paper_create_account", { startingCash });
+/**
+ * Raises the native "Reset practice account?" dialog (safe → `cancelled_by_user`), then
+ * clears paper orders, fills and holdings; `paper-update` follows.
+ */
+export const paperResetAccount = (startingCash: string) =>
+  invoke<PaperAccount>("paper_reset_account", { startingCash });
+export const paperGetPositions = () => invoke<PaperPosition[]>("paper_get_positions");
+/** Newest first, 200 max. No `status` means all. */
+export const paperListOrders = (filter: PaperOrderFilter) =>
+  invoke<PaperOrder[]>("paper_list_orders", { filter });
+/** 50 per page, newest first. */
+export const paperListFills = (pageToken?: string) =>
+  invoke<PaperFillsPage>("paper_list_fills", { pageToken });
+/**
+ * Local preview against the practice account (no ClearStreet preview call). The token is a
+ * paper token: 60 s, single use, never accepted by `submit_batch` (and vice versa).
+ */
+export const paperPreview = (drafts: OrderDraft[], guidedPlanId?: string) =>
+  invoke<PreviewResult>("paper_preview", { drafts, guidedPlanId });
+/**
+ * N-5 acknowledgment dialog if needed, N-6 cool-off, then the native "Practice order"
+ * dialog (no live trading needed). Safe button → `cancelled_by_user`, token kept.
+ */
+export const paperSubmit = (token: string) => invoke<PaperSubmitResult>("paper_submit", { token });
+/** No dialog (no money). Only open orders. */
+export const paperCancelOrder = (orderId: string) =>
+  invoke<void>("paper_cancel_order", { orderId });

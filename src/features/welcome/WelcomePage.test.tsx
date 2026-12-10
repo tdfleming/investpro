@@ -1,5 +1,5 @@
 // N1-08: `/welcome` first run (UI_SPEC §10.2): steps 1–3 with exact copy, skip, Rust field
-// errors on their questions, accept → Today. Step 4 lands with N2-03.
+// errors on their questions, accept → step 4 (N2-03, `MoneyStep.test.tsx`) → Today.
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,6 +9,7 @@ import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { InvestorProfile, PlanInput } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
+import { useModeStore } from "../shell/modeStore";
 import { useFirstRunStore } from "./firstRun";
 import { WelcomePage } from "./WelcomePage";
 
@@ -22,6 +23,9 @@ vi.mock("../../lib/ipc", () => ({
   planTemplate: vi.fn(),
   planSaveDraft: vi.fn(),
   planAccept: vi.fn(),
+  modeSetMoney: vi.fn(),
+  paperGetAccount: vi.fn(() => Promise.resolve(null)),
+  paperCreateAccount: vi.fn(() => Promise.resolve({})),
 }));
 
 const TEMPLATE: PlanInput = {
@@ -241,8 +245,15 @@ describe("Welcome step 3: My plan", () => {
     expect(screen.getByLabelText(/^Broad funds \(core\)/)).toHaveValue("70");
   });
 
-  it("Accept plan saves, accepts and ends the flow on Today (step 4 is N2-03)", async () => {
+  it("Accept plan saves, accepts and opens step 4; Finish (practice) ends on Today", async () => {
     const user = userEvent.setup();
+    useModeStore.getState().setState({
+      mode: "guided",
+      money: "practice",
+      canTurnOnPro: false,
+      proBlockers: ["check_not_passed"],
+      epoch: 0,
+    });
     vi.mocked(ipc.planSaveDraft).mockResolvedValue({
       ...TEMPLATE,
       version: 1,
@@ -259,8 +270,17 @@ describe("Welcome step 3: My plan", () => {
     renderWelcome();
     await toStep3(user);
     await user.click(screen.getByRole("button", { name: "Accept plan" }));
-    await waitFor(() => expect(where()).toHaveTextContent("/today"));
+    expect(
+      await screen.findByRole("heading", { name: "Start with practice money?" }),
+    ).toHaveFocus();
     expect(ipc.planAccept).toHaveBeenCalledWith(1, "2026-12-10T15:00:00Z");
+    expect(screen.getByText("Step 4 of 4")).toBeInTheDocument();
+    expect(where()).toHaveTextContent("/welcome");
+    expect(screen.queryByRole("button", { name: "Skip for now" })).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Practice (recommended)" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Finish" }));
+    await waitFor(() => expect(where()).toHaveTextContent("/today"));
+    expect(ipc.modeSetMoney).not.toHaveBeenCalled();
   });
 
   it("Skip for now goes to Today without saving a plan", async () => {

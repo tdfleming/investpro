@@ -33,6 +33,10 @@
   --color-live-soft: var(--live-soft);
   --color-live-line: var(--live-line);
   --color-danger: var(--danger);
+  --color-practice: var(--practice);
+  --color-practice-text: var(--practice-text);
+  --color-practice-soft: var(--practice-soft);
+  --color-practice-line: var(--practice-line);
   --color-white: #ffffff;
   --color-transparent: transparent;
 

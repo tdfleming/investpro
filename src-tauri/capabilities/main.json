@@ -102,6 +102,15 @@
     "allow-plan-template",
     "allow-plan-save-draft",
     "allow-plan-accept",
-    "allow-plan-health"
+    "allow-plan-health",
+    "allow-paper-get-account",
+    "allow-paper-create-account",
+    "allow-paper-reset-account",
+    "allow-paper-get-positions",
+    "allow-paper-list-orders",
+    "allow-paper-list-fills",
+    "allow-paper-preview",
+    "allow-paper-submit",
+    "allow-paper-cancel-order"
   ]
 }

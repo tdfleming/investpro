@@ -1,7 +1,12 @@
 import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { DensityContext, LiveRegion } from "../../components";
-import { useMarketDataUpdates, usePlanHealthUpdates, usePositionUpdates } from "../../lib/events";
+import {
+  useMarketDataUpdates,
+  usePaperUpdates,
+  usePlanHealthUpdates,
+  usePositionUpdates,
+} from "../../lib/events";
 import { modalOpen } from "../../lib/keyboard";
 import { useSettings } from "../../lib/settings";
 import { useAlertFired } from "../alerts/queries";
@@ -13,6 +18,7 @@ import { UpdateNotice } from "../settings/UpdateNotice";
 import { useOrderUpdates } from "../orders/useOrderData";
 import { useFirstRunRedirect } from "../welcome/firstRun";
 import { Banners } from "./Banners";
+import { ContentFrame } from "./ModeChips";
 import { useModeStore } from "./modeStore";
 import { SideNav } from "./SideNav";
 import { StatusBar } from "./StatusBar";
@@ -44,6 +50,8 @@ export function Shell() {
   useMarketDataUpdates();
   // `plan-health` → ['plan', 'health'] query cache (Guided Today, N1-09).
   usePlanHealthUpdates(currentMoney);
+  // Paper engine → ['paper', …] caches, plan health refresh, fill announcements (N2-03).
+  usePaperUpdates(currentMoney);
   // Orders poller → ['orders','open',id] / ['executions','today',id] + live region.
   useOrderUpdates();
   // Omni poller → ['omni','turns'] query cache.
@@ -68,9 +76,10 @@ export function Shell() {
             {/* Global banners (UI_SPEC §6.2) */}
             <Banners />
 
-            <main className="relative min-h-0 flex-1 overflow-auto p-6">
+            {/* Content area; practice money adds the practice frame (UI_SPEC §10.1) */}
+            <ContentFrame>
               <Outlet />
-            </main>
+            </ContentFrame>
           </div>
 
           {/* Omni dock pushes the content area (UI_SPEC §5.8) */}

@@ -777,8 +777,8 @@ rule 8; TESTING.md §7).
 - **Files**: `src/features/welcome/*`, `src/features/plan/*`
 - **Done when**: `/welcome` runs the 4 steps with exact copy; "Skip for now" leads to
   Today with the "Finish your plan" card; `/plan` edits, saves drafts, accepts and lists
-  versions; field errors from Rust land on their fields. Step 4 (practice or real) lands
-  with N2-03; until then the flow ends after step 3.
+  versions; field errors from Rust land on their fields. Step 4 (practice or real) landed
+  with N2-03 (`MoneyStep`), including the practice amount input (`paper_create_account`).
 
 #### N1-09 Today screen (no AI)
 - **Depends on**: N1-04, N1-05, N1-07
@@ -834,6 +834,13 @@ rule 8; TESTING.md §7).
 - **Done when**: `guided::rules::check(ctx, drafts)` implements N-1…N-7 with the exact
   reason codes and messages; every N-1…N-7 test named in SAFETY §9.3 exists and passes
   (pure inputs, FakeClock); PDT constants in one place (OQ-8).
+- **Note (N2 safety review, L3/L5)**: for practice, the paper engine's `RuleContext`
+  (`paper/engine.rs`) has no market-hours read yet. N-1's "MARKET only while the session
+  is `regular`" needs a **fresh** market-hours read in `RuleContext` (market closed,
+  early close, holidays); the same read should let practice DAY expiry follow early
+  closes and holidays instead of a fixed 16:00 ET on weekdays. N-3 for practice (a BUY
+  batch must fit the paper cash, no margin) must run at preview; today only the ledger
+  refuses at the fill. Both are `TODO(N3-01/N3-02)` next to the `GuidedRules` hook.
 
 #### N3-02 Wire the rules into the gate and practice
 - **Depends on**: N3-01, N2-02
@@ -847,6 +854,9 @@ rule 8; TESTING.md §7).
   the cool-off; `preview_replace` and `submit_option_instruction` refuse in Guided; Pro mode
   is byte-for-byte unchanged (all existing S-tests pass untouched, plus
   `n1_pro_mode_unchanged_allows_stop_order`, `n4_pro_mode_instruction_unchanged`).
+  For practice: add the fresh market-hours read to `RuleContext` (N-1 market closed /
+  early close / holidays; DAY expiry) and the N-3 paper-cash check for BUYs at preview
+  (see the N3-01 note; `TODO(N3-01/N3-02)` in `paper/engine.rs`).
 
 #### N3-03 Guided order plan and pre-trade facts
 - **Depends on**: N3-01

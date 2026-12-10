@@ -42,6 +42,7 @@ use uuid::Uuid;
 
 use super::cancel::ask;
 use super::trading;
+use crate::checked;
 use crate::clearstreet::models::{
     Position, PositionInstructionSubmissionRequest, PositionInstructionType, PositionType,
     SecurityType,
@@ -283,10 +284,12 @@ pub fn check_held(positions: &[Position], v: &ValidInstruction) -> Result<Decima
     if longs.is_empty() {
         return Err(AppError::blocked(MSG_NOT_LONG));
     }
-    let held: Decimal = longs
-        .iter()
-        .map(|p| p.quantity.min(p.available_quantity).max(Decimal::ZERO))
-        .sum();
+    // Checked (API data): an overflow is `validation`, never a panic.
+    let held = checked::sum(
+        longs
+            .iter()
+            .map(|p| p.quantity.min(p.available_quantity).max(Decimal::ZERO)),
+    )?;
     if v.quantity > held {
         let message = if held.is_zero() {
             "None of these contracts are available to instruct (for example, they're in open orders).".to_string()
@@ -1004,6 +1007,29 @@ mod tests {
 
     fn held(qty: &str) -> FakeApi {
         FakeApi::new().with_positions(vec![option_position(OSI, OPT_ID, qty, true)])
+    }
+
+    /// M1: long rows whose quantities overflow when summed (API data) are a validation
+    /// error, never a panic. Nothing is sent either way (check_held runs before).
+    #[test]
+    fn m1_held_sum_that_overflows_is_an_error_not_a_panic() {
+        let huge = Decimal::MAX.to_string();
+        let positions: Vec<Position> = [
+            option_position(OSI, OPT_ID, &huge, true),
+            option_position(OSI, OPT_ID, &huge, true),
+        ]
+        .into_iter()
+        .map(|v| serde_json::from_value(v).expect("position"))
+        .collect();
+        let v = ValidInstruction {
+            instrument_id: OPT_ID.into(),
+            osi_symbol: OSI.into(),
+            kind: PositionInstructionType::Exercise,
+            quantity: Decimal::ONE,
+        };
+        let err = check_held(&positions, &v).expect_err("overflow");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert_eq!(err.message, checked::MSG_TOO_LARGE);
     }
 
     struct Harness {

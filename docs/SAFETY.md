@@ -443,7 +443,8 @@ the tasks that build them (N2, N4). Guided limits are N1-04/N3.
   ignores replies older than the state it holds.
 - Every `mode` or `money` change: turns live trading off through the S-3 force-off path
   (`live-trading-changed {on:false}`, audit `live_off` if it was on), drops every preview
-  token (`preview-invalidated {reason:'mode_changed'}`) and every paper preview token,
+  token (`preview-invalidated {reason:'mode_changed'}`) and every paper preview token
+  (as built N2-02: `ModeService::set_paper_token_drop`, no event for paper tokens),
   drops pending coach proposals, writes an `audit_log` row (`mode_change`), then emits
   `mode-changed`. Only after all of that (as built, N1 integration) is plan health
   recomputed for the new money and `plan-health` emitted (read-only; a failure is only
@@ -520,7 +521,7 @@ can't drift. A blocked draft fails the whole preview with `blocked` and the rule
 | N-6 | **Size cool-off.** An order whose estimated cost or proceeds is more than `coolOffOverPct` of the portfolio value gets `coolOffUntil = previewed_at + 30 s` on the stored batch (Rust clock, not the UI's). `submit_batch` / `paper_submit` before that instant → `blocked` with the message; the token is kept. The 60 s token life (S-6) is unchanged. | `guided_cool_off` → "Take a moment: this order is {p}% of your portfolio. You can submit in {n} s." |
 | N-7 | **Day trades.** Only for a real margin account (`margin_type` ∉ {`NONE`, `OTHER`} or `Account.subtype == MARGIN`) with `equity < 25000` (constant, OQ-8). A draft *creates a day trade* if it sells an instrument bought today or buys one sold today (New York trading day). `count` = day trades in the last 5 trading days including today, from `GET …/executions` (`from` = start of the 5th trading day back, all pages; trading days from the market-hours calendar, weekdays if that fails). `count == 2` → warning on the preview (`guided.warnings` contains `day_trade_third`). `count ≥ 3` → blocked. Executions can't be read → blocked. Practice: never counted. | `guided_day_trade_limit` → "This would be your 4th day trade in 5 trading days. Guided mode stops here to avoid pattern-day-trader limits." · `guided_day_trades_unknown` → "Couldn't check your recent trades, so nothing was previewed. Try again." |
 | N-8 | **Mode switch.** (As built N1-03.) Guided → Pro (`mode_set_pro`) requires, in Rust: a selected account (else `not_connected`); on the **first** unlock only, an accepted plan and the Pro knowledge check passed (`kv` `pro_check_passed_at`); then the native **"Turn on Pro mode?"** dialog (UI_SPEC §10.11, names the real-money account) confirmed. After the dialog Rust re-checks that no other mode change landed (else `blocked` "Your mode changed while the confirmation was open. Try again.") and that the selected account is the same one (else `blocked` "The account changed while you were confirming. Your mode didn't change. Try again.") Once unlocked (`proUnlockedAt` set) only the dialog is needed. The same account re-check follows the "Use real money?" dialog. Pro → Guided (`mode_set_guided`) is one click, no dialog. Guided Practice → Real (`mode_set_money('real')`) raises the native **"Use real money?"** dialog; Real → Practice needs none. No coach output, tool or event can change the mode. | `blocked` → "Accept your plan first." / "Pass the Pro mode check first." (first unlock only) · `not_connected` with no account · safe button → `cancelled_by_user` |
-| N-9 | **Practice never reaches ClearStreet's order endpoints.** `paper/` only reads (snapshot, instrument, market hours) through `ReadOnlyApi` (C-3), never imports `safety::trading`, never holds or builds a `TradingGuard`, never calls `send_json` / `send_instruction_json`. Paper submits still raise a native confirm (UI_SPEC §10.11 "Practice order") but don't need live trading on (no real money moves). | — |
+| N-9 | **Practice never reaches ClearStreet's order endpoints.** `paper/` only reads (snapshot, instrument, market hours) through `ReadOnlyApi` (C-3), never imports `safety::trading`, never holds or builds a `TradingGuard`, never calls `send_json` / `send_instruction_json`. Paper submits still raise a native confirm (UI_SPEC §10.11 "Practice order") but don't need live trading on (no real money moves). As built (N2-01): `ReadOnlyApi` / `ReadOnlyClient` in `clearstreet/read_only.rs`; `paper/ledger.rs` and `paper/fills.rs`. As built (N2-02): `paper/engine.rs` (fill engine, own paper-token map, `pt-` tokens) holds only a `ReadOnlyApi`; the native dialogs are raised from `commands/paper.rs` (outside `paper/`, which may not import `safety::`). Every `paper_*` command is refused with `blocked` "You're using real money. Switch to practice money in Settings → Mode to use your practice account." while the money is real (decided in N2-02; IPC.md only said so for `paper_preview`); the engine still runs in real money, so resting practice orders keep filling or expiring. `paper_submit` re-checks the money after its dialog. | — |
 | N-10 | **Coach proposals obey N-1…N-7** when a proposal is turned into drafts (`coach_proposal_to_drafts`; for UX, blocked drafts come back as "Not added: {SYM} — {message}") **and again at preview** (authoritative). A proposal never carries a token, never skips the native dialog, and is dropped on a mode, money, account or session change. | — |
 
 Cancels: `cancel_order` and `cancel_all_orders` work in every mode (the kill switch stays
@@ -591,6 +592,52 @@ FakeDialog, FakeClock), one per name:
   for `TradingGuard`, `safety::trading`, `send_json`, `send_instruction_json`),
   `n9_paper_cycle_makes_only_get_requests` (FakeApi records zero non-GET calls across
   create → buy → fill → sell → reset), `n9_paper_submit_raises_practice_dialog_without_live_trading`.
+  As built (N2-01, `src/paper/mod.rs`): the source scan also refuses `safety::` (any
+  safety import), `ClearStreetApi` and `HttpClient`, so `paper/` can reach ClearStreet only
+  through `ReadOnlyApi` (`clearstreet/read_only.rs`, C-3); the cycle test runs on
+  `ReadOnlyClient` over `FakeApi` and asserts exactly two unguarded snapshot GETs and no
+  submits or mutations. As built (N2-02, `commands/paper/tests.rs`):
+  `n9_paper_submit_raises_practice_dialog_without_live_trading` (live trading stays off and
+  can't be turned on, the exact "Practice order" copy is shown, the order fills, FakeApi
+  records no submits and no mutations), plus `paper_commands_are_refused_with_real_money`,
+  `paper_submit_refuses_if_money_turned_real_during_the_dialog`,
+  `paper_submit_safe_button_sends_nothing_and_keeps_the_token`,
+  `paper_and_real_tokens_never_mix`, `paper_reset_raises_its_dialog_and_audits_paper_reset`,
+  `acknowledgment_dialog_comes_first_and_declining_sends_nothing`,
+  `cool_off_is_refused_before_any_dialog`; `mode.rs` `n8_mode_change_drops_paper_tokens`.
+  The N-rules themselves are N3: in N2-02 the engine calls a `GuidedRules` hook
+  (`paper::engine::no_guided_rules`, a no-op) with the paper state, so N3 only plugs in.
+  Safety-review fixes (N2): `paper_preview` captures the mode epoch and money (and the
+  engine's token epoch, bumped by every token drop: reset or mode/money change) before
+  its reads and refuses to store if either changed (`blocked` "Your practice account or
+  mode changed. Preview again."): `l1_preview_refuses_to_store_after_tokens_were_dropped`,
+  `l1_preview_refuses_to_store_when_the_mode_epoch_changed`,
+  `l1_preview_refuses_to_store_when_money_changed`. Resting practice orders fill only
+  from a quote timestamped at or after the order (snapshots without one are skipped):
+  `l2_resting_orders_ignore_quotes_older_than_the_order_or_without_a_time`. A submit or
+  poll that fails part-way still emits what already happened:
+  `l4_execute_error_mid_batch_still_reports_what_happened`,
+  `l4_sweep_error_mid_poll_still_reports_what_happened`.
+- **No `Decimal` overflow panics (review fix M1).** `Decimal`'s operators panic on
+  overflow; inside `spawn_blocking` with the `Db` mutex held that poisons the database
+  lock for the whole app (real-money audit writes included). Arithmetic on user or API
+  amounts uses `crate::checked` (`add`/`sub`/`mul`/`div`/`sum`), and an overflow is
+  `validation` "That amount is too large." Paper quantities are capped at 1,000,000,000;
+  a paper fill that would overflow is `rejected` with that message and nothing else
+  changes. Real path: `Holdings::for_instrument` and `plan_batch` (S-7/S-9 in
+  `preview_batch`, `validate_order`, `preview_replace`), the replace leaves, the option
+  instruction held sum, the submit dialog's estimate (refused before the dialog; the
+  token stays usable until it expires; nothing is sent), `compute_exposure` and plan
+  health only turn the panic into that error; nothing else about submission changed.
+  Tests: `m1_overflowing_amounts_are_errors_not_panics`,
+  `m1_quantity_above_the_cap_is_a_validation_error`,
+  `m1_overflowing_fill_rejects_and_keeps_the_db_usable`, `m1_preview_caps_the_quantity`,
+  `m1_preview_amount_that_overflows_is_an_error_not_a_panic`,
+  `m1_batch_quantities_that_overflow_are_an_error_not_a_panic`,
+  `m1_held_sum_that_overflows_is_an_error_not_a_panic`,
+  `m1_dialog_estimate_that_overflows_is_an_error_not_a_panic`,
+  `m1_overflowing_exposure_is_an_error_not_a_panic`,
+  `m1_overflowing_percentages_are_an_error_not_a_panic`, and `checked.rs`'s own tests.
 - N-10: `n10_coach_order_proposal_blocked_draft_not_added`,
   `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`.
 - Conversion: `guided_dollars_to_whole_shares_rounds_down`,
@@ -608,7 +655,7 @@ The coach engine is Claude (Anthropic Messages API, user decision D-N1), in
 |---|---|
 | C-1 | **The Anthropic API key never leaves Rust** (CLAUDE.md rule 2 and S-15, extended to it). Stored in the OS keychain (service `com.investpro.app`, user `anthropic-api-key`; Linux fallback OQ-7). No command returns it or any part of it, no event carries it, it is never logged, never written to SQLite, never in a panic message. `x-api-key` is redacted in every `tracing` span (add `x-api-key` to `logging.rs`'s sensitive names; it already redacts names containing `key`) and any `sk-ant-` substring in a log line becomes `[redacted]`. `coach_set_key` validates with `GET /v1/models?limit=1` (free) and never echoes the key. |
 | C-2 | **Fixed endpoint.** Base URL fixed per build profile, never user-editable (like CLAUDE.md rule 7): prod `https://api.anthropic.com`; mock build `http://localhost:4011/coach` (TESTING.md §7). `POST /v1/messages` with headers `x-api-key`, `anthropic-version: 2026-10-21`, `content-type: application/json`, and `anthropic-beta: server-side-fallback-2026-07-01` with body `fallbacks: "default"` (on by default for Opus routes; Haiku routes send neither, since Haiku 5.5 has no server-side refusal fallback). No `temperature`/`top_p`/`top_k`, no `thinking` field, no assistant prefill, `tool_choice` omitted or `auto` (the others are a 400 on Opus 5.5). No test, script or CI job calls the real API (TESTING.md §7). |
-| C-3 | **Read-only tools only.** Coach tools take a `&dyn ReadOnlyApi` (a narrow trait exposing only `get_json` and the screener search `POST /v1/screener`, which reads), never `ClearStreetApi`. No tool can send, cancel, replace, instruct, change settings, change mode, or write anything except the coach's own cache and usage rows. The `coach` module can't construct a `TradingGuard` (S-1 already makes that structural). The registry is a fixed allow-list (`coach/tools.rs` `TOOL_ALLOWLIST`, IPC.md § coach tools); the tool-use loop is ours (manual), at most 6 rounds per request; an unknown tool name gets an `is_error` result. |
+| C-3 | **Read-only tools only.** Coach tools take a `&dyn ReadOnlyApi` (a narrow trait exposing only `get_json` and the screener search `POST /v1/screener`, which reads), never `ClearStreetApi`. (The trait is as built in N2-01: `clearstreet/read_only.rs`, implemented by `ReadOnlyClient`, which wraps a full client privately; the coach parts of C-3 are still planned.) No tool can send, cancel, replace, instruct, change settings, change mode, or write anything except the coach's own cache and usage rows. The `coach` module can't construct a `TradingGuard` (S-1 already makes that structural). The registry is a fixed allow-list (`coach/tools.rs` `TOOL_ALLOWLIST`, IPC.md § coach tools); the tool-use loop is ours (manual), at most 6 rounds per request; an unknown tool name gets an `is_error` result. |
 | C-4 | **Proposals are validated like Omni drafts** (`omni_action_to_drafts` pattern). The model returns proposals only through structured output (`output_config.format` JSON schema) or `strict: true` tools, never parsed from prose. Rust deserialises into typed structs (`OrderProposal`, `RebalanceProposal`, `AlertProposal`, `ScreenerProposal`, `PlanChangeProposal`): money and quantities must be JSON strings → `Decimal` (a JSON number → "Unsupported suggestion."), unknown fields dropped, instruments resolved by id, the selected account only, at most 50 orders (S-14). Then N-10. Malformed → "Unsupported suggestion." Alerts go through `save_alert` validation, screeners through `run_screener` validation, plan changes through `plan_save_draft` bounds. Nothing is applied until the user presses the card's button; orders still need preview and the native dialog. |
 | C-5 | **Numbers come from data, not model text.** Account and market figures appear only as references the model writes as `{{fig:<id>}}`, where `<id>` is a figure Rust put in the request (e.g. `weight_after:AAPL`) or a tool result returned. Rust replaces each with the value from data (`CoachAnswer.figures`); an unknown id is removed. A `$` amount or `%` in prose that isn't a reference is kept but marked (`CoachAnswer.unverified` spans) and shown in the "Not checked against your data" style (UI_SPEC §10.12). Citations use `[[c:<id>]]` with ids from this request's tool results; unknown ids are stripped. |
 | C-6 | **Facts first.** The pre-trade facts (§9.2), plan health (`plan_health`) and the "Needs your attention" list are computed in Rust and work with the coach off. The model receives them and explains them; it can't add or remove a flag. |

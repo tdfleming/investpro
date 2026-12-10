@@ -175,7 +175,7 @@ Grouped by file. "Gate" = goes through the `safety/` module and may raise a nati
 | `list_accounts` | — | `Account[]` | `GET /v1/accounts` |
 | `get_balances` | — | `AccountBalances` | `GET /v1/accounts/{id}/balances` |
 | `get_positions` | — | `Position[]` (all pages) | `GET …/positions` |
-| `compute_exposure` | `positions: Position[]` (as returned by `get_positions` / `position-update`) | `{ long: string; short: string; gross: string; net: string }` | None. P8-06: Decimal maths in Rust (`exposure.rs`); definitions in UI_SPEC §5.3. `short` is a positive amount, `net` = long − short. |
+| `compute_exposure` | `positions: Position[]` (as returned by `get_positions` / `position-update`) | `{ long: string; short: string; gross: string; net: string }` | None. P8-06: Decimal maths in Rust (`exposure.rs`); definitions in UI_SPEC §5.3. `short` is a positive amount, `net` = long − short. Sums too large for a decimal are `validation` "That amount is too large." (never a crash). |
 | `get_portfolio_history` | `range: '1D'\|'1W'\|'1M'\|'YTD'` | `PortfolioHistorySegment[]` | `GET …/portfolio-history?start_date&end_date` |
 | `get_executions` | `pageToken?: string` | `{ items: Execution[]; nextPageToken?: string }` | `GET …/executions` |
 
@@ -997,8 +997,11 @@ are stored sorted.
   in `mode.rs`, the single source of truth, which persists `kv` `mode_state`; first run =
   practice for a new install, D-N6; real for an existing one). As changed in the N1 integration: `guided/health.rs` no longer reads
   `kv` `mode_state` itself and uses the shared `mode::Money` type.
-  **Practice has no paper engine until N2**, so practice holdings are unknown
-  (`mix: null`, status `unknown`, or `no_plan` without an accepted plan). Real money reads
+  Practice reads the paper account valued at a fresh snapshot (N2-02); without a practice
+  account (or a held instrument without a price) the holdings are unknown (`mix: null`,
+  status `unknown`, or `no_plan` without an accepted plan). With practice money
+  `unknown_order` is never produced: it is about the real account's unconfirmed orders
+  (N2-03, test `practice_health_has_no_unknown_order_from_the_real_account`). Real money reads
   balances and positions for the selected account (read-only GETs); a failed read gives
   `unknown` (logged), not an error.
 - Portfolio value = `equity`; ≤ 0 → `unknown`. Mix: core = Σ `market_value` of positions on
@@ -1075,6 +1078,48 @@ type PaperSubmitResult = { filled: PaperOrder[]; open: PaperOrder[]; rejected: P
 | `paper_preview` | `drafts: OrderDraft[], guidedPlanId?: string` | `PreviewResult` | Guided practice only. V-rules + N-rules (SAFETY.md §9.2) against paper state; entries computed locally (no ClearStreet preview call); stores a paper token (60 s, single use, own map, never usable by `submit_batch` and vice versa). |
 | `paper_submit` | `token: string` | `PaperSubmitResult` | N-5 acknowledgment dialog first if needed, N-6 cool-off, then the native "Practice order" dialog (no live trading needed, N-9). Fills from a **fresh** snapshot: MARKET BUY at ask / SELL at bid; LIMIT fills at once if marketable (at ask/bid), else rests `open` and fills on a later quote poll that crosses; DAY expires at 16:00 ET. No snapshot → `rejected` "No live price right now." No partial fills, no fees. Emits `paper-update`. |
 | `paper_cancel_order` | `orderId: string` | `void` | No dialog (no money). Only `open` orders. Emits `paper-update`. |
+
+As built (N2-02): `src-tauri/src/commands/paper.rs` (thin wrappers and the dialogs) over
+`src-tauri/src/paper/engine.rs` (fill engine); TS wrappers `paperGetAccount` …
+`paperCancelOrder` in `src/lib/ipc.ts`, types `PaperAccount`, `PaperPosition`,
+`PaperOrder`, `PaperFill`, `PaperSubmitResult`, `PaperFillsPage`, `PaperOrderFilter`,
+`PaperUpdate` in `src/lib/types.ts`. Differences and decisions:
+- **Every** `paper_*` command is `blocked` "You're using real money. Switch to practice
+  money in Settings → Mode to use your practice account." while the money is real (the
+  table only said "Guided practice only" for `paper_preview`). `paper_submit` checks again
+  after its dialog.
+- `paper_list_orders`: `filter.status` absent means all (an unknown value is
+  `validation`, `details.status`). Open DAY orders past their close are expired before
+  the list is read.
+- `paper_list_fills`: newest first; `pageToken` is the opaque string from the previous
+  page.
+- `paper_preview`: the token starts `pt-` (real tokens start `pv-`); the entries' ids are
+  the paper order ids (`pp-…`) the submit will use; figures are local estimates (MARKET at
+  ask/bid from a fresh snapshot). Mode changes and resets drop paper tokens silently (no
+  `preview-invalidated`). Shapes practice can't hold (short sells, options, stops,
+  extended hours, IOC/FOK/other TIFs…) and sells beyond the paper holding (counting
+  earlier drafts in the batch) **fail the whole preview** with `blocked` and the
+  N-1/N-4 message or "You can't sell more than you own. You own {n} of {symbol}." (no
+  token is stored), matching SAFETY.md §9.2; only a draft without a live price to
+  estimate from is a rejected entry (`errorType` `NO_PRICE`). The N-rules are a no-op
+  hook until N3. A quantity above 1,000,000,000 is `validation`
+  (`details["<draftId>.quantity"]` "Enter 1,000,000,000 shares or fewer."); an estimate
+  too large to compute is `validation` "That amount is too large.". If a reset or a
+  mode/money change happens while the preview runs (the mode epoch and money are
+  captured before its reads), nothing is stored and it is `blocked` "Your practice
+  account or mode changed. Preview again."
+- `paper_submit`: no partial fills; a resting BUY has **no cash reserved**: cash is
+  re-checked when it fills and a fill that no longer fits is `rejected`. DAY expiry is the
+  next 16:00 New York on a weekday (DST-safe; market holidays not skipped). Resting orders
+  fill on any polled quote that crosses (quote owner `"paper"`, a reserved background
+  owner like `"alerts"`), whatever the session, but only from a quote whose side's
+  timestamp (`ask_timestamp` for a BUY, `bid_timestamp` for a SELL) is at or after the
+  order's `createdAt`; a snapshot without that timestamp is skipped for resting fills. A
+  60 s timer sweeps DAY expiry. A fill whose amount is too large to compute is
+  `rejected` "That amount is too large.". If a submit or poll fails part-way, what
+  already happened is still emitted (`paper-update`, plan health) before the error.
+- `paper_reset_account`: audit row `paper_reset` on confirm, `dialog_declined` on the safe
+  button. Emits `paper-update` and, when it changed, `plan-health`.
 
 ### `commands/journal.rs` (N3)
 ```ts
@@ -1255,7 +1300,7 @@ never the reverse.
 |---|---|---|---|
 | `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
 | `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept`, and after every committed mode change (after `mode-changed`; payload `money` is the new money; as built N1 integration) | `setQueryData(['plan','health'])`. As built N1-09: `usePlanHealthUpdates` in `src/lib/events.ts` (mounted in the Shell; key `planHealthKey`), which drops a payload whose `money` isn't the mode store's current money (review fix L2; the poll path also re-checks money and account in Rust before it emits, and runs one at a time), which also invalidates `['plan','health']` on `mode-changed`; Today refetches `plan_health` once a minute for fresh figures. |
-| `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). |
+| `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). As built N2-02: main window only; `recentFills` newest first, up to 20; the paper engine also emits `plan-health` (practice) after a fill or reset that changed it. TS: `usePaperUpdates` in `src/lib/events.ts` (keys `paperKeys`), mounted in the Shell (N2-03): also invalidates `['plan','health']` (the mix moves with every fill even when `plan-health` is not emitted) and announces each fill it has not seen that is within 60 s of `at` ("Practice order filled: Bought 4 AAPL at 210.14."), only while the current money is `practice` (with real money the caches still refresh, and those fills count as seen so they are not announced later). |
 | `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 
 ---

@@ -817,7 +817,7 @@ pub async fn validate_order(
     };
     let ctx = cache.account(api, account_id).await?;
     let holdings =
-        Holdings::for_instrument(&ctx.positions, &ctx.open_orders, &inst.id, &inst.symbol);
+        Holdings::for_instrument(&ctx.positions, &ctx.open_orders, &inst.id, &inst.symbol)?;
     let eligibility = ShortEligibility::new(Some(&inst), Some(ctx.margin_type), None, None);
     let mut plan = plan_draft(
         DraftQty {
@@ -956,7 +956,7 @@ pub async fn preview_batch(
         let inst = instrument_of(first)
             .ok_or_else(|| AppError::internal("Validated draft without an instrument."))?;
         let holdings =
-            Holdings::for_instrument(&ctx.positions, &ctx.open_orders, &inst.id, &inst.symbol);
+            Holdings::for_instrument(&ctx.positions, &ctx.open_orders, &inst.id, &inst.symbol)?;
         // Rule 201 and the borrow rate never block and `PreviewResult` carries no short
         // analysis, so preview doesn't fetch them (the ticket's `validate_order` does, from
         // a fresh snapshot, and the broker applies Rule 201 itself).
@@ -973,7 +973,7 @@ pub async fn preview_batch(
                     .ok_or_else(|| AppError::internal("Validated draft without a quantity."))
             })
             .collect::<Result<_, _>>()?;
-        for (plan, &i) in plan_batch(&qtys, holdings, &eligibility, SHORTS_ENABLED)
+        for (plan, &i) in plan_batch(&qtys, holdings, &eligibility, SHORTS_ENABLED)?
             .into_iter()
             .zip(idx)
         {

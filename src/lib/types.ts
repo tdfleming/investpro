@@ -1394,3 +1394,69 @@ export type PlanHealth = {
   mix: { corePct: string; companiesPct: string; cashPct: string } | null;
   money: Money;
 };
+
+// commands/paper.rs (N2-02). Practice money only: every paper command is refused with
+// `blocked` while the money is real. Amounts are decimal strings, never numbers.
+export type PaperAccount = {
+  id: string;
+  startingCash: string;
+  cash: string;
+  /** cash + marketValue. */
+  equity: string;
+  /** Holdings at the last quote the paper engine saw (a holding with no quote counts at cost). */
+  marketValue: string;
+  createdAt: string;
+  resetCount: number;
+};
+export type PaperPosition = {
+  instrumentId: string;
+  symbol: string;
+  name: string;
+  quantity: string;
+  avgPrice: string;
+  costBasis: string;
+  /** null until the quote poller has a price for it. */
+  lastPrice: string | null;
+  marketValue: string | null;
+  unrealizedPnl: string | null;
+  unrealizedPnlPct: string | null;
+};
+export type PaperOrderStatus = "open" | "filled" | "cancelled" | "expired" | "rejected";
+export type PaperOrder = {
+  /** `pp-…`, the paper order id. */
+  id: string;
+  draft: OrderDraft;
+  status: PaperOrderStatus;
+  limitPrice?: string;
+  filledPrice?: string;
+  filledAt?: string;
+  rejectReason?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+export type PaperFill = {
+  id: string;
+  orderId: string;
+  instrumentId: string;
+  symbol: string;
+  side: Side;
+  quantity: string;
+  price: string;
+  at: string;
+};
+export type PaperSubmitResult = {
+  filled: PaperOrder[];
+  open: PaperOrder[];
+  rejected: PaperOrder[];
+};
+export type PaperFillsPage = { items: PaperFill[]; nextPageToken?: string };
+export type PaperOrderFilter = { status?: "open" | "all" };
+/** IPC.md `paper-update` (main window only). */
+export type PaperUpdate = {
+  at: string;
+  account: PaperAccount;
+  positions: PaperPosition[];
+  openOrders: PaperOrder[];
+  /** Newest first, up to 20. */
+  recentFills: PaperFill[];
+};

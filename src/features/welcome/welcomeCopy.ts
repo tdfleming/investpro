@@ -24,6 +24,14 @@ export const WELCOME_COPY = {
   continue: "Continue",
   yes: "Yes",
   no: "No",
+  // Step 4 (N2-03)
+  moneyTitle: "Start with practice money?",
+  practiceTitle: "Practice (recommended)",
+  practiceBody:
+    "Trade with pretend money and live prices. Nothing is sent to ClearStreet. Switch to real money any time.",
+  realTitle: "Real money",
+  realBody: "Trades use your ClearStreet account. Every order still needs your confirmation.",
+  finish: "Finish",
   // N1-08 (invented): client-side field messages match Rust's (`validate_profile`).
   chooseAnswer: "Choose an answer.",
   chooseGoal: "Choose at least one.",

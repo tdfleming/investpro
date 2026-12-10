@@ -11,6 +11,7 @@
 use rust_decimal::Decimal;
 use serde::Serialize;
 
+use crate::checked;
 use crate::clearstreet::models::{
     Instrument, MarginType, Order, Position, PositionIntent, PositionType, SecurityType,
     ShortableAttribute, Side,
@@ -95,15 +96,16 @@ impl Holdings {
         orders: &[Order],
         instrument_id: &str,
         symbol: &str,
-    ) -> Self {
+    ) -> Result<Self, AppError> {
+        // Checked sums (API data): an overflow is `validation`, never a panic.
         let mut h = Holdings::default();
         for p in positions
             .iter()
             .filter(|p| p.instrument_id == instrument_id)
         {
             match p.position_type {
-                PositionType::Long => h.long_held += p.quantity.abs(),
-                PositionType::Short => h.short_held += p.quantity.abs(),
+                PositionType::Long => h.long_held = checked::add(h.long_held, p.quantity.abs())?,
+                PositionType::Short => h.short_held = checked::add(h.short_held, p.quantity.abs())?,
                 PositionType::Other => {}
             }
         }
@@ -114,12 +116,12 @@ impl Holdings {
         for o in orders.iter().filter(|o| o.status.is_open() && matches(o)) {
             let leaves = o.leaves_quantity.max(Decimal::ZERO);
             match o.side {
-                Side::Buy => h.open_buy += leaves,
-                Side::Sell => h.open_sell += leaves,
+                Side::Buy => h.open_buy = checked::add(h.open_buy, leaves)?,
+                Side::Sell => h.open_sell = checked::add(h.open_sell, leaves)?,
                 Side::Other => {}
             }
         }
-        h
+        Ok(h)
     }
 }
 
@@ -340,18 +342,19 @@ pub fn plan_batch(
     holdings: Holdings,
     eligibility: &ShortEligibility,
     shorts_enabled: bool,
-) -> Vec<DraftPlan> {
+) -> Result<Vec<DraftPlan>, AppError> {
     let mut h = holdings;
     drafts
         .iter()
         .map(|d| {
             let plan = plan_draft(*d, &h, eligibility, shorts_enabled);
+            // Checked: up to 50 drafts of up to 28 digits each can overflow a `Decimal`.
             match d.side {
-                Side::Sell => h.open_sell += d.quantity,
-                Side::Buy => h.open_buy += d.quantity,
+                Side::Sell => h.open_sell = checked::add(h.open_sell, d.quantity)?,
+                Side::Buy => h.open_buy = checked::add(h.open_buy, d.quantity)?,
                 Side::Other => {}
             }
-            plan
+            Ok(plan)
         })
         .collect()
 }
@@ -590,7 +593,8 @@ mod tests {
             holdings(dec!(100), dec!(0), dec!(0)),
             &etb(),
             ON,
-        );
+        )
+        .expect("plan");
         assert_eq!(plans[0].legs, vec![leg(Sell, dec!(60), Close)]);
         assert_eq!(
             plans[1].legs,
@@ -673,7 +677,8 @@ mod tests {
             holdings(dec!(100), dec!(0), dec!(0)),
             &etb(),
             OFF,
-        );
+        )
+        .expect("plan");
         assert_eq!(plans[0].blocked(), None);
         assert_eq!(plans[1].blocked(), Some(BlockReason::ShortsDisabled));
     }
@@ -741,9 +746,33 @@ mod tests {
             holdings(dec!(1), dec!(0), dec!(0)),
             &option(),
             ON,
-        );
+        )
+        .expect("plan");
         assert_eq!(plans[0].blocked(), None);
         assert_eq!(plans[1].blocked(), Some(BlockReason::OptionWriting));
+    }
+
+    /// M1: a batch of 28-digit quantities overflows the running open quantity: a
+    /// validation error ("That amount is too large."), never a panic.
+    #[test]
+    fn m1_batch_quantities_that_overflow_are_an_error_not_a_panic() {
+        let huge = Decimal::MAX;
+        let err = plan_batch(
+            &[sell(huge), sell(huge), sell(huge)],
+            holdings(dec!(0), dec!(0), dec!(0)),
+            &etb(),
+            ON,
+        )
+        .expect_err("overflow");
+        assert_eq!(err.message, checked::MSG_TOO_LARGE);
+        let err = plan_batch(
+            &[buy(huge), buy(huge)],
+            holdings(dec!(0), dec!(0), dec!(0)),
+            &etb(),
+            ON,
+        )
+        .expect_err("overflow");
+        assert_eq!(err.kind, crate::error::ErrorKind::Validation);
     }
 
     #[test]
@@ -869,7 +898,7 @@ mod tests {
             ord(None, "OTHER", "SELL", "NEW", "100"),
         ]))
         .expect("orders");
-        let h = Holdings::for_instrument(&positions, &orders, "A", "XYZ");
+        let h = Holdings::for_instrument(&positions, &orders, "A", "XYZ").expect("holdings");
         assert_eq!(
             h,
             Holdings {

@@ -301,6 +301,13 @@ pub trait ReadOnlyApi: Send + Sync {
 // impl ReadOnlyApi for any ClearStreetApi; there is no way to reach send_json through it.
 ```
 
+As built (N2-01): `ReadOnlyApi` is exactly the trait above. Instead of a blanket impl it is
+implemented by the wrapper `ReadOnlyClient::new(Arc<dyn ClearStreetApi>)`, which keeps the
+full client private (no accessor back to it) and avoids `get_json` name clashes in modules
+that import both traits. `screener_search` sends unguarded `POST /v1/screener` with a 15 s
+timeout (`SCREENER_SEARCH_PATH`, `SCREENER_SEARCH_TIMEOUT`); the path is fixed. Test:
+`read_only_forwards_gets_and_the_screener_search_only`.
+
 - **FakeAnthropic** (`src-tauri/src/testing/fake_anthropic.rs`, `#[cfg(test)]`):
   `FakeAnthropic::new().script([Reply::text("…"), Reply::tool_use("get_quote", json!({…})),
   Reply::json(json!({…})), Reply::refusal("cyber"), Reply::max_tokens("partial…"),
@@ -311,7 +318,10 @@ pub trait ReadOnlyApi: Send + Sync {
   absent or `auto`, `fallbacks: "default"` on Opus routes only (absent on Haiku routes), `cache_control` on the stable prefix only.
   Streaming replies are split into deltas.
 - **FakeReadOnly**: wraps `FakeApi` (§2); `send_json` on the inner fake panics in coach
-  and paper tests, so any write path fails the test loudly.
+  and paper tests, so any write path fails the test loudly. As built (N2-01): the paper
+  tests use `ReadOnlyClient::new(Arc<FakeApi>)` and assert on the shared `FakeApi`'s
+  recorded calls (`calls()`, `submits()`, `mutations()`), which catches any non-GET even
+  where `FakeApi` would answer it.
 - Prompt-prefix test helper: `assert_prefix_stable(req_a, req_b)` compares the serialised
   `tools` + `system` bytes (C-7 `c7_system_prompt_prefix_is_byte_stable`).
 - `cache_read_input_tokens` check: a FakeAnthropic test sends two requests with the same
@@ -352,9 +362,59 @@ dependencies). The **mock build's coach base URL is `http://localhost:4011/coach
   no snapshot → rejected, reset in one transaction, cash never negative, N-rules applied
   through the shared `guided::rules::check`.
 - The N-9 tests in SAFETY.md §9.3.
+- As built (N2-01, ledger and fill prices; the engine items above — resting fills, DAY
+  expiry, `is_fractionable`, N-rules — come with N2-02/N3-02): `paper/fills.rs`
+  `market_buy_at_ask_sell_at_bid`, `limit_fills_only_when_marketable_at_the_quote`,
+  `no_price_on_the_side_means_no_fill`,
+  `fetch_quote_reads_the_snapshot_and_drops_non_positive_prices`; `paper/ledger.rs`
+  `buy_debits_cash_and_sell_credits_it`, `average_cost_is_weighted_by_quantity`,
+  `fractional_amounts_round_against_the_account`,
+  `buy_beyond_cash_is_rejected_and_cash_never_goes_negative`,
+  `oversell_rejected_at_placement_and_at_fill`, `only_open_orders_fill_or_close`,
+  `place_order_validates_quantity_and_limit_price`, `reset_clears_everything_in_one_go`,
+  `a_failed_reset_changes_nothing`, `create_account_once`, `orders_need_an_account`,
+  `list_orders_newest_first_with_filter`; `db.rs`
+  `migration_4_keeps_v3_rows_and_adds_the_paper_tables`.
+- As built (N2-02, `paper/engine/tests.rs`, `FakeApi` behind `ReadOnlyClient` +
+  `FakeClock`; no `FakeReadOnly` was needed): `market_buy_fills_at_ask_and_sell_at_bid`,
+  `marketable_limit_fills_at_once_at_the_ask_not_the_limit`,
+  `resting_limit_fills_on_a_later_poll_that_crosses`,
+  `resting_buys_recheck_cash_at_fill_and_cash_never_goes_negative`,
+  `day_orders_expire_at_1600_new_york_across_dst`,
+  `day_order_expires_after_the_close_and_gtc_stays_open`,
+  `fractional_only_when_the_instrument_is_fractionable`,
+  `no_snapshot_means_rejected_no_live_price`,
+  `paper_token_is_single_use_and_expires_after_60_seconds`,
+  `n_rules_hook_sees_paper_state_and_a_cool_off_keeps_the_token`,
+  `shapes_practice_cant_hold_are_blocked`,
+  `selling_more_than_you_own_is_blocked_at_preview_counting_the_batch`,
+  `preview_entries_are_local_estimates_and_the_dialog_copy_is_exact`,
+  `cancel_only_open_orders_and_list_fills_pages`, `reset_drops_tokens_and_clears_holdings`,
+  `starting_cash_is_whole_dollars_in_range`,
+  `practice_portfolio_values_holdings_at_a_fresh_snapshot`; commands in
+  `commands/paper/tests.rs` (SAFETY.md §9.3); `guided/health.rs`
+  `practice_plan_health_comes_from_the_paper_account`; `pollers/quotes.rs`
+  `paper_owner_is_a_reserved_background_owner`. The N-rules item stays N3-02 (N2-02 calls
+  a no-op `GuidedRules` hook). Decisions: no cash is reserved for resting BUYs (cash is
+  re-checked at fill; a fill that no longer fits is `rejected`); DAY orders expire at the
+  next 16:00 New York on a weekday, market holidays not skipped; resting orders fill on
+  any polled quote that crosses, whatever the session.
 - Manual (mock smoke, N2): Practice → buy $1,000 of AAPL → "Practice order filled at
   {ask}"; the mock log shows **no** `POST …/orders` or `/orders/preview`; `{"prices":
   "ramp_down"}` → a resting practice limit sell fills when the bid crosses.
+- As built (N2-03), the mock smoke headless: `src-tauri/src/testing/paper_mock_smoke.rs`
+  `paper_mock_smoke_full_cycle_calls_no_order_endpoint` (`#[ignore]`; run `pnpm mock`, then
+  `cd src-tauri && cargo test paper_mock_smoke -- --ignored`; `INVESTPRO_MOCK_URL`
+  overrides `http://localhost:4011` and must be localhost). The real `PaperEngine` over the
+  real `HttpClient` against the mock: market buy 4 AAPL fills at the mock ask (210.14),
+  market sell 2 at the bid (210.10), a limit sell 2 at 215 rests, `POST /__mock/price`
+  215.50 then a polled snapshot fills it; cash ends at 10,010.60. Every request is recorded
+  at the `ClearStreetApi` boundary (all GETs, none to an `/orders` path, no
+  `send_json`), and the mock's own order books for both seeded accounts have the same
+  number of orders before and after. The Phase N2 "zero calls to order endpoints" is
+  covered by this smoke plus `n9_paper_cycle_makes_only_get_requests` (always run, fake).
+  Not automated: the app-level clicks (there is no practice order ticket until N3's
+  Guided trade flow) and Prism's own request log.
 
 ### 7.4 Golden-set evals (40 pre-trade scenarios, CI, against the fake)
 

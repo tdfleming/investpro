@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::trading;
+use crate::checked;
 use crate::clearstreet::models::{OrderType, Side};
 use crate::clearstreet::{ClearStreetApi, Envelope};
 use crate::db::{self, AuditAction, Db, UnknownOrder, UnknownState};
@@ -264,7 +265,14 @@ fn priced_at_limit(t: OrderType) -> bool {
 }
 
 /// UI_SPEC §6.3 "Submit batch". Lines come from the stored requests (what is sent).
-pub fn submit_dialog_copy(account: SelectedAccount, orders: &[&StoredOrder]) -> SubmitDialogCopy {
+///
+/// The amounts come from ClearStreet's preview, so the sums are checked: an overflow is
+/// `validation` "That amount is too large." (the submit stops before the dialog; nothing
+/// is sent), never a panic.
+pub fn submit_dialog_copy(
+    account: SelectedAccount,
+    orders: &[&StoredOrder],
+) -> Result<SubmitDialogCopy, AppError> {
     let n = orders.len();
     let plural = if n == 1 { "" } else { "s" };
     let mut net = Decimal::ZERO;
@@ -272,12 +280,12 @@ pub fn submit_dialog_copy(account: SelectedAccount, orders: &[&StoredOrder]) -> 
     let mut bp_change = Decimal::ZERO;
     for o in orders {
         if let PreviewOutcome::Ready(f) = &o.outcome {
-            match o.request.side {
-                Side::Sell => net -= f.net_amount.abs(),
-                _ => net += f.net_amount.abs(),
-            }
+            net = match o.request.side {
+                Side::Sell => checked::sub(net, f.net_amount.abs())?,
+                _ => checked::add(net, f.net_amount.abs())?,
+            };
             bp.get_or_insert(f.buying_power_before);
-            bp_change += f.buying_power_change;
+            bp_change = checked::add(bp_change, f.buying_power_change)?;
         }
     }
     let estimate = if net.is_sign_negative() && !net.is_zero() {
@@ -287,7 +295,7 @@ pub fn submit_dialog_copy(account: SelectedAccount, orders: &[&StoredOrder]) -> 
     };
     let bp_after = format!(
         "BP after  {}",
-        fmt_money(bp.unwrap_or_default() + bp_change)
+        fmt_money(checked::add(bp.unwrap_or_default(), bp_change)?)
     );
     let limit = orders
         .iter()
@@ -301,7 +309,7 @@ pub fn submit_dialog_copy(account: SelectedAccount, orders: &[&StoredOrder]) -> 
         "Assumes a full fill at the limit price (market orders: the current price)."
     };
     let lines: Vec<&str> = orders.iter().map(|o| o.dialog_line.as_str()).collect();
-    SubmitDialogCopy {
+    Ok(SubmitDialogCopy {
         title: format!("Send {n} live order{plural}?"),
         message: format!(
             "Account {}\n\n{}\n\n{estimate}\n{bp_after}\n\n{assumption} Not a guarantee of fill or final cost. Real money.",
@@ -310,7 +318,7 @@ pub fn submit_dialog_copy(account: SelectedAccount, orders: &[&StoredOrder]) -> 
         ),
         safe_label: SAFE_LABEL.to_string(),
         confirm_label: format!("Send {n} order{plural}"),
-    }
+    })
 }
 
 /// Starts reconciliation for unknown orders already written to `unknown_orders`.
@@ -411,7 +419,15 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
         return Err(AppError::blocked(MSG_NOTHING_READY));
     }
     // 4. S-4: native dialog, raised from Rust on a blocking thread.
-    let copy = submit_dialog_copy(deps.account, &ready);
+    let copy = match submit_dialog_copy(deps.account, &ready) {
+        Ok(copy) => copy,
+        Err(e) => {
+            // M1: an estimate too large to add up; nothing was sent and the token stays
+            // usable until it expires (like the safe button).
+            deps.previews.cancel_submit(token);
+            return Err(e);
+        }
+    };
     let dialog = deps.dialog.clone();
     let shown = copy.clone();
     let confirmed = tokio::task::spawn_blocking(move || {
@@ -1492,7 +1508,7 @@ mod tests {
         let res = h.preview(&[sell]).await;
         let b = peek(&h, &res.token);
         let orders: Vec<&StoredOrder> = b.orders.iter().collect();
-        let copy = submit_dialog_copy(MARGIN, &orders);
+        let copy = submit_dialog_copy(MARGIN, &orders).expect("copy");
         assert_eq!(copy.title, "Send 1 live order?");
         assert_eq!(copy.confirm_label, "Send 1 order");
         assert_eq!(copy.safe_label, "Cancel");
@@ -1507,5 +1523,31 @@ mod tests {
             copy.message
         );
         assert!(copy.message.ends_with("Assumes a full fill at the current price. Not a guarantee of fill or final cost. Real money."));
+    }
+
+    /// M1: preview amounts (from ClearStreet) whose sum overflows are a validation error
+    /// from the dialog copy, never a panic; `submit_batch` returns it before any dialog
+    /// and sends nothing.
+    #[tokio::test]
+    async fn m1_dialog_estimate_that_overflows_is_an_error_not_a_panic() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h
+            .preview(&[
+                draft("d1", "AAPL", "1", "150"),
+                draft("d2", "AAPL", "1", "150"),
+            ])
+            .await;
+        let mut b = peek(&h, &res.token);
+        for o in &mut b.orders {
+            if let PreviewOutcome::Ready(f) = &mut o.outcome {
+                f.net_amount = Decimal::MAX;
+                f.buying_power_change = Decimal::MAX;
+            }
+        }
+        let orders: Vec<&StoredOrder> = b.orders.iter().collect();
+        let err = submit_dialog_copy(MARGIN, &orders).expect_err("overflow");
+        assert_eq!(err.kind, ErrorKind::Validation);
+        assert_eq!(err.message, checked::MSG_TOO_LARGE);
+        assert!(h.api.submits().is_empty(), "nothing sent");
     }
 }
