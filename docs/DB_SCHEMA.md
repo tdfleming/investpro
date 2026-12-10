@@ -144,15 +144,15 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
   `pending_send`/`checking`/`not_found` are never pruned.
 - `option_instructions`: keep 1 year.
 
-## Novice redesign migrations: planned (N-phases)
+## Novice redesign migrations (N-phases)
 
-**Status: planned.** Not applied yet; each file lands with the phase in brackets
-(`TASKS.md` § Novice redesign). Numbering continues from `0002`; `PRAGMA user_version`
-follows the file number as today. Same rules: TEXT timestamps (RFC 3339 UTC), TEXT
-decimal strings for money/quantity/percent, INTEGER 0/1 booleans, nothing secret (the
-Anthropic key is never stored here either, SAFETY.md C-1).
+**Status: `0003` as built (N1-02, `user_version` = 3); `0004`–`0007` planned.** Each file
+lands with the phase in brackets (`TASKS.md` § Novice redesign). Numbering continues from
+`0002`; `PRAGMA user_version` follows the file number as today. Same rules: TEXT
+timestamps (RFC 3339 UTC), TEXT decimal strings for money/quantity/percent, INTEGER 0/1
+booleans, nothing secret (the Anthropic key is never stored here either, SAFETY.md C-1).
 
-### `0003_guided_foundations.sql` (N1)
+### `0003_guided_foundations.sql` (N1): as built (N1-02)
 
 ```sql
 -- One row: the "About you" answers (UI_SPEC §10.2). Not an account; no personal identity.
@@ -191,6 +191,22 @@ all N-phases: `'mode_change'` (any mode/money change; `summary` "guided/practice
 guided/real"), `'guided_ack'` (the N-5 acknowledgment dialog: outcome `ok`/`declined`),
 `'coach_key_set'`, `'coach_key_forgotten'`, `'paper_reset'`. Paper orders are not audited
 here (no real money; they are in `paper_orders`).
+
+As built: the rebuild also carries the `AUTOINCREMENT` high-water mark (`sqlite_sequence`)
+over to the new table, so an id is never reused even if the highest one was missing from
+the table. `db::AuditAction` gained `ModeChange`, `GuidedAck`, `CoachKeySet`,
+`CoachKeyForgotten`, `PaperReset`. `db.rs` behaviour (functions listed under § Rust API):
+- `save_investor_profile` upserts the single `id = 1` row; `risk_score` outside 0–100 is
+  refused before the write.
+- `save_plan_draft` replaces the current draft **in place** (same `version`, `created_at`
+  = now) or, without one, inserts `MAX(version) + 1`. `accept_plan_version` runs in one
+  transaction (accepted → `superseded`, draft → `accepted` + `accepted_at`); a version
+  that isn't the draft is `blocked` and nothing changes. A superseded row keeps its
+  `accepted_at`.
+- `upsert_daily_closes` writes a batch in one transaction; an existing `last_trade` row is
+  never replaced (a `previous_close` row may be). `close` is `Decimal::to_string()` (scale
+  kept). `prune_daily_closes(today)` deletes `date < today − 400 days`; `db::prune` at
+  startup calls it with the UTC date.
 
 New `kv` keys: `mode_state` (`{"mode":"guided","money":"practice","lastGuidedMoney":"practice","proUnlockedAt":null}`),
 `pro_check_passed_at` (RFC 3339), `daily_closes_last_run` (YYYY-MM-DD).
@@ -354,7 +370,7 @@ CREATE TABLE lesson_progress (
 - `plan_versions`, `journal_entries`, `investor_profile`, `lesson_progress`: kept.
 - `coach_cache`: rows past `expires_at` deleted at startup (`db::prune`).
 - `coach_usage`: kept 24 months.
-- `daily_closes`: 400 days.
+- `daily_closes`: 400 days (as built, N1-02: `db::prune` at startup, `prune_daily_closes`).
 - Paper tables: until reset.
 
 ### Where the new non-SQLite data lives (planned)
@@ -412,4 +428,22 @@ pub fn audit_outcome(db: &Db, id: i64, outcome: &str, request_id: Option<&str>,
 pub fn kv_get(db: &Db, key: &str) -> Result<Option<String>, AppError>;
 pub fn kv_set(db: &Db, key: &str, value: &str) -> Result<(), AppError>;
 pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError>;
+
+// 0003 (N1-02). Rows: InvestorProfileRow { profile_json, risk_score: u8, updated_at },
+// PlanVersionRow { version: i64, status: PlanStatus, plan_json, source: PlanSource,
+// created_at, accepted_at }, CurrentPlans { accepted, draft },
+// DailyClose { instrument_id, date: NaiveDate, close: Decimal, source: CloseSource, recorded_at }.
+pub fn get_investor_profile(db: &Db) -> Result<Option<InvestorProfileRow>, AppError>;
+pub fn save_investor_profile(db: &Db, row: &InvestorProfileRow) -> Result<(), AppError>;
+pub fn save_plan_draft(db: &Db, plan_json: &str, source: PlanSource,
+                       now: DateTime<Utc>) -> Result<PlanVersionRow, AppError>;
+pub fn accept_plan_version(db: &Db, version: i64, now: DateTime<Utc>) -> Result<PlanVersionRow, AppError>;
+pub fn get_plan_version(db: &Db, version: i64) -> Result<Option<PlanVersionRow>, AppError>;
+pub fn get_current_plans(db: &Db) -> Result<CurrentPlans, AppError>;
+pub fn list_plan_versions(db: &Db) -> Result<Vec<PlanVersionRow>, AppError>; // newest first
+pub const DAILY_CLOSE_RETENTION_DAYS: i64 = 400;
+pub fn upsert_daily_closes(db: &Db, rows: &[DailyClose]) -> Result<usize, AppError>; // all or none
+pub fn get_daily_closes(db: &Db, instrument_id: &str, from: NaiveDate,
+                        to: NaiveDate) -> Result<Vec<DailyClose>, AppError>; // inclusive, oldest first
+pub fn prune_daily_closes(db: &Db, today: NaiveDate) -> Result<usize, AppError>;
 ```
