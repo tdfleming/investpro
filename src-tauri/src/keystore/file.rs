@@ -149,8 +149,12 @@ impl EncryptedFile {
 
         let bytes = std::fs::read(&self.path)
             .map_err(|e| AppError::internal_with_cause("Couldn't read the key file. Restart the app; if it persists, forget the key and paste it again.", e))?;
-        let file: FileFormat = serde_json::from_slice(&bytes)
-            .map_err(|e| AppError::internal_with_cause("The key file is damaged.", e))?;
+        let file: FileFormat = serde_json::from_slice(&bytes).map_err(|e| {
+            AppError::internal_with_cause(
+                "The key file is damaged. Forget the key and paste it again.",
+                e,
+            )
+        })?;
         if file.v != 1 {
             return Err(AppError::internal_with_cause(
                 "This key file was made by a different version of InvestPro. Forget the key and paste it again.",
@@ -158,13 +162,14 @@ impl EncryptedFile {
             ));
         }
         let decode = |s: &str| {
-            B64.decode(s)
-                .map_err(|_| AppError::internal("The key file is damaged."))
+            B64.decode(s).map_err(|_| {
+                AppError::internal("The key file is damaged. Forget the key and paste it again.")
+            })
         };
         let salt = decode(&file.salt)?;
-        let nonce: [u8; 24] = decode(&file.nonce)?
-            .try_into()
-            .map_err(|_| AppError::internal("The key file is damaged."))?;
+        let nonce: [u8; 24] = decode(&file.nonce)?.try_into().map_err(|_| {
+            AppError::internal("The key file is damaged. Forget the key and paste it again.")
+        })?;
         let ciphertext = decode(&file.ciphertext)?;
 
         let derived = self.derive(passphrase.expose_secret(), &salt)?;
@@ -173,8 +178,11 @@ impl EncryptedFile {
             Ok(plain) => {
                 let plain = Zeroizing::new(plain);
                 *self.lock()? = Lockout::default();
-                let key = String::from_utf8(plain.to_vec())
-                    .map_err(|_| AppError::internal("The key file is damaged."))?;
+                let key = String::from_utf8(plain.to_vec()).map_err(|_| {
+                    AppError::internal(
+                        "The key file is damaged. Forget the key and paste it again.",
+                    )
+                })?;
                 Ok(SecretString::from(key))
             }
             Err(_) => {

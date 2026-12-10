@@ -846,20 +846,21 @@ Step 2, `Every order is previewed first`:
   never sends anything.
 - Only the orders in the preview can be submitted, and a preview lasts 60 seconds. If
   you change the batch, or the account or connection changes, preview again.
-- Short sales are checked before the preview: selling short is allowed only for
-  easy-to-borrow stocks in a margin account, and writing options is blocked.
+- Short sales are checked before the preview: selling short is allowed only in a margin
+  account, for easy-to-borrow stocks that aren't restricted from shorting, and writing
+  options is blocked.
 
 Step 3, `You confirm every action in a system dialog`:
 - Submit, replace, cancel, cancel all and option instructions each open a system dialog
   that lists exactly what will be sent. Nothing goes to ClearStreet until you press the
-  confirm button, for example “Send 2 order(s)” or “Cancel order”. Any other choice
+  confirm button, for example “Send 2 orders” or “Cancel order”. Any other choice
   sends nothing.
 - No keyboard shortcut submits an order, turns on live trading or cancels all. Omni
   suggestions only fill in the ticket or open a screen; they go through the same preview
   and confirmation.
 - Order changes are never retried automatically. If ClearStreet's answer doesn't arrive,
-  the order is marked UNKNOWN and InvestPro checks with ClearStreet; you decide whether
-  to send it again.
+  InvestPro says so and checks the order's status with ClearStreet (unconfirmed new
+  orders show as UNKNOWN); you decide what to do next.
 
 Step 4, `Cancel all is your kill switch` (picture: Cancel all (n)):
 - Cancel all (n) in the top bar cancels every open order in the selected account; n is
@@ -911,7 +912,7 @@ loss colours for everything else (`errorTone`). `cancelled_by_user` is normally 
 | `cancelled_by_user` | safe button in a native dialog | "Cancelled. Nothing was sent." |
 | `outcome_unknown` | a cancel / replace / cancel-all timed out or failed after leaving the app | with the read-back: "ClearStreet didn't confirm the {cancel\|replace}. The order now shows as {STATUS}. Nothing was retried. Check the order list for the final status." Cancel all: "… {n} order(s) still show as open. …". Read-back failed: "ClearStreet didn't confirm the {what}, and the order couldn't be read back. Nothing was retried. Check the order list for the final status before you act on it again." Default: "ClearStreet didn't confirm in time, so it may or may not have gone through. Nothing was retried. Check the order list before you act on it again." (Batch submits report unknown orders in the result, §5.4; instructions use the §5.7 UNKNOWN text.) |
 | `not_connected` | no key loaded | "Connect your ClearStreet account first." |
-| `internal` | a bug or local failure | a specific sentence when the user can act ("Couldn't use the system keychain. Check it's unlocked and try again.", "The key file is damaged.", "Local database error. Restart the app; if it persists, report it."); a replace ClearStreet accepted but whose answer and read-back both failed: "ClearStreet accepted the replace, but the order couldn't be read back. Check the order list for its status. Don't replace it again until it shows there."; otherwise "Something went wrong inside InvestPro. This is a bug; please report it." (also the UI fallback for unknown kinds) |
+| `internal` | a bug or local failure | a specific sentence when the user can act ("Couldn't use the system keychain. Check it's unlocked and try again.", "The key file is damaged. Forget the key and paste it again.", "Local database error. Restart the app; if it persists, report it."); a replace ClearStreet accepted but whose answer and read-back both failed: "ClearStreet accepted the replace, but the order couldn't be read back. Check the order list for its status. Don't replace it again until it shows there."; otherwise "Something went wrong inside InvestPro. This is a bug; please report it." (also the UI fallback for unknown kinds) |
 
 ---
 

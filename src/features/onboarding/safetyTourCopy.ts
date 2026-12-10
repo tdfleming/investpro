@@ -34,16 +34,16 @@ export const TOUR_STEPS: readonly TourStep[] = [
     paragraphs: [
       "Add orders to the ticket and press Preview batch. ClearStreet checks them and InvestPro shows the estimated cost or proceeds and your buying power after. Preview never sends anything.",
       "Only the orders in the preview can be submitted, and a preview lasts 60 seconds. If you change the batch, or the account or connection changes, preview again.",
-      "Short sales are checked before the preview: selling short is allowed only for easy-to-borrow stocks in a margin account, and writing options is blocked.",
+      "Short sales are checked before the preview: selling short is allowed only in a margin account, for easy-to-borrow stocks that aren't restricted from shorting, and writing options is blocked.",
     ],
   },
   {
     title: "You confirm every action in a system dialog",
     visual: null,
     paragraphs: [
-      "Submit, replace, cancel, cancel all and option instructions each open a system dialog that lists exactly what will be sent. Nothing goes to ClearStreet until you press the confirm button, for example “Send 2 order(s)” or “Cancel order”. Any other choice sends nothing.",
+      "Submit, replace, cancel, cancel all and option instructions each open a system dialog that lists exactly what will be sent. Nothing goes to ClearStreet until you press the confirm button, for example “Send 2 orders” or “Cancel order”. Any other choice sends nothing.",
       "No keyboard shortcut submits an order, turns on live trading or cancels all. Omni suggestions only fill in the ticket or open a screen; they go through the same preview and confirmation.",
-      "Order changes are never retried automatically. If ClearStreet's answer doesn't arrive, the order is marked UNKNOWN and InvestPro checks with ClearStreet; you decide whether to send it again.",
+      "Order changes are never retried automatically. If ClearStreet's answer doesn't arrive, InvestPro says so and checks the order's status with ClearStreet (unconfirmed new orders show as UNKNOWN); you decide what to do next.",
     ],
   },
   {
