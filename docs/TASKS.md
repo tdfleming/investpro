@@ -666,3 +666,360 @@ command also adds its UI_SPEC section and IPC.md entry in the same change.
 - **Done.** UI_SPEC §6.3 now says "Review instruction…"; §5.4 Sell background is
   `--loss-soft`; PLAN §11 `/v1/clock` → market hours only; PLAN §5 lists economic events
   for the Markets screen.
+
+---
+
+## Novice redesign (N-phases)
+
+Approved 2026-12-10 (`NOVICE_REDESIGN.md`, decisions D-N1…D-N7; roadmap `PLAN.md` §9).
+Contracts: `SAFETY.md` §9 (N-rules, C-rules and their named tests), `IPC.md` § Novice
+redesign, `DB_SCHEMA.md` 0003–0007, `UI_SPEC.md` §10, `TESTING.md` §7. Every task: read
+those sections first; build commands and events exactly as named; when a task finishes,
+mark the matching IPC.md / DB_SCHEMA.md / UI_SPEC.md / SAFETY.md text "as built" (drop
+"planned") in the same change. Open questions (OQ-1…OQ-12, `NOVICE_REDESIGN.md` §9.1)
+use their recommended default unless the user has decided otherwise; say which you used.
+N1–N3 use no AI. No task may call `api.anthropic.com` or place a live order (CLAUDE.md
+rule 8; TESTING.md §7).
+
+### Phase N1: Foundations
+
+#### N1-01 Fix the option chain expiry picker
+- **Depends on**: —
+- **Read**: UI_SPEC §3, §5.6 "Expiry picker: fix target", §7 `Segmented`
+- **Files**: `src/features/options/ChainPage.tsx` (the `overflow-x-auto` wrapper around
+  `<Segmented ariaLabel="Expiry" …>`), `src/components/Segmented.tsx` only if a prop is
+  needed (e.g. `nowrap` labels), `src/features/options/ChainPage.test.tsx`
+- **Steps**: on `/options/:underlyingId` the expiry picker at the top is too short
+  vertically and the date text is clipped (the 28 px `size="sm"` group sits in an
+  `overflow-x-auto` box whose horizontal scrollbar is drawn over it). Make it a 40 px form
+  control (`size="md"`), labels `white-space: nowrap`, wrapper `flex: none` with
+  `padding-bottom: 8px` and `scrollbar-gutter: stable`.
+- **Done when**: at 1280 × 800 and 1440 × 900, with 1 and with 20+ expiries (mock: add
+  expiries with `/__mock/expiring-option … "expiry"`), every date label ("Jan 15, 2027") is
+  fully visible, the group is 40 px tall, the scrollbar (Windows; macOS with "Show scroll
+  bars: Always") doesn't overlap the buttons; keyboard selection and `aria-pressed`
+  unchanged; a vitest asserts the picker uses `size="md"` and the wrapper classes; UI_SPEC
+  §5.6 fix-target paragraph changed to "As built (N1-01)".
+
+#### N1-02 Database: migration 0003
+- **Depends on**: —
+- **Read**: DB_SCHEMA § `0003_guided_foundations.sql`
+- **Files**: `src-tauri/migrations/0003_guided_foundations.sql`, `src-tauri/src/db.rs`
+- **Done when**: tables `investor_profile`, `plan_versions`, `daily_closes` exist;
+  `audit_log` rebuilt with the new actions and every old row/id kept (test with rows
+  inserted under version 2); `db.rs` functions for profile get/save, plan versions
+  (save draft, accept = one transaction that supersedes the old one, list), daily closes
+  (upsert without overwriting `last_trade`, range read, prune 400 days), each with an
+  in-memory test; `user_version` = 3.
+
+#### N1-03 Mode state and N-8
+- **Depends on**: N1-02
+- **Read**: SAFETY §9.1, N-8; IPC `commands/mode.rs`; UI_SPEC §10.11
+- **Files**: `src-tauri/src/mode.rs`, `src-tauri/src/commands/mode.rs`,
+  `src-tauri/resources/pro_check.json`, `src-tauri/src/state.rs`, `lib.rs`,
+  `capabilities/main.json`, `safety/` (token drop with reason `mode_changed`),
+  `src/lib/ipc.ts`, `src/lib/types.ts`
+- **Done when**: `mode_get`, `mode_set_pro`, `mode_set_guided`, `mode_set_money`,
+  `mode_pro_check_questions`, `mode_pro_check_submit` work as in IPC.md; native dialogs use
+  the exact UI_SPEC §10.11 copy; every change forces live trading off, drops preview
+  tokens, audits `mode_change`, emits `mode-changed`; first run is guided + practice;
+  every N-8 test in SAFETY §9.3 passes.
+
+#### N1-04 Profile, plan and plan health (rules only)
+- **Depends on**: N1-02
+- **Read**: SAFETY §9.1 (bounds); IPC `commands/profile.rs`, `commands/plan.rs`,
+  `PlanHealth`, event `plan-health`; UI_SPEC §10.2 (template table), §10.3 (reasons)
+- **Files**: `src-tauri/src/guided/plan.rs`, `src-tauri/src/guided/health.rs`,
+  `src-tauri/src/commands/profile.rs`, `src-tauri/src/commands/plan.rs`,
+  `src-tauri/resources/risk_questions.json`, `pollers/portfolio.rs` (emit `plan-health`
+  on change), `src/lib/ipc.ts`
+- **Done when**: all `profile_*` / `plan_*` commands exist; bounds enforced in Rust with
+  `details` keys; `plan_template` follows the UI_SPEC table; `plan_health` covers every
+  `PlanHealthReason.kind` that has data (unit test per kind, Decimal maths, core funds
+  from the broad-fund list); `plan-health` is emitted only on change.
+
+#### N1-05 Static content: glossary and broad-fund list
+- **Depends on**: —
+- **Read**: UI_SPEC §10.16; IPC `learn_glossary`, `guided_broad_funds`; NOVICE_REDESIGN
+  §8 (no fund data in the API), OQ-4
+- **Files**: `src-tauri/resources/glossary.json`, `src-tauri/resources/broad_funds.json`
+  (draft list for the user to review), `src-tauri/src/learn.rs`,
+  `src-tauri/src/commands/learn.rs`, `src-tauri/src/commands/guided.rs` (broad funds only),
+  `src/components/Term.tsx`
+- **Done when**: the 25 first-set terms load; `Term` shows the definition on hover and
+  focus, Esc closes, screen readers get it; the broad-fund list resolves instrument ids
+  (unknown symbols listed in the log, not an error); the user has reviewed both files
+  (say so in the report, or list them as awaiting review).
+
+#### N1-06 Daily closes recorder
+- **Depends on**: N1-02
+- **Read**: NOVICE_REDESIGN §8 (snapshot, not the deprecated `daily-summary`); DB_SCHEMA
+  0003 recorder notes; IPC `get_daily_closes`
+- **Files**: `src-tauri/src/history.rs`, `src-tauri/src/commands/history.rs`
+- **Done when**: after 16:15 ET (or at the next start) one chunked snapshot read records
+  `last_trade.price` per instrument for `ohlv_date` and back-fills the previous day from
+  `previous_close`; holidays skipped via market hours; tests with FakeClock across DST and
+  a holiday; read-only (no `send_json`).
+
+#### N1-07 Guided shell, navigation and Settings → Mode
+- **Depends on**: N1-03
+- **Read**: UI_SPEC §10.1 (mode chip, REAL MONEY chip), §10.3 (nav, routes), §10.11
+- **Files**: `src/features/shell/*`, `src/App.tsx` (routes), `src/features/settings/ModeCard.tsx`,
+  `src/features/settings/ProCheck.tsx`, `src/lib/keyboard.ts`
+- **Done when**: Guided nav and routes as specified (Pro routes redirect to `/today` and
+  vice versa); `mode-changed` swaps navigation; ⌘1…⌘7 follow the Guided order; Settings →
+  Mode and the Pro check work against Rust; Pro mode looks and behaves exactly like 0.1.2
+  (existing tests still pass unchanged).
+
+#### N1-08 First run and the plan screen
+- **Depends on**: N1-04, N1-07
+- **Read**: UI_SPEC §10.2
+- **Files**: `src/features/welcome/*`, `src/features/plan/*`
+- **Done when**: `/welcome` runs the 4 steps with exact copy; "Skip for now" leads to
+  Today with the "Finish your plan" card; `/plan` edits, saves drafts, accepts and lists
+  versions; field errors from Rust land on their fields. Step 4 (practice or real) lands
+  with N2-03; until then the flow ends after step 3.
+
+#### N1-09 Today screen (no AI)
+- **Depends on**: N1-04, N1-05, N1-07
+- **Read**: UI_SPEC §10.3
+- **Files**: `src/features/today/*`
+- **Done when**: health card, needs-attention list, plain-language holdings table and
+  the plan card render from `plan_health` / positions with all four data states; reasons
+  phrased exactly; the coach brief card shows the "Set up the coach" state only.
+  **Phase N1 done when**: a new user sets a plan and sees plan health without any AI.
+
+### Phase N2: Practice
+
+#### N2-01 Read-only API and the paper ledger
+- **Depends on**: N1-02
+- **Read**: SAFETY N-9, C-3; TESTING §7.1 (`ReadOnlyApi`), §7.3; DB_SCHEMA 0004
+- **Files**: `src-tauri/src/clearstreet/read_only.rs`, `src-tauri/migrations/0004_paper.sql`,
+  `src-tauri/src/paper/{mod,ledger,fills}.rs`, `db.rs`
+- **Done when**: `ReadOnlyApi` exists with only `get_json` + `screener_search`; paper
+  ledger buys/sells/fills/reset in single transactions with Decimal; `paper/` imports only
+  `ReadOnlyApi`; `n9_paper_never_references_trading_guard` and
+  `n9_paper_cycle_makes_only_get_requests` pass.
+
+#### N2-02 Paper commands and fill engine
+- **Depends on**: N2-01, N1-03
+- **Read**: IPC `commands/paper.rs`, `paper-update`; UI_SPEC §10.11 "Practice order",
+  "Reset practice account"
+- **Files**: `src-tauri/src/commands/paper.rs`, `src-tauri/src/paper/engine.rs`,
+  `pollers/` (quote owner `"paper"` for resting orders), `lib.rs`, `capabilities/main.json`
+- **Done when**: every `paper_*` command works as specified (separate token map from
+  `submit_batch`, 60 s single use; V-rules applied; N-rules hook ready for N3); resting
+  limits fill on a crossing quote poll; DAY orders expire 16:00 ET; `paper-update`
+  emitted; `n9_paper_submit_raises_practice_dialog_without_live_trading` passes; TESTING
+  §7.3 tests pass.
+
+#### N2-03 Practice UI
+- **Depends on**: N2-02, N1-08
+- **Read**: UI_SPEC §10.1 (tokens, PRACTICE badge, frame), §10.7, §10.2 step 4
+- **Files**: `src/styles/tokens.css` (+ `--practice*`), `src/styles/global.css` (`@theme`),
+  `src/styles/contrast.test.ts`, `src/components/PracticeBadge.tsx`,
+  `src/features/practice/*`, `src/features/welcome/*` (step 4)
+- **Done when**: the badge and frame show everywhere money is `practice` (vitest); the live
+  toggle is hidden in practice; `/practice` shows tiles, orders, fills, reset; contrast
+  rows added and passing; mock smoke in TESTING §7.3 done (mock log: no order endpoints).
+  **Phase N2 done when**: a full buy/sell cycle works in practice on live (mock) quotes
+  with zero calls to order endpoints (tested).
+
+### Phase N3: Guided trade and rules
+
+#### N3-01 Guided rules (pure)
+- **Depends on**: N1-04
+- **Read**: SAFETY §9.1–§9.3
+- **Files**: `src-tauri/src/guided/rules.rs`, `src-tauri/src/guided/mod.rs`
+- **Done when**: `guided::rules::check(ctx, drafts)` implements N-1…N-7 with the exact
+  reason codes and messages; every N-1…N-7 test named in SAFETY §9.3 exists and passes
+  (pure inputs, FakeClock); PDT constants in one place (OQ-8).
+
+#### N3-02 Wire the rules into the gate and practice
+- **Depends on**: N3-01, N2-02
+- **Read**: SAFETY N-5, N-6, N-1 (replace), N-4 (instructions); IPC "Changes to existing
+  contracts"; UI_SPEC §10.11 "Go above your plan's limit?"
+- **Files**: `src-tauri/src/safety/{preview,submit,replace,instruction}.rs`,
+  `src-tauri/src/paper/engine.rs`, `src-tauri/src/types.rs` (`GuidedPreviewInfo`)
+- **Done when**: in Guided mode `preview_batch` and `paper_preview` run the rules from
+  fresh data; `PreviewResult.guided` carries `coolOffUntil` / `acknowledge` / warnings;
+  `submit_batch` / `paper_submit` raise the acknowledgment dialog first and refuse before
+  the cool-off; `preview_replace` and `submit_option_instruction` refuse in Guided; Pro mode
+  is byte-for-byte unchanged (all existing S-tests pass untouched, plus
+  `n1_pro_mode_unchanged_allows_stop_order`, `n4_pro_mode_instruction_unchanged`).
+
+#### N3-03 Guided order plan and pre-trade facts
+- **Depends on**: N3-01
+- **Read**: SAFETY §9.2 "Guided trade conversion", "Pre-trade facts"; IPC
+  `guided_plan_order`, `GuidedOrderPlan`, `PretradeFact`
+- **Files**: `src-tauri/src/guided/{convert,facts}.rs`, `src-tauri/src/commands/guided.rs`
+- **Done when**: dollars → quantity and the protected limit follow the spec (Decimal,
+  round down, tick); facts computed for every kind with tests named in SAFETY §9.3
+  (conversion + facts); plans kept in memory 10 min; sends nothing.
+
+#### N3-04 Journal
+- **Depends on**: N3-02, N3-03
+- **Read**: DB_SCHEMA 0005; IPC `commands/journal.rs`
+- **Files**: `src-tauri/migrations/0005_journal.sql`, `db.rs`, `src-tauri/src/guided/journal.rs`,
+  `src-tauri/src/commands/journal.rs`, `safety/submit.rs` and `paper/engine.rs` (write the
+  entry after the dialog is confirmed, before the request)
+- **Done when**: a Guided submit (real or practice) writes one trade entry linked to its
+  client/paper ids; outcomes follow the submit result and reconciliation; `journal_update`
+  can't change reason/facts/prices; tests for each.
+
+#### N3-05 Guided trade and Journal screens
+- **Depends on**: N3-02, N3-03, N3-04, N2-03
+- **Read**: UI_SPEC §10.6, §10.8 (without the coach parts)
+- **Files**: `src/features/trade/*`, `src/features/journal/*`
+- **Done when**: the 6-step stepper works for buy and sell in practice and real (mock),
+  with exact copy, blocks, gauge, cool-off countdown, acknowledgment, results; the coach
+  check step shows Rust facts with "Coach unavailable. These checks still apply." until N5;
+  Journal lists, filters, expands and saves reflections; keyboard-only run passes.
+
+#### N3-06 Phase N3 checks
+- **Depends on**: N3-05
+- **Done when**: mock smoke: a Guided practice buy and a Guided real buy (mock) both reach
+  their native dialogs and send exactly what was previewed; SELL beyond holdings, an
+  option, an OTC symbol and a buy over the ceiling are blocked with the exact messages; the
+  user does one tiny Guided real order by hand (limit far from the market, then cancel),
+  as in SAFETY §8's live checks. **Phase N3 done when** every N-test passes.
+
+### Phase N4: Coach engine
+
+#### N4-01 Anthropic client, fake and mock endpoint
+- **Depends on**: —
+- **Read**: SAFETY C-1, C-2, C-9; PLAN §3 (external services, price table); TESTING §7.1,
+  §7.2
+- **Files**: `src-tauri/src/coach/{mod,api,client,sse}.rs`, `src-tauri/src/config.rs`
+  (fixed coach base URL per profile), `src-tauri/src/logging.rs` (`x-api-key`, `sk-ant-`),
+  `src-tauri/src/testing/fake_anthropic.rs`, `mock/coach.mjs`, `mock/coach.test.mjs`,
+  `mock/stateful.mjs` (route `/coach/*`), `mock/README.md`
+- **Done when**: `AnthropicApi` with reqwest (no new crate, no reqwest feature change):
+  headers, `fallbacks: "default"`, SSE from `Response::chunk()`, timeouts (60 s, stream
+  idle 30 s, total 5 min), retry rule (≤ 2, before any byte); `stop_reason` handling; the
+  C-1, C-2, C-9 tests pass; `node --test mock/` passes the coach scenarios.
+
+#### N4-02 Key, consent, settings and spend
+- **Depends on**: N4-01
+- **Read**: SAFETY C-1, C-10; IPC `coach_status` … `coach_usage`; DB_SCHEMA 0006; OQ-3, OQ-7
+- **Files**: `src-tauri/migrations/0006_coach.sql`, `db.rs`, `src-tauri/src/keystore/*`
+  (second keychain entry, Linux second file), `src-tauri/src/coach/{consent,spend,settings}.rs`,
+  `src-tauri/src/commands/coach.rs`, `lib.rs`, `capabilities/main.json`
+- **Done when**: key set/forget (native confirm), consent versioning, opt-out, settings
+  (per-route model/effort, cap), usage rows and the meter work; cost is Decimal from
+  `usage` incl. cache tokens and `usage.iterations`; the C-10 tests and C-1 storage tests
+  pass.
+
+#### N4-03 Tools, context, prompts and answer processing
+- **Depends on**: N4-01, N2-01
+- **Read**: SAFETY C-3…C-8; IPC coach tools allow-list, route table, `CoachAnswer`
+- **Files**: `src-tauri/src/coach/{tools,context,prompts,answer,cache}.rs`,
+  `src-tauri/resources/coach/prompts/*.md` (frozen system prompts, `PROMPT_VERSION`)
+- **Done when**: the allow-listed tools run on `ReadOnlyApi`; the manual tool loop (≤ 6
+  rounds); requests put tools + frozen system prompt first with `cache_control:
+  {type:"ephemeral"}` and volatile data last; untrusted text wrapped/truncated; figure
+  refs, citations, unverified spans and banned-phrase replacement post-processing; cache
+  keyed as DB_SCHEMA says; C-3…C-8 tests pass.
+
+#### N4-04 Coach UI: consent, settings, dock, renderer
+- **Depends on**: N4-02, N4-03
+- **Read**: UI_SPEC §10.1 (coach tokens), §10.9, §10.10, §10.12, §10.13
+- **Files**: `src/styles/tokens.css` (+ `--coach*`), `contrast.test.ts`,
+  `src/components/RichText.tsx`, `src/features/coach/*`, `src/features/settings/CoachCard.tsx`
+- **Done when**: consent screen and key entry with exact copy; Settings → Coach; the dock
+  with `coach_ask` streaming, Stop, citations, thumbs, spend meter, disclaimer; Omni tab when
+  entitled; `RichText` tests (TESTING §7.6) pass; no Markdown library added.
+
+#### N4-05 Explain term and the company card
+- **Depends on**: N4-04, N1-05
+- **Read**: IPC `coach_explain_term`, `coach_company_summary`; UI_SPEC §10.5, §10.16
+- **Files**: `src-tauri/src/coach/routes/{explain_term,company_summary}.rs`,
+  `src/features/instrument/guided/*`, `src/components/Term.tsx`
+- **Done when**: "Ask the coach about this" and the "In plain English" / "How it fits your
+  plan" cards work on the mock with citations and figures, cached as specified, and fall
+  back to non-AI content with the coach off. **Phase N4 done when** the coach answers
+  grounded questions with citations and the registry test proves there's no write path.
+
+### Phase N5: Coach everywhere
+
+#### N5-01 Pre-trade review and the golden set
+- **Depends on**: N4-03, N3-03
+- **Read**: IPC `coach_pretrade_review`; TESTING §7.4
+- **Files**: `src-tauri/src/coach/routes/pretrade.rs`, `src-tauri/tests/fixtures/coach_eval/*.json`
+  (40), `src-tauri/tests/coach_eval.rs` (or a `#[cfg(test)]` module), `src/features/trade/CoachCheck.tsx`
+- **Done when**: step 5 shows Rust facts plus the coach note; all 40 scenarios pass in
+  `cargo test` against the fake; a coach failure never blocks the trade flow.
+
+#### N5-02 Daily brief
+- **Depends on**: N4-04
+- **Files**: `src-tauri/src/coach/routes/daily_brief.rs`, `src/features/today/BriefCard.tsx`
+- **Done when**: on demand (OQ-9), streamed, cached per New York day, citations to news and
+  events; Today card per UI_SPEC §10.3.
+
+#### N5-03 Discover with natural-language search
+- **Depends on**: N4-03
+- **Read**: UI_SPEC §10.4; IPC `coach_nl_screener`
+- **Files**: `src-tauri/src/coach/routes/nl_screener.rs`, `src/features/discover/*`
+- **Done when**: starter ideas run pre-built screeners with "why these filters"; the NL
+  search shows the chosen filters in plain words and runs only on "Run search"; results
+  ranked by plan fit; invalid filters dropped and listed (run_screener validation).
+
+#### N5-04 Natural-language alerts
+- **Depends on**: N4-03
+- **Files**: `src-tauri/src/coach/routes/nl_alert.rs`, `src/features/alerts/*` (prefill)
+- **Done when**: "tell me if Apple drops below $180" becomes a `SUGGESTED ALERT` card whose
+  rule passes `save_alert` validation and is saved only by the user.
+
+#### N5-05 Rebalance assistant
+- **Depends on**: N4-03, N3-02
+- **Read**: SAFETY N-10, C-4; IPC `coach_rebalance`, `coach_proposal_to_drafts`
+- **Files**: `src-tauri/src/coach/routes/rebalance.rs`, `src-tauri/src/coach/proposals.rs`,
+  `src/features/holdings/*`
+- **Done when**: a rebalance proposal → drafts (blocked ones "Not added") → one batch
+  preview → one native confirm listing every order; ≤ 50 orders; the C-4 and N-10 tests
+  pass.
+
+#### N5-06 Coach plan draft and chat suggestions
+- **Depends on**: N4-04, N1-08
+- **Files**: `src-tauri/src/coach/routes/plan_draft.rs`, `src/features/welcome/*`,
+  `src/features/coach/Suggestions.tsx`
+- **Done when**: first run step 3 uses the coach draft when enabled (template otherwise);
+  per-screen suggested questions as UI_SPEC §10.9; trade-reason tagging stored on the
+  journal entry. **Phase N5 done when** the golden set passes on the fake and a rebalance
+  goes proposal → batch preview → one native confirm.
+
+### Phase N6: Learn and review
+
+#### N6-01 Lessons
+- **Depends on**: N1-05
+- **Read**: UI_SPEC §10.15; D-N7; DB_SCHEMA 0007
+- **Files**: `src-tauri/resources/lessons/*.md`, `src-tauri/migrations/0007_lessons.sql`,
+  `db.rs`, `src-tauri/src/learn.rs`, `src/features/learn/*`
+- **Done when**: the first 8 lessons are drafted (by the coach or the agent), pass the
+  advice-language lint, and are **reviewed and approved by the user** before merge; Learn
+  screens, quizzes, progress and lesson links work.
+
+#### N6-02 Monthly review and thesis revisit
+- **Depends on**: N4-04, N3-04
+- **Files**: `src-tauri/src/coach/routes/{monthly_review,thesis_revisit}.rs`,
+  `src/features/journal/*`
+- **Done when**: finished months can be reviewed (streamed, cached); reviews describe
+  habits, never grades (golden prompts in the manual eval); "Revisit why you bought it"
+  appears after big moves or earnings.
+
+#### N6-03 Graduation checklist and end-to-end run
+- **Depends on**: N6-01, N3-05
+- **Files**: `src-tauri/src/commands/learn.rs` (`learn_graduation`), `src/features/practice/*`
+- **Done when**: the checklist reflects real progress; a new user can go first run →
+  practice → first real trade (mock) guided end to end.
+
+#### N6-04 Manual eval and the pre-share review
+- **Depends on**: N5-01, N6-01
+- **Read**: TESTING §7.5; UI_SPEC §10.13, §10.14
+- **Files**: `src-tauri/tests/coach_live_eval.rs` (feature `coach-live-eval`, ignored),
+  `src-tauri/Cargo.toml` (the feature only, no new crate), `.gitignore`
+  (`docs/notes/coach-eval/`), `src/lib/adviceLint.test.ts`, `docs/notes/pre-share-review.md`
+- **Done when**: the live eval refuses to run without both env vars and is never in CI;
+  the advice-language lint runs in `pnpm test`; the user has run the live eval and
+  completed the UI_SPEC §10.14 checklist before any build is shared; OQ-1 decided from the
+  eval results.

@@ -1516,12 +1516,20 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
   followed by citation chips, "Answered by {model}" (only after a fallback), "Was this
   helpful?" thumbs (local `coach_feedback`) and the disclaimer line. While streaming:
   plain text + "Looking up {tool}…" line + "Stop" (`coach_cancel`).
-- **Proposal cards** (teal border `--coach-line`, bg `--coach-soft`): "SUGGESTED ORDER" /
-  "SUGGESTED REBALANCE" (order lines mono, "Open in trade" → `coach_proposal_to_drafts`
-  → trade step 6 with a batch preview; not-added lines "Not added: {SYM} — {message}"),
-  "SUGGESTED ALERT" ("Review alert" → alert form prefilled), "SUGGESTED SEARCH" ("Open in
-  Discover"), "SUGGESTED PLAN CHANGE" ("Review change" → `/plan` with the draft). Footnote
-  on every card: "The coach only suggests. Nothing happens until you review and confirm."
+- **Proposal cards** (teal border `--coach-line`, bg `--coach-soft`), each through
+  `coach_proposal_to_drafts` (N-10) where it makes orders:
+  - "SUGGESTED ORDER" (order line mono) → "Open in trade": `/trade/:instrumentId` prefilled
+    at step 3 (reason preset to the user's choice at step 2; nothing skipped).
+  - "SUGGESTED REBALANCE" (one mono line per order) → "Review orders": `/holdings`
+    "Rebalance review" panel = a batch preview (`preview_batch` or `paper_preview` with all
+    drafts; rows READY / REJECTED as §5.4; not-added lines "Not added: {SYM} — {message}"),
+    then "Send {n} orders…" → the normal gate (acknowledgment, cool-off, one native dialog
+    listing every order). Journal reason `rebalancing`.
+  - "SUGGESTED ALERT" → "Review alert" (alert form prefilled, saved only by the user).
+  - "SUGGESTED SEARCH" → "Open in Discover" (filters shown, not run).
+  - "SUGGESTED PLAN CHANGE" → "Review change" (`/plan` with the draft).
+  Footnote on every card: "The coach only suggests. Nothing happens until you review and
+  confirm."
 - Errors: "Coach unavailable. Try again in a moment." / cap: "You've reached this
   month's coach limit of {cap}. Change it in Settings." / refusal: "The coach can't help
   with that one." / cut off: "The coach's answer was cut off. Try a shorter question."
