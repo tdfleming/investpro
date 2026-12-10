@@ -16,6 +16,7 @@ import { ResearchPage } from "./features/research/ResearchPage";
 import { ScreenerPage } from "./features/screener/ScreenerPage";
 import { ProCheck } from "./features/settings/ProCheck";
 import { SettingsPage } from "./features/settings/SettingsPage";
+import { TodayPage } from "./features/today/TodayPage";
 import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
 
 // Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
@@ -32,7 +33,7 @@ function guidedShellRoutes(practice: boolean) {
   return (
     <>
       <Route path="/" element={<Navigate to="/today" replace />} />
-      <Route path="/today" element={<GuidedPlaceholder title="Today" />} />
+      <Route path="/today" element={<TodayPage />} />
       <Route path="/discover" element={<GuidedPlaceholder title="Discover" />} />
       <Route path="/holdings" element={<GuidedPlaceholder title="Holdings" />} />
       <Route path="/trade" element={<GuidedPlaceholder title="Trade" />} />
