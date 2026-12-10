@@ -4,7 +4,15 @@ All notable changes to InvestPro. Versions follow [Semantic Versioning](https://
 the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` is
 always the same (see `docs/RELEASING.md`).
 
-## 0.1.0 (unreleased)
+## 0.1.1 (unreleased)
+
+### Fixed
+
+- The app icon (Dock, taskbar, installers, tray) was still the default Tauri logo. It is
+  now the InvestPro "IP" tile from the top bar. macOS uses a version with Apple's standard
+  margin. The sources are in `src-tauri/icons/source/`.
+
+## 0.1.0 (2026-12-09)
 
 First release: a desktop trading client (Tauri v2, Rust core + React UI) for the
 ClearStreet Trading API. macOS Apple Silicon and Windows x64 builds; not OS code-signed
