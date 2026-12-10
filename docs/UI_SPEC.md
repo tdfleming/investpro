@@ -1343,6 +1343,42 @@ plan is accepted (that is the "nag").
    "$10,000", 1,000–1,000,000) → `paper_create_account`. Real → `mode_set_money('real')`
    (native dialog, §10.11). Button "Finish" → `/today`.
 
+**As built (N1-08), steps 1–3 and `/plan`:** `src/features/welcome/*` (`WelcomePage`,
+`AboutYouStep`, `aboutSchema.ts`, `welcomeCopy.ts`, `firstRun.ts`) and `src/features/plan/*`
+(`PlanPage`, `PlanEditor`, `PlanVersions`, `planSchema.ts`, `planCopy.ts`, `queries.ts`,
+`usePlanStart.ts`). Step 4 is N2-03: until then accepting the plan (or saving it as a draft)
+on step 3 ends the flow on `/today`; "Step {n} of 4" is shown as written.
+- **When it opens**: `useFirstRunRedirect` (mounted in `Shell`) runs once per app run, in
+  Guided mode with a `connected` session: `profile_get` → `null` sends the user to
+  `/welcome` (a failed read doesn't). The safety tour waits while that check is pending or
+  `/welcome` is on screen (`useFirstRunHoldsTour`), then opens as before. Pro is unchanged.
+- **Skip for now** saves nothing (no profile, no draft) and goes to `/today`. The skip state
+  is "no accepted plan" (`plan_get().accepted === null`, helper `needsPlan` in
+  `features/plan/queries.ts`), which is what Today's "Finish your plan" card reads. Because
+  nothing is saved, a user who skipped step 2 is sent to `/welcome` again at the next launch.
+- **About you**: one `<fieldset>` card per question; the "Which matters more to you?" options
+  are mirrored in the UI from `risk_questions.json` (no command sends the question set). The
+  saved profile prefills the form when the user comes back. Unanswered → "Choose an answer." /
+  goals "Choose at least one." (Rust's messages). Hint under goals: "Choose all that apply."
+- **My plan / `/plan`**: the form starts from the current draft, else the accepted plan, else
+  `plan_template` (badge "Starter plan"; `blocked` without a profile shows Rust's message
+  and a link "Answer the questions" → `/welcome`). The percent inputs have a "%" suffix
+  (screen readers hear "(percent)"). `driftBandPct` isn't on screen (kept from the
+  template; a Rust error on it is shown under Limits). An extra "Plan name" field carries
+  `title`. "I won't" items are disabled, checked checkboxes; Margin, Short selling, Options
+  and Day trading carry glossary chips, as does "Broad funds" in the mix hint. Any edit
+  sends `source: 'user'`; an untouched template keeps `'template'`. The summary is edited
+  as plain text (the §10.12 renderer is not built yet), with "{n} of 4,000 characters".
+  Rust `details` keys land on their inputs; `targetMix` shows under the mix bar; anything
+  else is the form message. Accept = `plan_save_draft` then `plan_accept` on the returned
+  version, then plan health and `mode_get` are refreshed (`canTurnOnPro` may change).
+- **Copy written for N1-08** (not in this spec before): "Plan name"; "Plan accepted. Guided
+  mode now checks your trades against it."; "Draft saved. It isn't used until you accept
+  it."; "You're editing a saved draft. It isn't used until you accept it."; "Some fields
+  need attention."; "Answer the questions"; plan history card "Plan history" with columns
+  VERSION ("Version {n}") / TITLE / STATUS (DRAFT, IN USE, REPLACED) / SAVED / ACCEPTED and
+  the empty line "No saved plans yet.".
+
 ### 10.3 Navigation and Today (`/today`, Guided default route)
 
 **Guided side nav**, in order: Today, Discover, Holdings, Trade, Journal, Learn, then a

@@ -12,6 +12,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../../components";
 import { useSettings, useUpdateSettings } from "../../lib/settings";
 import { useSessionStore } from "../shell/sessionStore";
+import { useFirstRunHoldsTour } from "../welcome/firstRun";
 import {
   BACK_LABEL,
   DONE_LABEL,
@@ -202,10 +203,12 @@ export function SafetyTourHost() {
   const show = useSafetyTourStore((s) => s.show);
   const close = useSafetyTourStore((s) => s.close);
   const unseen = settings.data?.safetyTourSeen === false;
+  // Guided first run: the tour follows the welcome flow (UI_SPEC §10.2).
+  const heldByFirstRun = useFirstRunHoldsTour();
 
   useEffect(() => {
-    if (connected && unseen && !closedThisRun && !open) show();
-  }, [connected, unseen, closedThisRun, open, show]);
+    if (connected && unseen && !closedThisRun && !open && !heldByFirstRun) show();
+  }, [connected, unseen, closedThisRun, open, show, heldByFirstRun]);
 
   if (!open) return null;
 

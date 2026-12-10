@@ -11,6 +11,7 @@ import { useOmniResponses } from "../omni/queries";
 import { SafetyTourHost } from "../onboarding/SafetyTour";
 import { UpdateNotice } from "../settings/UpdateNotice";
 import { useOrderUpdates } from "../orders/useOrderData";
+import { useFirstRunRedirect } from "../welcome/firstRun";
 import { Banners } from "./Banners";
 import { SideNav } from "./SideNav";
 import { StatusBar } from "./StatusBar";
@@ -46,6 +47,8 @@ export function Shell() {
   useOmniShortcut();
   // Alerts engine → live region + row highlight (the OS notification comes from Rust).
   useAlertFired();
+  // Guided first run (UI_SPEC §10.2): no profile yet → `/welcome`, once per run.
+  useFirstRunRedirect();
   // Settings → Trading row density (P8-03), read by every DataTable.
   const density = useSettings().data?.density ?? "compact";
 

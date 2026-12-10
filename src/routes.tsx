@@ -12,12 +12,14 @@ import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
 import { OptionsPage } from "./features/options/OptionsPage";
 import { OrdersPage } from "./features/orders/OrdersPage";
+import { PlanPage } from "./features/plan/PlanPage";
 import { ResearchPage } from "./features/research/ResearchPage";
 import { ScreenerPage } from "./features/screener/ScreenerPage";
 import { ProCheck } from "./features/settings/ProCheck";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { TodayPage } from "./features/today/TodayPage";
 import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
+import { WelcomePage } from "./features/welcome/WelcomePage";
 
 // Dev-only component gallery (task P2-00). `import.meta.env.DEV` is replaced with `false` in
 // production builds, so this lazy import (and the gallery code) is dropped from the bundle.
@@ -47,8 +49,8 @@ function guidedShellRoutes(practice: boolean) {
           practice ? <GuidedPlaceholder title="Practice" /> : <Navigate to="/today" replace />
         }
       />
-      <Route path="/plan" element={<GuidedPlaceholder title="My plan" />} />
-      <Route path="/welcome" element={<GuidedPlaceholder title="Welcome to InvestPro" />} />
+      <Route path="/plan" element={<PlanPage />} />
+      <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/coach/consent" element={<GuidedPlaceholder title="Coach" />} />
       <Route path="/settings/pro-check" element={<ProCheck />} />
       <Route path="/instrument/:id" element={<InstrumentPage />} />
