@@ -412,7 +412,7 @@ mod tests {
                 source: PlanInputSource::User,
             };
             let v = plan::save_draft(store, &p, Utc::now()).expect("draft");
-            plan::accept(store, v.version, Utc::now()).expect("accept");
+            plan::accept(store, v.version, &v.created_at, Utc::now()).expect("accept");
         }
 
         fn update(account_id: i64) -> PositionUpdateEvent {

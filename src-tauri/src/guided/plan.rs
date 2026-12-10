@@ -18,7 +18,7 @@ use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{self, Db, InvestorProfileRow, PlanSource, PlanStatus, PlanVersionRow};
-use crate::error::AppError;
+use crate::error::{AppError, ErrorKind};
 
 const RISK_QUESTIONS_JSON: &str = include_str!("../../resources/risk_questions.json");
 
@@ -860,9 +860,24 @@ pub fn save_draft(db: &Db, input: &PlanInput, now: DateTime<Utc>) -> Result<Plan
     parse_plan_row(&row)
 }
 
-/// `plan_accept`: draft → accepted, the previous accepted → superseded.
-pub fn accept(db: &Db, version: i64, now: DateTime<Utc>) -> Result<PlanVersion, AppError> {
-    let row = db::accept_plan_version(db, version, now)?;
+/// `plan_accept`: draft → accepted, the previous accepted → superseded. `created_at` is
+/// the draft's `createdAt` as the user saw it (RFC 3339); if the draft was saved again
+/// since, `blocked` "Your draft changed. Review it and accept again." and nothing changes.
+pub fn accept(
+    db: &Db,
+    version: i64,
+    created_at: &str,
+    now: DateTime<Utc>,
+) -> Result<PlanVersion, AppError> {
+    let expected = DateTime::parse_from_rfc3339(created_at)
+        .map(|t| t.with_timezone(&Utc))
+        .map_err(|_| {
+            AppError::new(
+                ErrorKind::Validation,
+                "The draft's date isn't valid. Reload the plan and try again.",
+            )
+        })?;
+    let row = db::accept_plan_version(db, version, expected, now)?;
     parse_plan_row(&row)
 }
 
@@ -1190,7 +1205,27 @@ mod tests {
         assert_eq!(v1b.version, 1, "one draft at a time, replaced in place");
         assert_eq!(v1b.plan.title, "Edited");
 
-        let accepted = accept(&store, 1, now()).expect("accept");
+        // Saved twice in the same instant: the second save still gets a later timestamp,
+        // so accepting what was shown first (v1) is refused.
+        assert!(v1b.created_at > v1.created_at);
+        let err = accept(&store, 1, &v1.created_at, now()).expect_err("old content");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Your draft changed. Review it and accept again."
+        );
+        assert_eq!(
+            accept(&store, 1, "yesterday", now())
+                .expect_err("bad date")
+                .kind,
+            ErrorKind::Validation
+        );
+        assert!(
+            accepted_plan(&store).expect("plan").is_none(),
+            "nothing accepted"
+        );
+
+        let accepted = accept(&store, 1, &v1b.created_at, now()).expect("accept");
         assert_eq!(accepted.status, PlanVersionStatus::Accepted);
         assert!(accepted.accepted_at.is_some());
         assert_eq!(
@@ -1203,7 +1238,7 @@ mod tests {
         let v2 = save_draft(&store, &coach, now()).expect("draft 2");
         assert_eq!(v2.version, 2);
         assert_eq!(v2.plan.source, PlanInputSource::Coach);
-        accept(&store, 2, now()).expect("accept 2");
+        accept(&store, 2, &v2.created_at, now()).expect("accept 2");
 
         let plans = get_plans(&store).expect("plans");
         assert_eq!(plans.accepted.map(|v| v.version), Some(2));

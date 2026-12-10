@@ -10,8 +10,9 @@
 //! `GET /v1/instruments/{symbol}` calls, once per app run. A symbol ClearStreet doesn't
 //! know is logged and gets `instrumentId: null`; it is never an error.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::clearstreet::ClearStreetApi;
@@ -200,49 +201,152 @@ pub async fn resolve_broad_funds(
     (out, complete)
 }
 
-/// The broad-fund list with ids resolved once per app run (IPC.md `guided_broad_funds`).
-/// A run whose lookups were cut short (not connected, network…) isn't cached, so the next
-/// call tries again.
+/// Shortest wait between an incomplete resolution and the next try (same floor as the
+/// daily-close recorder, `history::RETRY_AFTER`).
+pub const RETRY_AFTER: TimeDelta = TimeDelta::minutes(5);
+
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// The broad-fund list and whether every id lookup finished (`complete`). When it is
+/// `false`, a `null` `instrument_id` means "not known yet", not "unknown at ClearStreet":
+/// a position with that symbol may or may not be the listed fund.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BroadFundList {
+    pub entries: Vec<BroadFundEntry>,
+    pub complete: bool,
+}
+
 #[derive(Default)]
+struct FundsState {
+    /// A complete run (cached for the app run).
+    resolved: Option<Vec<BroadFundEntry>>,
+    /// The last incomplete run's list (some ids may have resolved before it stopped).
+    partial: Option<Vec<BroadFundEntry>>,
+    last_failure: Option<DateTime<Utc>>,
+}
+
+/// The broad-fund list with ids resolved once per app run (IPC.md `guided_broad_funds`).
+///
+/// - A run whose lookups were cut short (not connected, network…) isn't cached; the next
+///   try waits at least [`RETRY_AFTER`] (meanwhile the last partial list is returned,
+///   marked incomplete), so a dead connection isn't hammered by every plan-health read.
+/// - Single flight: while a resolution runs, other callers get the partial list (or the
+///   unresolved static list) at once, marked incomplete, instead of waiting for it.
 pub struct BroadFunds {
-    resolved: tokio::sync::Mutex<Option<Vec<BroadFundEntry>>>,
+    state: Mutex<FundsState>,
+    running: tokio::sync::Mutex<()>,
+    clock: Clock,
+}
+
+impl Default for BroadFunds {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BroadFunds {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_clock(Arc::new(Utc::now))
     }
 
+    pub fn with_clock(clock: Clock) -> Self {
+        Self {
+            state: Mutex::new(FundsState::default()),
+            running: tokio::sync::Mutex::new(()),
+            clock,
+        }
+    }
+
+    /// Plain fields: recover from poisoning.
+    fn lock(&self) -> MutexGuard<'_, FundsState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The partial list, or the static list with no ids, marked incomplete.
+    fn incomplete(state: &FundsState) -> Result<BroadFundList, AppError> {
+        let entries = match &state.partial {
+            Some(list) => list.clone(),
+            None => broad_funds()?
+                .into_iter()
+                .map(|f| BroadFundEntry {
+                    symbol: f.symbol,
+                    instrument_id: None,
+                    name: f.name,
+                    what_it_is: f.what_it_is,
+                })
+                .collect(),
+        };
+        Ok(BroadFundList {
+            entries,
+            complete: false,
+        })
+    }
+
+    /// `guided_broad_funds`: the entries only.
     pub async fn list(&self, api: &dyn ClearStreetApi) -> Result<Vec<BroadFundEntry>, AppError> {
-        // Held across the lookups so two first callers don't both resolve.
-        let mut slot = self.resolved.lock().await;
-        if let Some(list) = slot.as_ref() {
-            return Ok(list.clone());
+        Ok(self.list_with_status(api).await?.entries)
+    }
+
+    /// The list and whether it is complete (plan health needs to know).
+    pub async fn list_with_status(
+        &self,
+        api: &dyn ClearStreetApi,
+    ) -> Result<BroadFundList, AppError> {
+        {
+            let st = self.lock();
+            if let Some(list) = &st.resolved {
+                return Ok(BroadFundList {
+                    entries: list.clone(),
+                    complete: true,
+                });
+            }
+            if st
+                .last_failure
+                .is_some_and(|t| (self.clock)() - t < RETRY_AFTER)
+            {
+                return Self::incomplete(&st);
+            }
+        }
+        let Ok(_running) = self.running.try_lock() else {
+            return Self::incomplete(&self.lock());
+        };
+        // Another caller may have finished between the check and the lock.
+        if let Some(list) = &self.lock().resolved {
+            return Ok(BroadFundList {
+                entries: list.clone(),
+                complete: true,
+            });
         }
         let funds = broad_funds()?;
         let (list, complete) = resolve_broad_funds(api, &funds).await;
+        let mut st = self.lock();
         if complete {
-            *slot = Some(list.clone());
+            st.resolved = Some(list.clone());
+            st.partial = None;
+            st.last_failure = None;
+        } else {
+            st.partial = Some(list.clone());
+            st.last_failure = Some((self.clock)());
         }
-        Ok(list)
+        Ok(BroadFundList {
+            entries: list,
+            complete,
+        })
     }
 
-    /// The instrument ids that resolved, from the cached list only (never a lookup, so no
-    /// extra API calls): empty until a complete [`Self::list`] run, or while one is in
-    /// progress. Funds whose id stayed `null` are skipped. Feeds the daily-close recorder's
-    /// extra ids (N1-06).
+    /// The instrument ids that resolved, from the complete cached list only (never a
+    /// lookup, so no extra API calls): empty until a complete run. Funds whose id stayed
+    /// `null` are skipped. Feeds the daily-close recorder's extra ids (N1-06).
     pub fn resolved_ids(&self) -> Vec<String> {
-        match self.resolved.try_lock() {
-            Ok(slot) => slot
-                .as_ref()
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|e| e.instrument_id.clone())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        }
+        self.lock()
+            .resolved
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|e| e.instrument_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -525,14 +629,79 @@ mod tests {
         assert!(cache.resolved_ids().is_empty());
     }
 
+    /// A clock the test moves by hand.
+    fn manual_clock() -> (Clock, Arc<Mutex<DateTime<Utc>>>) {
+        let now = Arc::new(Mutex::new(
+            DateTime::parse_from_rfc3339("2026-12-10T15:00:00Z")
+                .expect("time")
+                .with_timezone(&Utc),
+        ));
+        let n = now.clone();
+        (Arc::new(move || *n.lock().expect("lock")), now)
+    }
+
     #[tokio::test]
-    async fn an_incomplete_run_is_retried_on_the_next_call() {
+    async fn an_incomplete_run_is_retried_after_the_floor() {
         let api = FakeApi::new().instrument_error(AppError::not_connected());
-        let cache = BroadFunds::new();
-        let first = cache.list(&api).await.expect("static list still returned");
-        assert!(first.iter().all(|e| e.instrument_id.is_none()));
+        let (clock, now) = manual_clock();
+        let cache = BroadFunds::with_clock(clock);
+        let first = cache
+            .list_with_status(&api)
+            .await
+            .expect("static list still returned");
+        assert!(!first.complete);
+        assert!(first.entries.iter().all(|e| e.instrument_id.is_none()));
         assert_eq!(api.calls().len(), 1);
-        let _ = cache.list(&api).await.expect("list");
+        // Within RETRY_AFTER: the partial list, marked incomplete, without a lookup.
+        *now.lock().expect("lock") += TimeDelta::minutes(4);
+        let again = cache.list_with_status(&api).await.expect("list");
+        assert!(!again.complete);
+        assert_eq!(again.entries.len(), first.entries.len());
+        assert_eq!(api.calls().len(), 1, "no retry within 5 minutes");
+        // After it: tries again.
+        *now.lock().expect("lock") += TimeDelta::minutes(2);
+        let _ = cache.list_with_status(&api).await.expect("list");
         assert_eq!(api.calls().len(), 2, "not cached, so it tries again");
+    }
+
+    #[tokio::test]
+    async fn a_partial_run_keeps_the_ids_that_resolved() {
+        let shipped = broad_funds().expect("broad funds load");
+        let first = &shipped[0];
+        // The first lookup works, then the connection drops.
+        let api = FakeApi::new()
+            .with_instrument(instrument(&first.symbol, VTI_ID))
+            .instrument_error_after(1, AppError::network("dropped"));
+        let cache = BroadFunds::new();
+        let list = cache.list_with_status(&api).await.expect("list");
+        assert!(!list.complete);
+        assert_eq!(list.entries[0].instrument_id.as_deref(), Some(VTI_ID));
+        assert!(list.entries[1..].iter().all(|e| e.instrument_id.is_none()));
+        let again = cache.list_with_status(&api).await.expect("list");
+        assert_eq!(again, list, "the partial list is returned within the floor");
+        assert!(
+            cache.resolved_ids().is_empty(),
+            "only complete runs feed the recorder"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolution_is_single_flight() {
+        let shipped = broad_funds().expect("broad funds load");
+        let mut api = FakeApi::new();
+        for (i, f) in shipped.iter().enumerate() {
+            api = api.with_instrument(instrument(&f.symbol, &format!("id-{i}")));
+        }
+        let cache = BroadFunds::new();
+        // A resolution is running (its lock is held): a second caller doesn't wait.
+        let running = cache.running.try_lock().expect("free");
+        let list = cache.list_with_status(&api).await.expect("list");
+        assert!(!list.complete);
+        assert_eq!(list.entries.len(), shipped.len());
+        assert!(list.entries.iter().all(|e| e.instrument_id.is_none()));
+        assert!(api.calls().is_empty(), "no second resolution");
+        drop(running);
+        let list = cache.list_with_status(&api).await.expect("list");
+        assert!(list.complete);
     }
 }

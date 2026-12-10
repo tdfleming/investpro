@@ -134,6 +134,10 @@ struct State {
     economic_events_error: Option<AppError>,
     /// When set, `GET /v1/instruments/{id}` fails with this error.
     instrument_error: Option<AppError>,
+    /// Instrument GETs answered normally before `instrument_error` applies.
+    instrument_ok_first: usize,
+    /// Instrument GETs seen so far.
+    instrument_gets: usize,
 }
 
 /// Runs right before a guarded request would leave the "client" (before its precheck).
@@ -278,6 +282,8 @@ impl FakeApi {
                 economic_events: vec![],
                 economic_events_error: None,
                 instrument_error: None,
+                instrument_ok_first: 0,
+                instrument_gets: 0,
             }),
             before_guarded_send: None,
             during_preview: None,
@@ -428,6 +434,15 @@ impl FakeApi {
     /// `GET /v1/instruments/{id}` fails with `e`.
     pub fn instrument_error(self, e: AppError) -> Self {
         self.st().instrument_error = Some(e);
+        self
+    }
+    /// The first `n` instrument GETs answer normally, the rest fail with `e`.
+    pub fn instrument_error_after(self, n: usize, e: AppError) -> Self {
+        {
+            let mut st = self.st();
+            st.instrument_error = Some(e);
+            st.instrument_ok_first = n;
+        }
         self
     }
     pub fn set_open_orders(&self, orders: Vec<Value>) {
@@ -883,8 +898,14 @@ impl ClearStreetApi for FakeApi {
             }
             ["v1", "instruments", seg] => {
                 let key = decode(seg);
-                if let Some(e) = &self.st().instrument_error {
-                    return Err(e.clone());
+                {
+                    let mut st = self.st();
+                    st.instrument_gets += 1;
+                    if st.instrument_gets > st.instrument_ok_first
+                        && let Some(e) = &st.instrument_error
+                    {
+                        return Err(e.clone());
+                    }
                 }
                 let found = self
                     .st()

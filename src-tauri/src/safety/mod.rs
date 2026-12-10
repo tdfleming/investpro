@@ -13,12 +13,15 @@
 //! - `trading` (private): the only creator of a [`TradingGuard`] (always with a
 //!   per-action [`Precheck`], [`TradingGuard::with_precheck`]); sends the requests.
 //! - [`audit`]: `audit_log` rows (S-16).
+//! - [`money`]: the practice-money gate (N-9): while money is Practice no real preview,
+//!   submit, replace, instruction or live-trading turn-on gets through.
 
 pub mod audit;
 pub mod cancel;
 pub mod dialog;
 pub mod instruction;
 pub mod live;
+pub mod money;
 pub mod preview;
 pub mod replace;
 pub mod submit;

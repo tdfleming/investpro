@@ -969,6 +969,9 @@ fn query_plan_versions(
 /// Saves `plan_json` as the draft (one draft at a time): replaces the existing draft's
 /// content in place (same version number, `created_at = now`), or creates the next
 /// version. Returns the saved row.
+/// `plan_accept` with a `createdAt` that isn't the draft's any more (IPC.md, exact).
+pub const PLAN_DRAFT_CHANGED_MESSAGE: &str = "Your draft changed. Review it and accept again.";
+
 pub fn save_plan_draft(
     db: &Db,
     plan_json: &str,
@@ -977,20 +980,28 @@ pub fn save_plan_draft(
 ) -> Result<PlanVersionRow, AppError> {
     let mut conn = db.conn()?;
     let tx = conn.transaction()?;
-    let existing: Option<i64> = tx
+    let existing: Option<(i64, String)> = tx
         .query_row(
-            "SELECT version FROM plan_versions WHERE status = 'draft'
+            "SELECT version, created_at FROM plan_versions WHERE status = 'draft'
               ORDER BY version DESC LIMIT 1",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     let version = match existing {
-        Some(version) => {
+        Some((version, prev)) => {
+            // `created_at` identifies the draft's content for `plan_accept`: every save
+            // gets a strictly later timestamp (ms), even two saves in the same millisecond.
+            let prev = parse_ts(&prev)?;
+            let at = if now > prev {
+                now
+            } else {
+                prev + chrono::Duration::milliseconds(1)
+            };
             tx.execute(
                 "UPDATE plan_versions SET plan_json = ?2, source = ?3, created_at = ?4
                   WHERE version = ?1",
-                params![version, plan_json, source.as_str(), ts(now)],
+                params![version, plan_json, source.as_str(), ts(at)],
             )?;
             version
         }
@@ -1016,24 +1027,30 @@ pub fn save_plan_draft(
 /// Accepts the draft `version` in one transaction: the previously accepted version (if
 /// any) becomes `superseded`, the draft becomes `accepted` with `accepted_at = now`.
 /// Only the draft can be accepted; any other version is `blocked` and nothing changes.
+/// `expected_created_at` is the draft's `created_at` as the user saw it: if the draft was
+/// saved again since (other content), `blocked` [`PLAN_DRAFT_CHANGED_MESSAGE`].
 pub fn accept_plan_version(
     db: &Db,
     version: i64,
+    expected_created_at: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<PlanVersionRow, AppError> {
     let mut conn = db.conn()?;
     let tx = conn.transaction()?;
-    let status: Option<String> = tx
+    let row: Option<(String, String)> = tx
         .query_row(
-            "SELECT status FROM plan_versions WHERE version = ?1",
+            "SELECT status, created_at FROM plan_versions WHERE version = ?1",
             [version],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if status.as_deref() != Some(PlanStatus::Draft.as_str()) {
+    let Some((_, created_at)) = row.filter(|(s, _)| s == PlanStatus::Draft.as_str()) else {
         return Err(AppError::blocked(
             "Only the current draft plan can be accepted. Reload the plan and try again.",
         ));
+    };
+    if parse_ts(&created_at)? != expected_created_at {
+        return Err(AppError::blocked(PLAN_DRAFT_CHANGED_MESSAGE));
     }
     tx.execute(
         "UPDATE plan_versions SET status = 'superseded' WHERE status = 'accepted'",
@@ -1170,6 +1187,13 @@ pub fn prune_daily_closes(db: &Db, today: NaiveDate) -> Result<usize, AppError> 
 // ---------------------------------------------------------------------------------------
 // Key/value and pruning
 // ---------------------------------------------------------------------------------------
+
+/// True if `audit_log` has any row (the mode service's "existing install" signal, L4).
+pub fn has_audit_rows(db: &Db) -> Result<bool, AppError> {
+    Ok(db
+        .conn()?
+        .query_row("SELECT EXISTS (SELECT 1 FROM audit_log)", [], |r| r.get(0))?)
+}
 
 pub fn kv_get(db: &Db, key: &str) -> Result<Option<String>, AppError> {
     Ok(db
@@ -1476,12 +1500,12 @@ mod tests {
         assert_eq!(v1b.created_at, t(2));
         assert_eq!(list_plan_versions(&db).expect("list").len(), 1);
 
-        let acc1 = accept_plan_version(&db, 1, t(3)).expect("accept");
+        let acc1 = accept_plan_version(&db, 1, t(2), t(3)).expect("accept");
         assert_eq!(acc1.status, PlanStatus::Accepted);
         assert_eq!(acc1.accepted_at, Some(t(3)));
         // Accepting it again (no longer a draft) is refused.
-        assert!(accept_plan_version(&db, 1, t(3)).is_err());
-        assert!(accept_plan_version(&db, 99, t(3)).is_err());
+        assert!(accept_plan_version(&db, 1, t(2), t(3)).is_err());
+        assert!(accept_plan_version(&db, 99, t(2), t(3)).is_err());
 
         let v2 = save_plan_draft(&db, r#"{"title":"B"}"#, PlanSource::Coach, t(4)).expect("d");
         assert_eq!(v2.version, 2);
@@ -1489,7 +1513,7 @@ mod tests {
         assert_eq!(current.accepted.as_ref().map(|p| p.version), Some(1));
         assert_eq!(current.draft.as_ref().map(|p| p.version), Some(2));
 
-        accept_plan_version(&db, 2, t(5)).expect("accept 2");
+        accept_plan_version(&db, 2, t(4), t(5)).expect("accept 2");
         let v1_now = get_plan_version(&db, 1).expect("get").expect("v1");
         assert_eq!(v1_now.status, PlanStatus::Superseded);
         assert_eq!(
@@ -1523,7 +1547,7 @@ mod tests {
     fn plan_accept_is_one_transaction() {
         let db = Db::open_in_memory().expect("open");
         save_plan_draft(&db, "{}", PlanSource::User, t(1)).expect("d1");
-        accept_plan_version(&db, 1, t(2)).expect("a1");
+        accept_plan_version(&db, 1, t(1), t(2)).expect("a1");
         save_plan_draft(&db, "{}", PlanSource::User, t(3)).expect("d2");
         // Make the second UPDATE fail; the supersede before it must roll back.
         db.execute_batch_for_test(
@@ -1531,7 +1555,7 @@ mod tests {
                WHEN NEW.version = 2 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
         )
         .expect("trigger");
-        assert!(accept_plan_version(&db, 2, t(4)).is_err());
+        assert!(accept_plan_version(&db, 2, t(3), t(4)).is_err());
         let current = get_current_plans(&db).expect("get");
         assert_eq!(current.accepted.map(|p| p.version), Some(1));
         assert_eq!(current.draft.map(|p| p.version), Some(2));
