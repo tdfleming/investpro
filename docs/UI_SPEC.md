@@ -665,6 +665,9 @@ read-only in v1), Notifications (alerts on/off, expiry-day reminders on/off, tra
 on/off), Omni (access status, opt-out), About (version, build profile, "Open logs
 folder").
 
+**As built (P7-03)**: a "Safety" card first, with a "Show safety tour" button that
+re-opens the safety tour (§6.4).
+
 **As built (P5-03, P5-04)**: Notifications card with two checkboxes: "Show a desktop
 notification when an alert fires" (`notificationsAlerts`) and "Keep running in the tray
 when the window is closed" (`trayMode`) with the hint "Prices for your alerts and your
@@ -779,6 +782,88 @@ blocks. In the main-window dialog (§5.7) "Review and send…" starts at most on
 time (a synchronous guard, so a double click can't start two); Rust also refuses a
 second concurrent instruction for the account with `blocked` "An instruction is already
 being sent."
+
+### 6.4 Safety tour (first run, task P7-03)
+
+An in-window modal (not a native dialog) that explains the safety model in four steps.
+It is informational only: it calls no trading command, changes no trading state and
+enables nothing. Code: `src/features/onboarding/` (copy in `safetyTourCopy.ts`, which must
+match this section word for word; a test checks it).
+
+**When it opens.** By itself, once, the first time the session is `connected` (after the
+first successful connect or unlock) while `safetyTourSeen` is `false` (IPC.md
+`Settings`). It never opens before settings have loaded, or when they can't be read.
+Finishing (Done) or skipping (Skip tour, Esc) closes it and saves `safetyTourSeen: true`;
+if that save fails it stays closed for the rest of the run and opens again at the next
+launch. Settings → Safety → "Show safety tour" opens it again at step 1 at any time, with
+no write. Existing installs see it once after updating (the setting defaults to `false`).
+
+**Layout.** Backdrop `--bg` at 80%, panel `--s1`, `--line` border, `--r-lg`, 520 px max
+width, 24 px padding. Top line (12/600 `--muted`): `Safety tour · Step {n} of 4`. Step
+title (17/600 `--text`, the dialog's accessible name), then for steps 1 and 4 a static,
+non-interactive picture of the control (`aria-hidden`, labelled "Top bar:"): the
+LIVE TRADING OFF chip (§6.1 off style) and the `Cancel all (n)` button (`--danger`, the
+one place besides the real button where it appears). Body paragraphs 14/400 `--text-2`
+(the dialog's description). Four progress dots (decorative; current `--accent-text`,
+others `--s3`). Footer: `Skip tour` (ghost, left), `Back` (secondary, hidden on step 1),
+`Next` / `Done` on the last step (primary, 44 px).
+
+**Keyboard and a11y.** `role="dialog"`, `aria-modal="true"`. Focus starts on Next and is
+trapped (Tab / Shift+Tab wrap); Esc = Skip tour, from any step, and doesn't reach
+anything behind the dialog; ⌘/Ctrl+K, J and 1–8 are swallowed while it is open. Focus
+returns to the opener (the Settings button) on close. The step text sits in a polite
+live region so a step change is read out. No animation (nothing to disable for
+`prefers-reduced-motion`). Standard focus ring (§3).
+
+**Copy (exact).**
+
+Step 1, `Live trading starts off` (picture: LIVE TRADING OFF):
+- While the top-bar switch reads LIVE TRADING OFF, nothing can be submitted: no new
+  orders, no replaces and no option instructions. You can still look around and preview
+  orders.
+- It is off every time InvestPro starts. To turn it on, click the switch and press Turn
+  on in the system dialog. Click it again to turn it off; that needs no confirmation.
+- It also turns itself off when your key expires, is removed or is locked, when you
+  switch accounts or paste a new key, and when you close the window to the tray.
+
+Step 2, `Every order is previewed first`:
+- Add orders to the ticket and press Preview batch. ClearStreet checks them and
+  InvestPro shows the estimated cost or proceeds and your buying power after. Preview
+  never sends anything.
+- Only the orders in the preview can be submitted, and a preview lasts 60 seconds. If
+  you change the batch, or the account or connection changes, preview again.
+- Short sales are checked before the preview: selling short is allowed only for
+  easy-to-borrow stocks in a margin account, and writing options is blocked.
+
+Step 3, `You confirm every action in a system dialog`:
+- Submit, replace, cancel, cancel all and option instructions each open a system dialog
+  that lists exactly what will be sent. Nothing goes to ClearStreet until you press the
+  confirm button, for example “Send 2 order(s)” or “Cancel order”. Any other choice
+  sends nothing.
+- No keyboard shortcut submits an order, turns on live trading or cancels all. Omni
+  suggestions only fill in the ticket or open a screen; they go through the same preview
+  and confirmation.
+- Order changes are never retried automatically. If ClearStreet's answer doesn't arrive,
+  the order is marked UNKNOWN and InvestPro checks with ClearStreet; you decide whether
+  to send it again.
+
+Step 4, `Cancel all is your kill switch` (picture: Cancel all (n)):
+- Cancel all (n) in the top bar cancels every open order in the selected account; n is
+  how many are open. It is greyed out when nothing is open.
+- It works even when live trading is off. You still confirm in a system dialog first.
+  Filled shares are not reversed.
+- To cancel one order, use Cancel on its row on the Orders page. To stop new orders from
+  being sent, switch live trading off.
+- (last step only, 13 px `--muted`) You can open this tour again from Settings.
+
+Buttons: `Skip tour`, `Back`, `Next`, `Done`.
+
+Settings → card `Safety` (first card): text "A short tour of live trading, previews,
+confirmations and Cancel all." and a secondary button `Show safety tour`.
+
+Sources for each claim: S-2/S-3 and §7 (step 1), §4 and S-6/S-7 (step 2), S-4, S-12,
+S-13 and §8 here (step 3), §4 here and S-2 (step 4). If any of those rules change,
+update this copy in the same change.
 
 ---
 
