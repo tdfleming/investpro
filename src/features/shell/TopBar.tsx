@@ -6,6 +6,7 @@ import { CancelAllButton } from "../orders/CancelAllButton";
 import { AccountPicker } from "./AccountPicker";
 import { LiveToggle } from "./LiveToggle";
 import { MarketStatus } from "./MarketStatus";
+import { ModeChip, RealMoneyChip } from "./ModeChips";
 
 /** "✦" icon button; focus comes back here when the dock closes. */
 function OmniToggle() {
@@ -63,6 +64,12 @@ export function TopBar() {
 
       <div className="flex shrink-0 items-center gap-2.5">
         <MarketStatus />
+
+        {/* Guided / Pro → Settings → Mode (UI_SPEC §10.1) */}
+        <ModeChip />
+
+        {/* Guided real money (UI_SPEC §10.1), left of the live toggle */}
+        <RealMoneyChip />
 
         {/* Live trading toggle (UI_SPEC §6.1) */}
         <LiveToggle />

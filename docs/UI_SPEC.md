@@ -1214,9 +1214,9 @@ There is **no** shortcut that submits an order, turns on live trading, or cancel
 
 ---
 
-## 10. Novice redesign: Guided mode (planned, N-phases)
+## 10. Novice redesign: Guided mode (in progress, N-phases)
 
-**Status: planned.** Nothing here is built yet. Rationale: `NOVICE_REDESIGN.md`. Rules:
+**Status: in progress.** Only the parts marked "As built" exist. Rationale: `NOVICE_REDESIGN.md`. Rules:
 `SAFETY.md` §9. Commands/events: `IPC.md` § Novice redesign. Everything in §1–§9 still
 applies (tokens, components, four data states, focus, no emoji). **Pro mode is today's
 app, unchanged** (§4–§8 describe it). Strings in quotes are exact; `{x}` is filled in.
@@ -1274,6 +1274,12 @@ live trading or errors. Amber stays reserved (§1).
   11/700 `--text-2`. The live toggle (§6.1) shows next to it, unchanged.
 - **Mode chip** (top bar, both modes): ghost button "Guided" / "Pro" 12/600 → opens
   Settings → Mode (§10.11). `aria-label` "Mode: Guided. Change mode".
+- **As built (N1-07)**: `src/features/shell/ModeChips.tsx` (`ModeChip`, `RealMoneyChip`),
+  in the top bar right of the market status, mode chip first, then the REAL MONEY chip
+  (left of the live toggle). The mode chip opens `/settings#mode` (the Mode card gets
+  focus). Both render nothing until `mode_get` has answered, so the Pro top bar is 0.1.2
+  plus the "Pro" chip. The PRACTICE badge, practice frame and hiding the live toggle in
+  practice are N2-03.
 
 ### 10.2 First run: welcome, About you, My plan, mode
 
@@ -1338,6 +1344,21 @@ paths redirect here), `/discover`, `/holdings`, `/trade`, `/trade/:instrumentId`
 `/coach/consent`, `/settings/pro-check`, plus the shared `/instrument/:id` (with the Guided cards, §10.5),
 `/settings`, `/connect`, `/unlock`. Pro routes (§4) are not reachable in Guided mode
 (they redirect to `/today`); Guided routes redirect to `/portfolio` in Pro.
+
+As built (N1-07): mode state lives in `src/features/shell/modeStore.ts` (Zustand,
+`useModeSync()` in `SessionBootstrap` reads `mode_get` on launch and applies every
+`mode-changed`: swap nav, `navigate('/today' | '/portfolio', {replace})`). The app shows
+"Starting InvestPro…" until `mode_get` answers; if it fails the UI behaves as Pro (Rust
+still enforces every Guided rule). Routes are in `src/routes.tsx`: in Guided the Pro paths
+are simply not declared (catch-all → `/today`); in Pro the Guided paths fall to the
+existing catch-all (`/portfolio`). `/practice` redirects to `/today` with real money.
+Screens later tasks build (`/today`, `/discover`, `/holdings`, `/trade`,
+`/trade/:instrumentId`, `/journal`, `/learn`, `/learn/:lessonId`, `/practice`, `/plan`,
+`/welcome`, `/coach/consent`) are a heading-only `GuidedPlaceholder` inside the shell
+until their task replaces it; `/instrument/:id` and `/settings` are the existing pages.
+Keyboard: ⌘1…⌘7 take the first seven items of the whole Guided nav in order, divider
+ignored: with practice money ⌘7 = Practice (Settings has no shortcut); with real money
+⌘7 = Settings. Pro keeps ⌘1…⌘8 (§8). `navShortcutIndex` in `src/lib/keyboard.ts`.
 
 Today, top to bottom (each card has its own four states, §5):
 1. **Health card** — data `plan_health` + `plan-health`. Title by status: "You're on
@@ -1585,6 +1606,18 @@ static questions (`mode_pro_check_questions`), e.g. "A limit order to buy at $50
 at $50 or less), "Selling short means…", "Buying on margin means…", "A stop order…",
 "An option can expire…". Result: "All correct. You can turn on Pro mode." / "{n} answers
 need another look." (wrong ones marked, retry anytime).
+
+As built (N1-07): `src/features/settings/ModeCard.tsx` and `ProCheck.tsx`, through
+`ipc.ts` (`modeSetMoney`, `modeSetPro`, `modeSetGuided`, `modeProCheckQuestions`,
+`modeProCheckSubmit`). The card is the first card in Guided mode and the last card in Pro
+mode (after About), `id="mode"`, hidden until `mode_get` answers. The disabled "Turn on
+Pro mode…" is described by the first blocker line; "Take the check" (ghost, →
+`/settings/pro-check`) shows whenever `check_not_passed` is a blocker. The safe dialog
+button (`cancelled_by_user`) shows nothing; other errors show under the card. Copy not
+fixed above, chosen in N1-07: the submit button "Check my answers", the per-question
+marker "Needs another look." (the group gets `aria-invalid`), the link "Back to Settings"
+(→ `/settings#mode`), and the singular "1 answer needs another look.". A pass re-reads
+`mode_get` (Rust emits no event for it) so the card's blockers update.
 
 **Native dialogs** (Rust, `tauri-plugin-dialog`; safe button first per S-4):
 As built (N1-03, `mode.rs`): "Turn on Pro mode" and "Use real money" exactly as below

@@ -28,6 +28,21 @@ export function hasModifier(
   return e.metaKey || e.ctrlKey || e.altKey || e.shiftKey;
 }
 
+/**
+ * The side-nav shortcut ⌘1…⌘N / Ctrl+1…N (UI_SPEC §8; Guided §10.3): the 0-based item index
+ * for `e`, or null when `e` is not one of the first `count` (≤ 9) digit shortcuts. Alt and
+ * Shift combinations are left alone.
+ */
+export function navShortcutIndex(
+  e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
+  count: number,
+): number | null {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return null;
+  if (!/^[1-9]$/.test(e.key)) return null;
+  const index = Number.parseInt(e.key, 10) - 1;
+  return index < Math.min(count, 9) ? index : null;
+}
+
 /** True when an in-window modal dialog is open (its own keys take priority). */
 export function modalOpen(doc: Document = document): boolean {
   return doc.querySelector('[role="dialog"][aria-modal="true"]') !== null;
