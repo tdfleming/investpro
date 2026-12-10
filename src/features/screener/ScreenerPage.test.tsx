@@ -289,6 +289,20 @@ describe("ScreenerPage", () => {
     await waitFor(() => expect(location()).toBe("/screeners/11111111-2222-4333-8444-555555555555"));
   });
 
+  it("Esc cancels the name form and focus returns to its button (P7-05)", async () => {
+    const user = userEvent.setup();
+    renderAt("/screeners");
+    await screen.findByLabelText("Field (filter 1)");
+    const open = screen.getByRole("button", { name: "Save screener" });
+    open.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByLabelText("Screener name")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Screener name")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save screener" })).toHaveFocus();
+    expect(m.save).not.toHaveBeenCalled();
+  });
+
   it("renames and deletes a saved screener (Rust raises the confirm)", async () => {
     const user = userEvent.setup();
     renderAt(`/screeners/${SAVED_ID}`);

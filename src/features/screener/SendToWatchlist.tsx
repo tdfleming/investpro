@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Button, Callout, Field, Select } from "../../components";
 import { announce } from "../../lib/announce";
 import { addWatchlistItem, getWatchlist } from "../../lib/ipc";
+import { useReturnFocus } from "../../lib/useReturnFocus";
 import { toAppError, type AppError } from "../../lib/types";
 import { useWatchlists, watchlistKey } from "../watchlists/queries";
 import type { ResultRow } from "./ResultsTable";
@@ -104,6 +105,8 @@ export function SendToWatchlist({ rows, hasMore, totalItems, onClose }: SendToWa
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [summary, setSummary] = useState<SendSummary | null>(null);
   const [error, setError] = useState<AppError | null>(null);
+  // P7-05: closing gives focus back to the "Send to watchlist…" button.
+  useReturnFocus();
 
   const listId = chosen || lists.data?.[0]?.id || "";
   const n = rows.length;
@@ -141,6 +144,13 @@ export function SendToWatchlist({ rows, hasMore, totalItems, onClose }: SendToWa
       className="flex flex-col gap-3 border-b border-line-soft px-4 py-3"
       role="group"
       aria-label="Send to watchlist"
+      onKeyDown={(e) => {
+        // P7-05: Esc closes, like Close (not while adding).
+        if (e.key === "Escape" && busy === null) {
+          e.preventDefault();
+          onClose();
+        }
+      }}
     >
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Watchlist" id={selectId} className="w-64">

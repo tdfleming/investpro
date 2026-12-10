@@ -12,6 +12,7 @@ import { Badge, Button, Callout, Card, Field, NumberInput, Segmented } from "../
 import { announce } from "../../lib/announce";
 import { fmtClientId } from "../../lib/format";
 import { previewReplace, submitReplace } from "../../lib/ipc";
+import { useReturnFocus } from "../../lib/useReturnFocus";
 import {
   toAppError,
   type AppError,
@@ -105,18 +106,12 @@ export function ReplaceTicket({ order, suggested }: ReplaceTicketProps) {
   const t = orderType(order);
 
   // P7-05 (UI_SPEC §9): keyboard users land in the form they opened, and focus goes back to
-  // the row's Replace button on close when it is still on screen. The opener is read during
-  // the first render, before this panel takes focus.
-  const [opener] = useState(() =>
-    document.activeElement instanceof HTMLElement ? document.activeElement : null,
-  );
+  // the row's Replace button on close when it is still on screen.
+  useReturnFocus();
   const quantityId = fid("quantity");
   useEffect(() => {
     document.getElementById(quantityId)?.focus();
-    return () => {
-      if (opener?.isConnected) opener.focus();
-    };
-  }, [quantityId, opener]);
+  }, [quantityId]);
 
   // 60 s token expiry (or Rust's expiresAt if sooner).
   const token = preview?.token;
