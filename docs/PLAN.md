@@ -190,7 +190,7 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 | Screeners | `POST /v1/screener`, `GET /v1/screener/catalog`, saved-screeners CRUD | Screeners |
 | Research | `.../instruments/{id}/fundamentals`, `earnings-transcripts`, `analyst-reporting`, `income-statements`, `balance-sheets`, `cash-flow-statements`, `events`; `GET /v1/news` | Research |
 | Watchlists | watchlists + items CRUD | Watchlists |
-| Calendar | `GET /v1/clock`, `.../calendars/market-hours`, `.../calendars/economic-events` | Market status, poll pacing |
+| Calendar | `.../calendars/market-hours` (clock poller), `.../calendars/economic-events` (`get_economic_events`, Markets screen, P8-01); `GET /v1/clock` not used | Market status, poll pacing, economic calendar |
 | Omni AI | threads, messages, `threads/{id}/response`, `GET /v1/omni-ai/responses/{id}` (poll), feedback, entitlements + entitlement-status + opt-out | Omni |
 | Private markets | companies, IOIs, offerings, SPVs | Out of scope for v1 |
 
@@ -474,7 +474,7 @@ alerts → expiry reminders → research statements beyond fundamentals → save
   | Portfolio | `positions` + `balances` | `position-update` | 10 s / 5 min |
   | Orders | `orders` (open) + `executions` | `order-update` | 2 s while orders are open, else 30 s |
   | Omni | `omni-ai/responses/{id}` | `omni-response` | 1 s → back off, stop on a final status |
-  | Market clock | `/v1/clock` + `market-hours` | `market-status` | 1 min; sets the open/closed pace |
+  | Market clock | `calendars/market-hours` only (`/v1/clock` isn't used) | `market-status` | 1 min; sets the open/closed pace |
 
 - Only poll what's on screen or needed by an active alert. Stop polling when the
   window is hidden, unless tray-mode alerts are on.

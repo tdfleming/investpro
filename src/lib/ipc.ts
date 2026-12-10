@@ -10,6 +10,7 @@ import type {
   CancelAllResult,
   EntitlementAgreement,
   ExecutionPage,
+  Exposure,
   HistoryRange,
   MarketDataSnapshot,
   Instrument,
@@ -163,6 +164,9 @@ export const selectAccount = (accountId: number) =>
 export const listAccounts = () => invoke<Account[]>("list_accounts");
 export const getBalances = () => invoke<AccountBalances>("get_balances");
 export const getPositions = () => invoke<Position[]>("get_positions");
+/** Exposure of positions already loaded (no API call; the maths is Decimal in Rust). */
+export const computeExposure = (positions: Position[]) =>
+  invoke<Exposure>("compute_exposure", { positions });
 export const getPortfolioHistory = (range: HistoryRange) =>
   invoke<PortfolioHistorySegment[]>("get_portfolio_history", { range });
 export const getExecutions = (pageToken?: string) =>

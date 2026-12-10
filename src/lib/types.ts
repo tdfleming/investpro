@@ -430,6 +430,12 @@ export type Execution = {
 
 export type ExecutionPage = { items: Execution[]; nextPageToken?: string };
 
+/**
+ * Result of `compute_exposure` (IPC.md, P8-06): decimal strings computed in Rust. `short` is
+ * a positive amount; `net` = long − short (negative when net short).
+ */
+export type Exposure = { long: string; short: string; gross: string; net: string };
+
 export type MarketSessionType = "overnight" | "pre_market" | "regular" | "after_hours" | "other";
 
 export type SessionSchedule = {
@@ -842,6 +848,8 @@ export type OmniResponseEvent = {
   parts: ResponseContentPart[];
   final: boolean;
   continuedInResponseId?: string;
+  /** The response's assistant message once ClearStreet reports it (`omni_feedback` target). */
+  outputMessageId?: string;
   /**
    * Not in IPC.md: read if Rust ever adds it. Without it, a `failed` response is treated
    * as interrupted ("Omni was interrupted. Send your message again.").

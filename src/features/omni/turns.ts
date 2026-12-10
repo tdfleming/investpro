@@ -56,6 +56,8 @@ export type OmniTurn = {
   errorMessage?: string;
   /** `omni_send` itself was rejected (nothing is being polled). */
   sendError?: AppError;
+  /** The polled response's assistant message id, once reported (feedback target). */
+  outputMessageId?: string;
 };
 
 export const OMNI_INTERRUPTED = "Omni was interrupted. Send your message again.";
@@ -93,6 +95,7 @@ function statusFields(ev: OmniResponseEvent) {
     continuedIn: ev.continuedInResponseId,
     interrupted,
     errorMessage: !interrupted ? ev.error?.message : undefined,
+    outputMessageId: ev.outputMessageId,
   };
 }
 
@@ -238,6 +241,7 @@ export function attachSend(
         hops: follower.hops.slice(k + 1),
         interrupted: follower.interrupted,
         errorMessage: follower.errorMessage,
+        outputMessageId: follower.outputMessageId,
       };
       stopped = {
         ...follower,
@@ -250,6 +254,7 @@ export function attachSend(
         hops: follower.hops.slice(0, k),
         interrupted: false,
         errorMessage: undefined,
+        outputMessageId: undefined,
       };
     }
     return turns.map((t) => (t === local ? taken : t === follower ? stopped : t));

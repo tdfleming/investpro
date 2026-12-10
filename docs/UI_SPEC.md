@@ -254,6 +254,26 @@ visible).
   `position-update`, `market-data`, `order-update`.
 - Empty positions: "No positions yet. Search for a symbol to place your first order."
 
+**Exposure (P8-06).** A section "Exposure" (section title 15/600) under the four tiles,
+before the history chart, with four more tiles in the same grid:
+- GROSS EXPOSURE = long + short, sub-line "Long + short".
+- NET EXPOSURE = long − short (negative when net short, shown `−$…`; neutral colour, it
+  isn't a gain or loss), sub-line "Long − short".
+- LONG EXPOSURE = sum of the market value of long positions, sub-line "Market value of long
+  positions".
+- SHORT EXPOSURE = sum of the absolute market value of short positions, shown as a positive
+  amount, sub-line "Market value of short positions".
+
+Definitions (Rust, `src-tauri/src/exposure.rs`, `rust_decimal`): each position counts with
+`|market_value|`; it is short when its `quantity` is negative, long otherwise. ClearStreet's
+`market_value` is already quantity × price × the contract multiplier for options (spec
+example: 10 calls at 2.70 → "2700.00"), so options are counted at their full dollar value
+and the multiplier is not applied twice. Positions with `instrument_type` CASH or quantity 0
+are left out. An empty portfolio shows $0.00 in all four. Values are not delta-adjusted.
+Data: `compute_exposure` on the loaded positions (recomputed on every `position-update`);
+loading = four skeleton tiles; a compute error = `ErrorState` with "Retry"; when the
+positions themselves fail, the section is hidden (the Positions card shows the error).
+
 ### 5.4 Orders (`/orders`): canvas "Orders"
 Left: **Order ticket** panel. Right: **Batch preview** card, then **Order lists** card.
 
@@ -261,7 +281,8 @@ Order ticket fields, in order:
 1. Symbol (search-as-you-type). Under it a quote strip from ClearStreet snapshot:
    `Bid 89.11 × 300   Ask 89.13 × 500   ClearStreet · 2s`.
 2. Side: two-button segmented control Buy / Sell. Selected Buy: `--gain-soft` bg,
-   `--gain` text. Selected Sell: `#3A1D16` bg, `--loss-text`.
+   `--gain` text. Selected Sell: `--loss-soft` bg, `--loss-text` (the `Segmented` `loss`
+   tone; this replaced a raw `#3A1D16` from the canvas, P8-08).
 3. Quantity (decimal string; integer only for options).
 4. Order type: Limit (default), Market, Stop, Stop limit, Trailing stop, Trailing stop
    limit.
@@ -661,6 +682,22 @@ Not drawn on the canvas; build them from the same components:
 - `poller-health` for `omni` in a non-ok state shows its message in `--live` under the
   header ("Omni is having trouble. Retrying…" when it has none).
 
+**Answer feedback (P8-05)** — `src/features/omni/Feedback.tsx`. Under each **completed**
+assistant message (history: role `ASSISTANT` with outcome `completed`; live: a final
+`succeeded` response once the `omni-response` event carries `outputMessageId`) a row:
+"Was this helpful?" (12 px `--muted`) + two icon buttons (32 px, thumb icons,
+`aria-label` "Helpful" / "Not helpful", `aria-pressed` on the chosen one). Errored,
+cancelled, steered or still-running answers get no row. Choosing a thumb sends nothing;
+it opens, under the row, a textarea "Comment (optional)" (2 rows, max 2,000 characters)
+and buttons "Send feedback" (secondary, sm; "Sending…" while busy) and "Cancel" (ghost,
+sm; clears the choice). "Send feedback" calls `omni_feedback` (`up` / `down`, the comment
+only if not blank) once. Success: the form closes, both thumbs are disabled with the
+chosen one still pressed, and "Thanks for the feedback" (12 px `--muted`, `role="status"`)
+follows them. A message keeps that state for the rest of the run (also if it is shown
+again, e.g. reopening the thread). Failure: Rust's message (+ "Request ID: {id}" in mono
+when there is one) in `--loss-text` (`role="alert"`) under the buttons; nothing is marked
+as sent, so the user can try again.
+
 ### 5.9 Chart window (separate Tauri window)
 - Title "Chart: {SYMBOL}". Contains only the TradingView Advanced Chart widget and a
   footer "Chart data: TradingView. May differ from ClearStreet prices."
@@ -775,13 +812,23 @@ confirm) can send.
 | Offline / network errors | live | "Can't reach ClearStreet. Retrying…" | — |
 | Mock build | accent-soft, not dismissible | "Mock build: no real orders, sample data." | — |
 
-As built (P7-04 review): the 401, key-expiry, rate-limit (from the `rate-limited` event,
-`role="status"`, dismissible) and mock banners exist (`features/shell/Banners.tsx`). The
-**403 and offline banners are not built**: a 403 shows as the `forbidden` error where the
-action was started (text in §6.5; the brackets are left out when ClearStreet gave no
-reason), and network trouble shows as the `network` error there plus the amber connection
-dot in the status bar (`poller-health`). Whether to add those two global banners is an
-open question.
+As built (P7-04 review, P8-07): all six banners exist (`features/shell/Banners.tsx`), in
+the order 401, 403, offline, key expiry, rate limit, mock. The 401, key-expiry,
+rate-limit (from the `rate-limited` event, `role="status"`, dismissible) and mock banners
+are as in the table.
+- **403 and offline** are driven by `poller-health` (its `errorKind`, IPC.md § Events)
+  from the quotes, portfolio, orders and clock pollers (Omni has its own notice, §5.8),
+  and only while the session is `connected`. Each poller's latest event counts: a
+  `forbidden` failure shows the 403 banner with Rust's message (the §6.5 sentence, with
+  ClearStreet's reason in brackets when it gave one; loss colours, `role="alert"`); a
+  `network` failure shows "Can't reach ClearStreet. Retrying…" (live colours,
+  `role="status"`). Both clear by themselves as soon as those pollers' next runs succeed
+  (or the pollers pause). Both are dismissible ("Dismiss", aria-labels "Dismiss permission
+  notice" / "Dismiss connection notice"); a dismissed banner stays hidden until its
+  condition clears, so the next outage (or a different 403 message) shows it again.
+- 5xx (`server`) and 429 failures don't show these (429 has its own banner). A 403 or
+  network error from a user action is still shown where the action was started (§6.5);
+  the global banners only reflect the background pollers.
 
 ### 6.3 Native dialog copy (Rust, `tauri-plugin-dialog`)
 Exact strings. The safe/cancel button is the default (Enter/Esc both pick it).
@@ -851,7 +898,7 @@ that is still live or unresolved (ClearStreet lists it with a status other than
 `REJECTED` / `CANCELLED`, e.g. `SENT` or `ACCEPTED`, or a local `UNKNOWN` row), a
 paragraph is added before the footer line: `You already sent an instruction for this
 contract today ({STATUS}). Check Option instructions before sending another.` It never
-blocks. In the main-window dialog (§5.7) "Review and send…" starts at most one send at a
+blocks. In the main-window dialog (§5.7) "Review instruction…" starts at most one send at a
 time (a synchronous guard, so a double click can't start two); Rust also refuses a
 second concurrent instruction for the account with `blocked` "An instruction is already
 being sent."

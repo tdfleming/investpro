@@ -6,6 +6,7 @@ import { fmtAccount } from "../../lib/format";
 import { getBalances, getPositions } from "../../lib/ipc";
 import { toAppError, type HistoryRange } from "../../lib/types";
 import { useSessionStore } from "../shell/sessionStore";
+import { ExposureTiles } from "./ExposureTiles";
 import { HistoryChart } from "./HistoryChart";
 import { PositionsSkeleton, PositionsTable } from "./PositionsTable";
 import { RightRail } from "./RightRail";
@@ -82,6 +83,15 @@ export function PortfolioPage() {
           <ErrorState error={toAppError(balances.error)} onRetry={() => void balances.refetch()} />
         ) : (
           <Tiles balances={balances.data} />
+        )}
+
+        {enabled && (
+          <ExposureTiles
+            accountId={accountId}
+            positions={positions.data}
+            positionsUpdatedAt={positions.dataUpdatedAt}
+            positionsError={positions.isError}
+          />
         )}
 
         <HistoryChart accountId={accountId} range={range} enabled={enabled} />

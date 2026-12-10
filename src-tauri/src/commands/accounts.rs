@@ -15,6 +15,7 @@ use crate::clearstreet::models::{
 };
 use crate::clearstreet::pagination::fetch_all;
 use crate::error::AppError;
+use crate::exposure::{self, Exposure};
 use crate::state::AppState;
 
 /// Largest page the spec allows for accounts, positions and executions.
@@ -198,6 +199,13 @@ pub async fn get_balances(state: State<'_, AppState>) -> Result<AccountBalances,
 pub async fn get_positions(state: State<'_, AppState>) -> Result<Vec<Position>, AppError> {
     let account_id = selected_account(&state)?;
     fetch_positions(state.api.as_ref(), account_id).await
+}
+
+/// `compute_exposure` (P8-06): long / short / gross / net exposure of the positions the UI
+/// already holds (from `get_positions` / `position-update`). No API call.
+#[tauri::command]
+pub async fn compute_exposure(positions: Vec<Position>) -> Result<Exposure, AppError> {
+    Ok(exposure::compute(&positions))
 }
 
 #[tauri::command]

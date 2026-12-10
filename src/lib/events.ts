@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type {
   AccountBalances,
   AlertFiredEvent,
+  AppErrorKind,
   MarketDataSnapshot,
   OmniResponseEvent,
   OrderUpdate,
@@ -20,6 +21,8 @@ export type PollerHealthEvent = {
   lastOkAt?: string;
   state: "ok" | "backing_off" | "paused" | "error";
   message?: string;
+  /** `AppError.kind` of a failed run (P8-07 banners); absent on ok / paused. */
+  errorKind?: AppErrorKind;
 };
 
 export type MarketStatusEvent = {

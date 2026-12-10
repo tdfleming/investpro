@@ -8,6 +8,7 @@ import { omniCancel } from "../../lib/ipc";
 import { toAppError, type AppError, type OmniMessage } from "../../lib/types";
 import { ActionCard } from "./ActionCard";
 import { isObj, safeParts } from "./actionFormat";
+import { Feedback } from "./Feedback";
 import { OMNI_INTERRUPTED, isPolling, type OmniTurn } from "./turns";
 
 export const EMPTY_THREAD = "Ask about your portfolio, a symbol, or an order.";
@@ -241,6 +242,7 @@ function HistoryMessage({ m }: { m: OmniMessage }) {
       <SafeParts parts={parts} responseId={null} done final />
       {interrupted && <Notice>{OMNI_INTERRUPTED}</Notice>}
       {m.outcome === "errored" && !interrupted && m.error && <Notice>{m.error.message}</Notice>}
+      {m.role === "ASSISTANT" && m.outcome === "completed" && <Feedback messageId={m.id} />}
     </div>
   );
 }
@@ -267,6 +269,9 @@ function LiveTurn({ turn }: { turn: OmniTurn }) {
         {turn.final && turn.errorMessage && <Notice>{turn.errorMessage}</Notice>}
         {turn.final && turn.status === "canceled" && (
           <p className="text-[12px] text-muted">Stopped.</p>
+        )}
+        {turn.final && turn.status === "succeeded" && turn.outputMessageId && (
+          <Feedback messageId={turn.outputMessageId} />
         )}
       </div>
     </div>

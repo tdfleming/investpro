@@ -35,6 +35,7 @@ vi.mock("../../lib/ipc", () => ({
   omniGetMessages: vi.fn(),
   omniSend: vi.fn(),
   omniCancel: vi.fn(),
+  omniFeedback: vi.fn(),
   omniActionToDrafts: vi.fn(),
   validateOrder: vi.fn(),
   listOrders: vi.fn(),
@@ -256,6 +257,37 @@ describe("chat (P4-04)", () => {
     expect(unnamedControls()).toEqual([]);
   });
 
+  it("P8-05: a succeeded answer gets feedback for its output message; a running one doesn't", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.omniSend).mockResolvedValue({ threadId: "t-1", responseId: "r-1" });
+    vi.mocked(ipc.omniFeedback).mockResolvedValue(undefined);
+    renderWithProviders(<Harness />);
+    const box = await screen.findByRole("textbox", { name: "Message Omni" });
+    await user.type(box, "How is AAPL?{Enter}");
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-1",
+      threadId: "t-1",
+      status: "running",
+      parts: [{ type: "text", text: "AAPL is" }],
+      final: false,
+    });
+    expect(screen.queryByRole("button", { name: "Helpful" })).not.toBeInTheDocument();
+    await emit({
+      accountId: ACCOUNT,
+      responseId: "r-1",
+      threadId: "t-1",
+      status: "succeeded",
+      parts: [{ type: "text", text: "AAPL is up today." }],
+      final: true,
+      outputMessageId: "msg-out-1",
+    });
+    await user.click(screen.getByRole("button", { name: "Not helpful" }));
+    await user.click(screen.getByRole("button", { name: "Send feedback" }));
+    expect(ipc.omniFeedback).toHaveBeenCalledWith("msg-out-1", "down", undefined);
+    expect(await screen.findByText("Thanks for the feedback")).toBeInTheDocument();
+  });
+
   it("Shift+Enter adds a newline instead of sending", async () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness />);
@@ -333,6 +365,8 @@ describe("chat (P4-04)", () => {
     expect(ipc.omniGetMessages).toHaveBeenCalledWith("t-7");
     const log = screen.getByRole("log", { name: "Omni conversation" });
     await within(log).findByText("AAPL is up today.");
+    // P8-05: the completed assistant message (only) has feedback buttons.
+    expect(within(log).getAllByRole("button", { name: "Helpful" })).toHaveLength(1);
     // Ordered by seq: the user message first.
     expect(log.textContent?.indexOf("How is AAPL?")).toBeLessThan(
       log.textContent?.indexOf("AAPL is up today.") ?? 0,

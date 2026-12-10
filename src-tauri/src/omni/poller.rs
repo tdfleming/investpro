@@ -77,6 +77,9 @@ pub struct ResponseSnapshot {
     pub continued_in_response_id: Option<String>,
     #[serde(default)]
     pub error: Option<OmniError>,
+    /// The assistant message this response writes (target of `omni_feedback`).
+    #[serde(default)]
+    pub output_message_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -134,6 +137,9 @@ pub struct OmniResponseEvent {
     pub continued_in_response_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<OmniEventError>,
+    /// The response's `output_message_id` once ClearStreet reports it (UI: feedback target).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_message_id: Option<String>,
 }
 
 pub type OmniEmitter = Arc<dyn Fn(&OmniResponseEvent) + Send + Sync>;
@@ -252,6 +258,7 @@ impl Active {
             is_final: true,
             continued_in_response_id: None,
             error: Some(error),
+            output_message_id: None,
         }
     }
 }
@@ -342,6 +349,10 @@ fn apply_snapshot(
         is_final: false,
         continued_in_response_id: continued.clone(),
         error: None,
+        output_message_id: snapshot
+            .output_message_id
+            .clone()
+            .filter(|id| !id.is_empty()),
     };
 
     let next = if still_running {
@@ -761,6 +772,31 @@ mod tests {
         // Idle cadence once nothing is active.
         let idle = OmniPoller::new(recorder().0);
         assert_eq!(idle.cadence(Instant::now()), IDLE_INTERVAL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn final_event_carries_output_message_id() {
+        let (emit, events) = recorder();
+        let poller = OmniPoller::new(emit);
+        let mut done = snap(R1, "succeeded", prefill());
+        done["output_message_id"] = json!("019dbafd-db61-73a0-8bd9-d4034d132f81");
+        let api = OmniFake::new()
+            .get(&path(R1), snap(R1, "running", thinking()))
+            .get(&path(R1), done);
+        poller.track(R1, THREAD, ACCOUNT);
+        drive(&poller, &api, 5).await;
+        let events = events.lock().expect("lock").clone();
+        let first = serde_json::to_value(&events[0]).expect("json");
+        assert!(
+            first.get("outputMessageId").is_none(),
+            "absent until reported"
+        );
+        let last = serde_json::to_value(events.last().expect("event")).expect("json");
+        assert_eq!(last["final"], json!(true));
+        assert_eq!(
+            last["outputMessageId"],
+            json!("019dbafd-db61-73a0-8bd9-d4034d132f81")
+        );
     }
 
     #[tokio::test(start_paused = true)]
