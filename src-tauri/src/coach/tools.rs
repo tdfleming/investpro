@@ -309,6 +309,7 @@ pub fn allowed(route: CoachRoute) -> &'static [&'static str] {
     match route {
         CoachRoute::Ask => &TOOL_ALLOWLIST,
         CoachRoute::ExplainTerm => &["get_lesson", "get_glossary_term"],
+        // About the company only: nothing of the user's is needed, so nothing can be sent.
         CoachRoute::CompanySummary => &[
             "get_instrument",
             "get_fundamentals",
@@ -316,8 +317,6 @@ pub fn allowed(route: CoachRoute) -> &'static [&'static str] {
             "get_events",
             "get_analyst_consensus",
             "get_transcript_excerpt",
-            "get_plan",
-            "get_holdings",
         ],
         CoachRoute::DailyBrief => &["get_holdings", "get_news", "get_events", "get_plan"],
         CoachRoute::MonthlyReview => &[

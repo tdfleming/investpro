@@ -420,7 +420,12 @@ fn finished_answer(
         answer_id: uuid::Uuid::now_v7().to_string(),
         route: request.route,
         model: request.model,
-        served_by: response.model.clone(),
+        // The API may name the same model with a date; only a fallback is another model.
+        served_by: if response.served_by_fallback() {
+            response.model.clone()
+        } else {
+            request.model.id().to_owned()
+        },
         text: done.text,
         figures: done.figures,
         citations: done.citations,

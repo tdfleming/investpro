@@ -99,6 +99,15 @@ impl Reply {
         reply
     }
 
+    /// An answer whose `model` is spelled `model` (the API may add a date), no fallback.
+    pub fn served_as(model: &str, text: &str) -> Self {
+        let mut reply = Self::text(text);
+        if let Ok(m) = &mut reply.0 {
+            m["model"] = json!(model);
+        }
+        reply
+    }
+
     /// A short answer with exactly these token counts.
     pub fn usage(input: u64, output: u64, cache_write: u64, cache_read: u64) -> Self {
         let mut reply = Self::text("OK.");

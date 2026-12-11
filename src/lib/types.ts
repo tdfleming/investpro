@@ -1373,7 +1373,7 @@ export type GuidedOrderPlan = {
   blocks: { code: GuidedBlockReason; message: string }[];
 };
 
-/** IPC.md `InstrumentFit`: the "How it fits your plan" card. Percents have one decimal. */
+/** IPC.md `InstrumentFit`: the "How it fits your plan" card. Percents have at most one decimal. */
 export type InstrumentFit = {
   money: Money;
   instrumentId: string;

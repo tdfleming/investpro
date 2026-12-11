@@ -696,6 +696,15 @@ fn a_fallback_is_named_and_removed_advice_is_logged_without_its_text() {
     assert!(!log.contains("XYZZY") && !log.contains("SECRETQ"), "{log}");
 }
 
+#[tokio::test]
+async fn a_dated_model_name_is_not_a_fallback() {
+    let world = World::new();
+    let anthropic = fake([Reply::served_as("claude-opus-5-5-20260901", "Hello.")]);
+    let run = world.run(&anthropic, request(CoachRoute::Ask, "Hi?"));
+    let answer = run.await.expect("answer").answer;
+    assert_eq!(answer.served_by, CoachModel::Opus.id());
+}
+
 /// Every route end to end over HTTP against `mock/coach.mjs`: the mock accepts the real
 /// request bodies and reads the route from the system prompt.
 #[cfg(not(feature = "prod"))]

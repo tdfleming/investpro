@@ -1050,7 +1050,6 @@ are stored sorted.
 |---|---|---|---|
 | `guided_plan_order` | `req: GuidedOrderRequest` | `GuidedOrderPlan` | Guided mode only (else `blocked`). Fresh snapshot + instrument + positions + balances (paper in practice). Converts dollars → quantity and the protected limit (SAFETY.md §9.2), runs `guided::rules::check` and `guided::facts`. Sends nothing; previews nothing. |
 | `guided_broad_funds` | — | `{ symbol: string; instrumentId: string \| null; name: string; whatItIs: string }[]` | The shipped broad-fund list (static), ids resolved once per session. |
-
 | `guided_instrument_fit` | `instrumentId: string` | `InstrumentFit` | Added 2026-12-10 (user decision) for the "How it fits your plan" card (UI_SPEC §10.5). Guided mode only (else `blocked`). Read-only, no AI: current money's holdings and the accepted plan. Creates no plan, draft or order. |
 
 ```ts
@@ -1068,7 +1067,7 @@ type InstrumentFit = {
   asOf: string;
 };
 ```
-Percents have one decimal. Holdings that can't be read are an error, never "you don't own any".
+Percents have at most one decimal ("14.2", "10"). Holdings that can't be read are an error, never "you don't own any".
 A holding whose sector can't be read makes `sameSectorCount` `null`, not a lower count.
 
 **As built (N4-05):** `commands/guided.rs` `instrument_fit`, with the holdings, limits and
@@ -1321,7 +1320,7 @@ type CoachAnswer = {
   answerId: string;           // uuid v7
   route: CoachRoute;
   model: CoachModel;          // requested
-  servedBy: string;           // response.model (differs after a fallback)
+  servedBy: string;           // `model`, or response.model after a fallback
   text: string;               // restricted markdown (UI_SPEC §10.12) with {{fig:id}} and [[c:id]] tokens
   figures: Record<string, Figure>;
   citations: Citation[];
@@ -1348,7 +1347,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 |---|---|---|---|---|---|
 | `explain_term` | low | text | no | 2,000 | glossary, lesson |
 | `ask` | medium | text | yes | 16,000 | all read tools |
-| `company_summary` | medium | JSON schema (sections) | no | 8,000 | instrument, fundamentals, news, events, analysts, transcript excerpt, plan, holdings |
+| `company_summary` | medium | JSON schema (sections) | no | 8,000 | instrument, fundamentals, news, events, analysts, transcript excerpt (no plan or holdings: the card is about the company only) |
 | `pretrade_review` | medium | JSON schema (one note per fact + summary) | no | 4,000 | none (facts in the prompt) |
 | `daily_brief` | medium | text | yes | 16,000 | holdings, news, events, plan health |
 | `monthly_review` | high | text | yes | 32,000 | journal, holdings, portfolio history, plan |
