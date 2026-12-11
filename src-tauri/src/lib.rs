@@ -314,7 +314,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         db.clone(),
         Arc::new(clearstreet::read_only::ReadOnlyClient::new(api.clone())),
         Arc::new(chrono::Utc::now),
-        paper::engine::no_guided_rules(),
+        // N3-02: the shared N-rules (practice is always Guided).
+        paper::engine::guided_rules(),
     ));
     // Every mode/money change drops the paper tokens too (SAFETY.md §9.1).
     let token_paper = paper.clone();
@@ -376,6 +377,34 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     // Broad-fund list with ids resolved once per run (plan health, `guided_broad_funds`).
     let broad_funds = Arc::new(learn::BroadFunds::new());
+    // Guided mode's N-rules (N3-02): the real gate's inputs besides the API (the gate
+    // reads the mode from the shared money gate), and the practice engine's broad funds.
+    let subtype_session = session.clone();
+    previews.set_guided_inputs(safety::guided::GuidedInputs {
+        db: db.clone(),
+        broad_funds: broad_funds.clone(),
+        calendar: Arc::new(history::TradingCalendar::default()),
+        subtype: Arc::new(move |account_id| {
+            subtype_session
+                .accounts()
+                .iter()
+                .find(|a| a.id == account_id)
+                .map(|a| a.subtype)
+        }),
+    });
+    let (paper_funds, paper_funds_api) = (broad_funds.clone(), api.clone());
+    paper.set_core_funds(Arc::new(move || {
+        let (funds, api) = (paper_funds.clone(), paper_funds_api.clone());
+        Box::pin(async move {
+            match funds.list(api.as_ref()).await {
+                Ok(list) => list,
+                Err(e) => {
+                    tracing::warn!(error = %e.message, "couldn't read the broad-fund list for practice");
+                    Vec::new()
+                }
+            }
+        })
+    }));
     // Daily closes recorder (N1-06): once per trading day after 16:15 New York time (or
     // at the next start), one chunked snapshot read into `daily_closes`. Fed by the
     // portfolio poller (only while connected). Read-only. Extra ids: the broad-fund ids

@@ -5,6 +5,11 @@
 //! 3. Only orders whose preview succeeded are sent.
 //! 4. Native dialog; the safe button sends nothing and leaves the token valid.
 //!    Live trading and the selected account are checked again after the dialog closes.
+//!    Guided mode (N3-02, SAFETY.md N-5/N-6), from what the preview stored with the token:
+//!    before the cool-off ends the submit is refused (`blocked`, token kept, no dialog);
+//!    when the batch went over a plan limit, the "Go above your plan's limit?" dialog comes
+//!    **first** (its safe button sends nothing: `cancelled_by_user`, token kept), then this
+//!    dialog. A Pro batch has no stored decision and nothing changes.
 //! 5. The token is consumed; `audit_log` `submit_started` and a `pending_send`
 //!    `unknown_orders` row per order are written **before** the call (if either write
 //!    fails, nothing is sent).
@@ -26,11 +31,12 @@ use crate::clearstreet::models::{OrderType, Side};
 use crate::clearstreet::{ClearStreetApi, Envelope};
 use crate::db::{self, AuditAction, Db, UnknownOrder, UnknownState};
 use crate::error::{AppError, ErrorKind};
+use crate::guided::rules::{ACK_CONFIRM_LABEL, ACK_SAFE_LABEL, ACK_TITLE};
 use crate::orders::summary::fmt_money;
 use crate::safety::audit;
 use crate::safety::dialog::ConfirmDialog;
 use crate::safety::live::{LiveTrading, SelectedAccount, account_label};
-use crate::safety::preview::{PreviewOutcome, PreviewStore, StoredOrder};
+use crate::safety::preview::{PREVIEW_EXPIRED_MESSAGE, PreviewOutcome, PreviewStore, StoredOrder};
 
 pub const SAFE_LABEL: &str = "Cancel";
 pub const MSG_NOTHING_READY: &str =
@@ -412,6 +418,17 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     deps.live.require_on_for(account_id)?;
     // 2. S-6: token valid (marks it "confirming").
     let batch = deps.previews.begin_submit(token, account_id)?;
+    // N-6 (Guided): refused before the cool-off ends, before any dialog; token kept.
+    if let Some(e) = batch.guided.as_ref().and_then(|g| g.cool_off_refusal()) {
+        deps.previews.cancel_submit(token);
+        return Err(e);
+    }
+    // Guided mode only sends batches the N-rules checked. (A mode change drops every
+    // token, so this is a second line of defence.)
+    if batch.guided.is_none() && deps.previews.money_gate().is_guided() {
+        deps.previews.cancel_submit(token);
+        return Err(AppError::blocked(PREVIEW_EXPIRED_MESSAGE));
+    }
     // 3. Only READY orders.
     let ready = batch.ready_orders();
     if ready.is_empty() {
@@ -428,6 +445,40 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
             return Err(e);
         }
     };
+    let ids: Vec<String> = ready.iter().map(|o| o.client_order_id.clone()).collect();
+    // N-5 (Guided): "Go above your plan's limit?" first; declining sends nothing.
+    if let Some(ack) = batch.guided.as_ref().and_then(|g| g.acknowledge()) {
+        let dialog = deps.dialog.clone();
+        let message = ack.dialog_message();
+        let asked = tokio::task::spawn_blocking(move || {
+            dialog.confirm(ACK_TITLE, &message, ACK_SAFE_LABEL, ACK_CONFIRM_LABEL)
+        })
+        .await;
+        match asked {
+            Ok(true) => {}
+            Ok(false) => {
+                deps.previews.cancel_submit(token);
+                audit::record(
+                    &deps.db,
+                    audit::entry(
+                        AuditAction::DialogDeclined,
+                        Some(account_id),
+                        Some(token.to_string()),
+                        ids,
+                        format!("{ACK_TITLE} {ACK_SAFE_LABEL}"),
+                    ),
+                    "declined",
+                    None,
+                )
+                .await;
+                return Err(AppError::cancelled_by_user());
+            }
+            Err(e) => {
+                deps.previews.cancel_submit(token);
+                return Err(AppError::from(e));
+            }
+        }
+    }
     let dialog = deps.dialog.clone();
     let shown = copy.clone();
     let confirmed = tokio::task::spawn_blocking(move || {
@@ -446,7 +497,6 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
             return Err(AppError::from(e));
         }
     };
-    let ids: Vec<String> = ready.iter().map(|o| o.client_order_id.clone()).collect();
     let lines = ready
         .iter()
         .map(|o| o.summary.as_str())
@@ -709,6 +759,156 @@ mod tests {
         assert!(submits[0].guarded, "TradingGuard attached");
         assert_eq!(submits[0].path, "/v1/accounts/19816/orders");
         assert_eq!(submits[0].timeout, Some(trading::SUBMIT_TIMEOUT));
+    }
+
+    /// A harness whose store is in Guided mode (N3-02).
+    async fn guided_harness(api: FakeApi) -> Harness {
+        let mut h = Harness::new(api, true).await;
+        h.previews = crate::safety::guided::test_support::guided_store();
+        h
+    }
+
+    /// Long 200 AAPL: a SELL of 150 at 150 is 22.5 % of the 100,000 portfolio (cool-off,
+    /// no acknowledgment: sells never need one).
+    fn holding_aapl() -> FakeApi {
+        FakeApi::new().with_positions(vec![crate::testing::fake_api::position(
+            "AAPL",
+            crate::testing::fake_api::AAPL_ID,
+            "200",
+            true,
+        )])
+    }
+
+    fn big_sell() -> OrderDraft {
+        OrderDraft {
+            side: crate::clearstreet::models::Side::Sell,
+            ..draft("d1", "AAPL", "150", "150")
+        }
+    }
+
+    fn titles(dialog: &FakeDialog) -> Vec<String> {
+        dialog
+            .shown
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|s| s.0.clone())
+            .collect()
+    }
+
+    /// N-5: over the plan's limit, "Go above your plan's limit?" comes first (exact
+    /// UI_SPEC §10.11 copy); its safe button sends nothing and keeps the token; confirming
+    /// both dialogs sends.
+    #[tokio::test]
+    async fn n5_ack_declined_sends_nothing() {
+        let h = guided_harness(FakeApi::new()).await;
+        // 100 × 150 = 15,000: 15 % of the portfolio, over the 10 % limit, under the 20 %
+        // cool-off.
+        let res = h.preview(&[draft("d1", "AAPL", "100", "150")]).await;
+        let dialog = Arc::new(FakeDialog::answers([false]));
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("declined");
+        assert_eq!(err.kind, ErrorKind::CancelledByUser);
+        assert_eq!(
+            dialog.shown.lock().expect("lock").clone(),
+            vec![(
+                "Go above your plan's limit?".to_string(),
+                "This makes AAPL 15% of your portfolio. Your plan's limit is 10%.\n\nYou can \
+                 change your limits in your plan."
+                    .to_string()
+            )],
+            "only the acknowledgment; the submit dialog never opened"
+        );
+        assert!(h.api.submits().is_empty(), "nothing sent");
+        assert!(
+            h.audit()
+                .contains(&("dialog_declined".to_string(), Some("declined".to_string())))
+        );
+        peek(&h, &res.token);
+
+        let dialog = Arc::new(FakeDialog::answers([true, true]));
+        h.submit(dialog.clone(), &res.token)
+            .await
+            .expect("both confirmed");
+        assert_eq!(
+            titles(&dialog),
+            vec!["Go above your plan's limit?", "Send 1 live order?"]
+        );
+        assert_eq!(h.api.submits().len(), 1);
+
+        // The submit dialog's safe button after the acknowledgment also sends nothing.
+        let res = h.preview(&[draft("d1", "AAPL", "100", "150")]).await;
+        let dialog = Arc::new(FakeDialog::answers([true, false]));
+        let err = h.submit(dialog, &res.token).await.expect_err("declined");
+        assert_eq!(err.kind, ErrorKind::CancelledByUser);
+        assert_eq!(h.api.submits().len(), 1, "still only the first");
+    }
+
+    /// N-6: before the cool-off ends the submit is `blocked` with the exact message, no
+    /// dialog opens, nothing is sent and the token stays usable.
+    #[tokio::test]
+    async fn n6_submit_before_cool_off_blocked_token_kept() {
+        let h = guided_harness(holding_aapl()).await;
+        let res = h.preview(&[big_sell()]).await;
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("cool-off");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Take a moment: this order is 22.5% of your portfolio. You can submit in 30 s."
+        );
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.submits().is_empty());
+        let batch = peek(&h, &res.token);
+        assert!(batch.guided.is_some(), "token kept with its decision");
+    }
+
+    /// N-6: once the cool-off has passed (the token's clock), the submit goes on to the
+    /// normal dialog and sends; the 60 s token life is unchanged.
+    #[tokio::test(start_paused = true)]
+    async fn n6_submit_after_cool_off_proceeds_to_dialog() {
+        let h = guided_harness(holding_aapl()).await;
+        let res = h.preview(&[big_sell()]).await;
+        tokio::time::advance(std::time::Duration::from_secs(29)).await;
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("1 s left");
+        assert!(
+            err.message.ends_with("You can submit in 1 s."),
+            "{}",
+            err.message
+        );
+        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        h.submit(dialog.clone(), &res.token)
+            .await
+            .expect("after the cool-off");
+        assert_eq!(titles(&dialog), vec!["Send 1 live order?"]);
+        assert_eq!(h.api.submits().len(), 1);
+    }
+
+    /// Guided mode only sends what the N-rules checked: a Pro batch can't be submitted
+    /// once the gate is Guided (a mode change also drops it).
+    #[tokio::test]
+    async fn guided_gate_refuses_a_batch_without_a_guided_decision() {
+        use crate::mode::Mode;
+        let h = Harness::new(FakeApi::new(), true).await;
+        let res = h.preview(&[draft("d1", "AAPL", "1", "150")]).await;
+        h.previews.money_gate().set_mode(Mode::Guided);
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let err = h
+            .submit(dialog.clone(), &res.token)
+            .await
+            .expect_err("unchecked");
+        assert_eq!(err.message, crate::safety::preview::PREVIEW_EXPIRED_MESSAGE);
+        assert!(dialog.shown.lock().expect("lock").is_empty());
+        assert!(h.api.submits().is_empty());
     }
 
     #[tokio::test]

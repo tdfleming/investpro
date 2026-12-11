@@ -787,14 +787,25 @@ results, money/quantity/percent as decimal **strings**, `AppError` on failure.
 **Changes to existing contracts (planned, with the phase that makes them):**
 - `preview-invalidated.reason` gains `'mode_changed'` (N1; as built N1-03).
 - `PreviewResult` gains `guided?: GuidedPreviewInfo` (N3), present only in Guided mode.
+  As built (N3-02): `safety::guided::GuidedPreviewInfo` (Rust has no `types.rs`; it lives
+  next to the gate), omitted (not `null`) in Pro mode; `paper_preview` always carries it
+  (practice is Guided). `coolOffUntil` is RFC 3339 with milliseconds; `acknowledge` and
+  `warnings` exactly as typed below; an allowed batch with nothing to say is
+  `{ "warnings": [] }`.
 - `preview_batch` gains an optional second argument `guidedPlanId?: string` (N3) that
   links the stored batch to a `GuidedOrderPlan` so Rust can write the journal entry at
   submit. Pro mode never sends it.
 - `preview_batch` / `submit_batch` apply the N-rules when `mode == 'guided'` (N3);
   `submit_batch` raises the N-5 acknowledgment dialog first when
-  `guided.acknowledge` is set, and refuses before `coolOffUntil` (N-6).
+  `guided.acknowledge` is set, and refuses before `coolOffUntil` (N-6). As built (N3-02):
+  the decision is stored with the token, so `submit_batch` enforces it whatever the UI
+  sends; a cool-off refusal is `blocked` with the N-6 message and keeps the token; the
+  acknowledgment's safe button is `cancelled_by_user` and keeps the token;
+  `resubmit_unknown_order` previews through the same rules. Same for `paper_preview` /
+  `paper_submit`. SAFETY.md §9.2 "As built (N3-02)" lists the extra reads.
 - `preview_replace` → `blocked` (`guided_replace`) in Guided mode; `submit_option_instruction`
-  → `blocked` in Guided mode (N3).
+  → `blocked` in Guided mode (N3). As built (N3-02), with the exact SAFETY.md N-1 / N-4
+  messages, before any read; `submit_replace` is refused the same way in Guided mode.
 - Every `mode`/`money` change forces live trading off (`live-trading-changed`) (N1; as built N1-03).
 - `omni_*` commands are unchanged; in Guided mode Omni is reached from the coach dock's
   "Ask ClearStreet Omni" tab when entitled (UI_SPEC §10.9).

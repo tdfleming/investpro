@@ -9,9 +9,11 @@
 //! keeps running in real money: resting practice orders still fill or expire, and
 //! `paper-update` is still emitted.
 //!
-//! `paper_submit` raises the N-5 acknowledgment dialog first when the batch asks for it
-//! (N3), refuses before an N-6 cool-off (N3), then raises the native "Practice order"
-//! dialog (UI_SPEC §10.11). It never needs live trading: no real money moves (N-9).
+//! `paper_preview` runs the N-rules (N3-02, in the engine) and returns their decision as
+//! `PreviewResult.guided` (practice is always Guided). `paper_submit` refuses before an
+//! N-6 cool-off (no dialog, token kept), raises the N-5 "Go above your plan's limit?"
+//! dialog first when the batch asks for it (declined → nothing placed, token kept), then
+//! the native "Practice order" dialog (UI_SPEC §10.11). It never needs live trading: no real money moves (N-9).
 //! `paper_reset_account` raises "Reset practice account?" and writes an `audit_log`
 //! `paper_reset` row.
 
@@ -31,6 +33,7 @@ use crate::paper::engine::{
 };
 use crate::safety::audit;
 use crate::safety::dialog::ConfirmDialog;
+use crate::safety::guided::GuidedPreviewInfo;
 use crate::safety::preview::{PreviewEntry, PreviewResult, ReadyEntry, RejectedEntry};
 use crate::state::AppState;
 
@@ -122,6 +125,7 @@ pub fn preview_result_of(batch: &engine::PaperBatch) -> PreviewResult {
         rejected_count: entries.len() - ready_count,
         ready_count,
         entries,
+        guided: Some(GuidedPreviewInfo::of(&batch.guided)),
     }
 }
 
@@ -152,8 +156,8 @@ pub async fn preview(
 pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResult, AppError> {
     require_practice(deps.money)?;
     let batch = deps.engine.begin_submit(token)?;
-    if let Some(message) = &batch.guided.acknowledge {
-        let ok = confirm(&deps.dialog, acknowledge_dialog_copy(message)).await;
+    if let Some(ack) = &batch.guided.acknowledge {
+        let ok = confirm(&deps.dialog, acknowledge_dialog_copy(&ack.message)).await;
         if !matches!(ok, Ok(true)) {
             deps.engine.cancel_submit(token);
             return Err(ok.err().unwrap_or_else(AppError::cancelled_by_user));

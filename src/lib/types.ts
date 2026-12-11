@@ -184,6 +184,23 @@ export type PreviewResult = {
   entries: PreviewEntry[];
   readyCount: number;
   rejectedCount: number;
+  /** Guided mode only (N-rules; always present for `paper_preview`). */
+  guided?: GuidedPreviewInfo;
+};
+
+/** IPC.md `GuidedPreviewInfo`: what the N-rules decided for a previewed batch. */
+export type GuidedPreviewInfo = {
+  /** N-6, RFC 3339 (Rust clock): `submit_batch` / `paper_submit` refuse before this. */
+  coolOffUntil?: string;
+  /** N-5: submit raises "Go above your plan's limit?" before the submit dialog. */
+  acknowledge?: {
+    symbol: string;
+    /** Decimal string, one decimal at most ("22.5"). */
+    weightAfterPct: string;
+    limitPct: string;
+    kind: "company" | "core";
+  };
+  warnings: "day_trade_third"[];
 };
 
 /** Result of `submit_batch` (IPC.md `SubmitResult`). */
