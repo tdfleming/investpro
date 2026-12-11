@@ -148,6 +148,8 @@ struct State {
     executions: Vec<Value>,
     /// When set, `GET …/executions` fails with this error.
     executions_error: Option<AppError>,
+    /// When set, every `GET …/executions` page says there is another one.
+    executions_endless: bool,
 }
 
 /// A `MarketHoursDetail` for US equities on 2026-12-10: `is_open` with `session`
@@ -336,6 +338,7 @@ impl FakeApi {
                 market_hours_error: None,
                 executions: vec![],
                 executions_error: None,
+                executions_endless: false,
             }),
             before_guarded_send: None,
             during_preview: None,
@@ -421,6 +424,12 @@ impl FakeApi {
     /// `GET …/executions` fails with `e`.
     pub fn executions_error(self, e: AppError) -> Self {
         self.st().executions_error = Some(e);
+        self
+    }
+
+    /// Every `GET …/executions` page names a next page (a list that never ends).
+    pub fn executions_endless(self) -> Self {
+        self.st().executions_endless = true;
         self
     }
 
@@ -970,7 +979,13 @@ impl ClearStreetApi for FakeApi {
                 let st = self.st();
                 match &st.executions_error {
                     Some(e) => Err(e.clone()),
-                    None => Ok(env(Value::Array(st.executions.clone()), 200)),
+                    None => {
+                        let mut page = env(Value::Array(st.executions.clone()), 200);
+                        if st.executions_endless {
+                            page.metadata.next_page_token = Some("more".into());
+                        }
+                        Ok(page)
+                    }
                 }
             }
             ["v1", "calendars", "market-hours"] => {

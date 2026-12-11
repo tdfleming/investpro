@@ -30,12 +30,12 @@ import {
 } from "../../lib/types";
 import { instrumentKey } from "../market/InstrumentPage";
 import { SearchBox } from "../market/SearchBox";
-import { isOtcVenue, looksLikeOsi } from "../orders/schema";
 import { RealMoneyChip } from "../shell/ModeChips";
 import { useModeStore } from "../shell/modeStore";
 import { displayName } from "../today/copy";
 import { usePlanCurrent } from "../today/queries";
 import { BUY_REASONS, REASON_LABEL, SELL_REASONS, STEP_NAMES, stepLabel, TRADE_COPY } from "./copy";
+import { guidedUnavailable } from "./availability";
 import { FactList } from "./FactList";
 import { Gauge } from "./Gauge";
 import {
@@ -60,18 +60,6 @@ import {
 /** Rust's defaults without an accepted plan (D-N5; IPC.md `plan_template`). */
 const DEFAULT_LIMIT_PCT = "10";
 const DEFAULT_CEILING_PCT = "35";
-
-/** "Not available in Guided mode" for options, OTC stocks and anything not a stock/fund. */
-export function guidedUnavailable(inst: Instrument): string | null {
-  const type = inst.instrument_type;
-  if (type === "OPTION" || looksLikeOsi(inst.symbol) || isOtcVenue(inst.venue)) {
-    return TRADE_COPY.notAvailable;
-  }
-  if (type !== undefined && type !== null && type !== "COMMON_STOCK") {
-    return TRADE_COPY.notAvailable;
-  }
-  return null;
-}
 
 function toTradeInstrument(inst: Instrument): TradeInstrument {
   return { id: inst.id, symbol: inst.symbol, name: inst.name?.trim() ?? "" };

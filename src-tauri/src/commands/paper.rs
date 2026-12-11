@@ -30,6 +30,7 @@ use tauri::State;
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
 use crate::guided::journal::{self, TradeSeed};
+use crate::guided::rules::{ACK_CONFIRM_LABEL, ACK_SAFE_LABEL, ACK_TITLE};
 use crate::mode::Money;
 use crate::orders::OrderDraft;
 use crate::paper::engine::{
@@ -162,6 +163,24 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
     let batch = deps.engine.begin_submit(token)?;
     if let Some(ack) = &batch.guided.acknowledge {
         let ok = confirm(&deps.dialog, acknowledge_dialog_copy(&ack.message)).await;
+        // DB_SCHEMA.md 0003: one `guided_ack` row per answer (`ok` / `declined`); no
+        // account (practice). A dialog error writes nothing.
+        let answered = match ok {
+            Ok(true) => Some(("ok", ACK_CONFIRM_LABEL)),
+            Ok(false) => Some(("declined", ACK_SAFE_LABEL)),
+            Err(_) => None,
+        };
+        if let Some((outcome, label)) = answered {
+            let ids: Vec<String> = batch.ready_orders().iter().map(|o| o.id.clone()).collect();
+            let entry = audit::entry(
+                AuditAction::GuidedAck,
+                None,
+                Some(token.to_string()),
+                ids,
+                format!("Practice · {ACK_TITLE} {label}"),
+            );
+            audit::record(&deps.db, entry, outcome, None).await;
+        }
         if !matches!(ok, Ok(true)) {
             deps.engine.cancel_submit(token);
             return Err(ok.err().unwrap_or_else(AppError::cancelled_by_user));
@@ -339,7 +358,7 @@ pub async fn paper_preview(
         .map(|id| {
             state
                 .guided_plans
-                .seed_for(&id, Money::Practice, &drafts, chrono::Utc::now())
+                .seed_for(&id, Money::Practice, None, &drafts, chrono::Utc::now())
         })
         .transpose()?;
     preview(&state.paper, &mode, &drafts, journal).await

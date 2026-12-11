@@ -114,7 +114,7 @@ pub async fn preview_batch(
         Some(id) if state.mode.current() == (Mode::Guided, Money::Real) => Some(
             state
                 .guided_plans
-                .seed_for(&id, Money::Real, &drafts, now)?,
+                .seed_for(&id, Money::Real, Some(account_id), &drafts, now)?,
         ),
         _ => None,
     };

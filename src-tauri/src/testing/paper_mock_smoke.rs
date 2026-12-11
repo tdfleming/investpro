@@ -40,7 +40,7 @@ fn mock_url() -> String {
 /// The smoke only runs against a local mock: the URL must parse, be `http`, and its host
 /// must be exactly `localhost` or `127.0.0.1` (a prefix check would let
 /// `http://localhost.example.com` or `http://127.0.0.1.evil` through).
-fn is_local_mock(base: &str) -> bool {
+pub(super) fn is_local_mock(base: &str) -> bool {
     url::Url::parse(base).is_ok_and(|u| {
         u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1"))
     })

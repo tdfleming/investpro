@@ -521,3 +521,121 @@ fn journal_trade_reason_labels_match_ui_spec() {
         assert_eq!(TradeReason::parse(r.as_str()), Some(r));
     }
 }
+
+/// Review fix 4: an entry written right before the app stopped (killed between the entry
+/// write and the `submit_started` audit row or the `pending_send` rows) is `not_sent` at
+/// the next start. Any trace of a send (pending/unknown row, broker id, finished submit
+/// audit row) leaves it alone.
+#[test]
+fn journal_entry_stranded_before_sending_is_not_sent_at_startup() {
+    let db = db();
+    let later = now() + Duration::seconds(1);
+    let audit_row = |ids: &[&str], finished: Option<&str>| {
+        let id = db::audit(
+            &db,
+            &db::AuditEntry {
+                at: later,
+                account_id: Some(19816),
+                action: db::AuditAction::SubmitStarted,
+                token: Some("t".into()),
+                client_ids: ids.iter().map(|s| s.to_string()).collect(),
+                summary: None,
+            },
+        )
+        .expect("audit");
+        if let Some(outcome) = finished {
+            db::audit_outcome(&db, id, outcome, None, None).expect("finish");
+        }
+    };
+    let w = |client: &str| {
+        write_trade(&db, &real_seed(), Some(19816), vec![client.into()], now()).expect("w")
+    };
+    // Killed before the audit row.
+    let no_audit = w("ip-a");
+    // Killed after the audit row started, before `pending_send`.
+    let started = w("ip-b");
+    audit_row(&["ip-b"], None);
+    // Sent, but recording the outcome on the entry failed: the audit row was finished.
+    let sent = w("ip-c");
+    audit_row(&["ip-c"], Some("ok"));
+    // Killed during the send: its `pending_send` row makes it `unknown` instead.
+    let pending = w("ip-d");
+    db::insert_unknown_orders(&db, &[unknown_row("ip-d", UnknownState::PendingSend)])
+        .expect("pending");
+    // Accepted (broker id known).
+    let accepted = w("ip-e");
+    record_real_result(
+        &db,
+        &accepted,
+        JournalOutcome::Submitted,
+        &["cs-e".into()],
+        now(),
+    )
+    .expect("ok");
+
+    db::recover_pending_sends(&db, later).expect("recover");
+    assert_eq!(entry(&db, &no_audit).outcome, Some(JournalOutcome::NotSent));
+    assert_eq!(entry(&db, &started).outcome, Some(JournalOutcome::NotSent));
+    assert_eq!(entry(&db, &sent).outcome, Some(JournalOutcome::Submitted));
+    assert_eq!(entry(&db, &pending).outcome, Some(JournalOutcome::Unknown));
+    assert_eq!(
+        entry(&db, &accepted).outcome,
+        Some(JournalOutcome::Submitted)
+    );
+    // A second start changes nothing more.
+    db::recover_pending_sends(&db, later).expect("again");
+    assert_eq!(entry(&db, &sent).outcome, Some(JournalOutcome::Submitted));
+    assert_eq!(entry(&db, &pending).outcome, Some(JournalOutcome::Unknown));
+}
+
+/// Review nit: the `order-update` rescan is bounded: entries older than
+/// `WAITING_RESCAN_DAYS` are no longer looked at, and at most `WAITING_RESCAN_MAX` are.
+#[test]
+fn journal_rescan_is_bounded_to_recent_entries() {
+    let db = db();
+    let old_at = now() - Duration::days(WAITING_RESCAN_DAYS) - Duration::seconds(1);
+    let old = write_trade(
+        &db,
+        &real_seed(),
+        Some(19816),
+        vec!["ip-old".into()],
+        old_at,
+    )
+    .expect("w");
+    record_real_result(
+        &db,
+        &old,
+        JournalOutcome::Submitted,
+        &["cs-old".into()],
+        old_at,
+    )
+    .expect("ok");
+    let new = write_trade(&db, &real_seed(), Some(19816), vec!["ip-new".into()], now()).expect("w");
+    record_real_result(
+        &db,
+        &new,
+        JournalOutcome::Submitted,
+        &["cs-new".into()],
+        now(),
+    )
+    .expect("ok");
+    let executed: HashSet<String> = ["cs-old".to_string(), "cs-new".to_string()].into();
+    assert_eq!(
+        note_real_order_update(&db, 19816, &[], &executed, now()).expect("noted"),
+        1
+    );
+    assert_eq!(entry(&db, &new).outcome, Some(JournalOutcome::Filled));
+    assert_eq!(entry(&db, &old).outcome, Some(JournalOutcome::Submitted));
+
+    let waiting = db::journal_trades_waiting(
+        &db,
+        JournalMoney::Real,
+        &[JournalOutcome::Submitted],
+        None,
+        old_at - Duration::days(1),
+        1,
+    )
+    .expect("waiting");
+    assert_eq!(waiting.len(), 1, "capped");
+    assert_eq!(waiting[0].id, old, "only submitted ones; newest first");
+}

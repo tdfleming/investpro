@@ -29,6 +29,14 @@ use crate::orders::OrderDraft;
 use crate::paper::ledger::{self, PaperOrderStatus};
 use crate::pollers::orders::OrderUpdateEvent;
 
+/// The orders poller's and practice sync's rescan of waiting entries looks only at
+/// entries created in the last [`WAITING_RESCAN_DAYS`] days, newest
+/// [`WAITING_RESCAN_MAX`] first, so a stuck entry can't make every `order-update` slower.
+/// Older entries keep their last outcome (a GTC order filled after 30 days isn't marked
+/// `filled`).
+pub const WAITING_RESCAN_DAYS: i64 = 30;
+pub const WAITING_RESCAN_MAX: u32 = 200;
+
 /// `journal_list`: entries per page.
 pub const PAGE_SIZE: u32 = 50;
 /// `journal_add` note and `journal_update` texts: at most this many characters.
@@ -43,6 +51,9 @@ pub const MSG_PLAN_EXPIRED: &str = "This trade plan expired. Plan the trade agai
 /// …whose drafts aren't exactly the plan's draft, or whose money differs.
 pub const MSG_PLAN_MISMATCH: &str =
     "This order doesn't match its trade plan. Plan the trade again.";
+/// …previewed (real money) for another account than the plan was made for.
+pub const MSG_PLAN_OTHER_ACCOUNT: &str =
+    "This trade plan was for another account. Plan the trade again.";
 
 /// IPC.md `TradeReason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +270,8 @@ pub fn note_real_order_update(
         JournalMoney::Real,
         &[JournalOutcome::Submitted, JournalOutcome::Unknown],
         Some(account_id),
+        now - Duration::days(WAITING_RESCAN_DAYS),
+        WAITING_RESCAN_MAX,
     )?;
     let mut changed = 0;
     for row in waiting {
@@ -326,6 +339,8 @@ pub fn sync_practice(db: &Db, now: DateTime<Utc>) -> Result<usize, AppError> {
         JournalMoney::Practice,
         &[JournalOutcome::Submitted],
         None,
+        now - Duration::days(WAITING_RESCAN_DAYS),
+        WAITING_RESCAN_MAX,
     )?;
     let mut changed = 0;
     'entries: for row in waiting {

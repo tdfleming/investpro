@@ -893,6 +893,8 @@ rule 8; TESTING.md §7).
   option, an OTC symbol and a buy over the ceiling are blocked with the exact messages; the
   user does one tiny Guided real order by hand (limit far from the market, then cancel),
   as in SAFETY §8's live checks. **Phase N3 done when** every N-test passes.
+- **As built**: the mock smoke is `src-tauri/src/testing/guided_mock_smoke.rs` (TESTING
+  §7.3); the tiny real order is still the user's, by hand.
 
 ### Phase N4: Coach engine
 

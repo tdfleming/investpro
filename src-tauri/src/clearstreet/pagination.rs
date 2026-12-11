@@ -9,13 +9,41 @@ use crate::error::AppError;
 /// Hard stop so a server bug can't loop forever.
 pub const MAX_PAGES: usize = 50;
 
-/// Fetches every page of a list endpoint whose `data` is an array of `T`.
+/// Fetches every page of a list endpoint whose `data` is an array of `T`. Stops (logged)
+/// after [`MAX_PAGES`] and returns what it has; use [`fetch_all_complete`] where a
+/// shortened list would be unsafe.
 pub async fn fetch_all<T: DeserializeOwned>(
     api: &dyn ClearStreetApi,
     path: &str,
     query: &[(&str, String)],
     page_size: u32,
 ) -> Result<Vec<T>, AppError> {
+    Ok(fetch_pages(api, path, query, page_size).await?.0)
+}
+
+/// [`fetch_all`], but a list cut short at [`MAX_PAGES`] is an error (`internal`), never a
+/// shorter list. For reads a safety rule counts (N-7's executions).
+pub async fn fetch_all_complete<T: DeserializeOwned>(
+    api: &dyn ClearStreetApi,
+    path: &str,
+    query: &[(&str, String)],
+    page_size: u32,
+) -> Result<Vec<T>, AppError> {
+    match fetch_pages(api, path, query, page_size).await? {
+        (items, false) => Ok(items),
+        (_, true) => Err(AppError::internal(
+            "The list had more pages than the app reads.",
+        )),
+    }
+}
+
+/// Every page up to [`MAX_PAGES`]; `true` when it stopped there with more to read.
+async fn fetch_pages<T: DeserializeOwned>(
+    api: &dyn ClearStreetApi,
+    path: &str,
+    query: &[(&str, String)],
+    page_size: u32,
+) -> Result<(Vec<T>, bool), AppError> {
     let mut items = Vec::new();
     let mut token: Option<String> = None;
     for page in 0..MAX_PAGES {
@@ -31,7 +59,7 @@ pub async fn fetch_all<T: DeserializeOwned>(
         }
         match env.metadata.next_page_token.filter(|t| !t.is_empty()) {
             Some(next) => token = Some(next),
-            None => return Ok(items),
+            None => return Ok((items, false)),
         }
         if page + 1 == MAX_PAGES {
             tracing::warn!(
@@ -41,7 +69,7 @@ pub async fn fetch_all<T: DeserializeOwned>(
             );
         }
     }
-    Ok(items)
+    Ok((items, true))
 }
 
 #[cfg(test)]
@@ -147,5 +175,29 @@ mod tests {
         };
         let all: Vec<usize> = fetch_all(&api, "/x", &[], 10).await.expect("ok");
         assert_eq!(all.len(), MAX_PAGES);
+    }
+
+    /// Review fix 2a: the complete variant refuses a list cut short at the page limit,
+    /// and returns a list that ended on its own.
+    #[tokio::test]
+    async fn complete_fetch_refuses_a_list_cut_at_the_page_limit() {
+        let api = Pages {
+            pages: vec![],
+            calls: Mutex::new(vec![]),
+            endless: true,
+        };
+        let err = fetch_all_complete::<usize>(&api, "/x", &[], 10)
+            .await
+            .expect_err("truncated");
+        assert_eq!(err.kind, crate::error::ErrorKind::Internal);
+        assert_eq!(api.calls.lock().expect("lock").len(), MAX_PAGES);
+
+        let api = Pages {
+            pages: vec![(json!([1]), Some("t2")), (json!([2]), None)],
+            calls: Mutex::new(vec![]),
+            endless: false,
+        };
+        let all: Vec<i32> = fetch_all_complete(&api, "/x", &[], 10).await.expect("ok");
+        assert_eq!(all, vec![1, 2]);
     }
 }

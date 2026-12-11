@@ -1546,7 +1546,10 @@ colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" u
   target bars) and "Rebalance…" (coach, §10.9 proposals).
 - `/instrument/:id` in Guided mode keeps the quote block and chart button (§5.5) but hides
   Buy / Sell, and the B / S shortcuts do nothing (no order-ticket draft is created; the
-  Guided trade flow is §10.6, N3). Every `mode-changed` clears the order-ticket drafts. It adds,
+  Guided trade flow is §10.6, N3). As built (N3): Buy / Sell open the Guided trade for
+  stocks and funds; for an option, an OSI-shaped symbol, an OTC stock or any other type
+  they are hidden, B / S do nothing and the page shows "Not available in Guided mode"
+  (view-only, N-4). Every `mode-changed` clears the order-ticket drafts. It adds,
   above them:
   - **"In plain English"** card (coach `coach_company_summary`): sections "What it does",
     "How it makes money", "Biggest risks" (3), "Recent results", "Price compared with
@@ -1941,7 +1944,8 @@ subtype is unknown, as in §6.3). The Pro check's five questions are in
   (N3 supplies it; N2-02 has a no-op rules hook). As built (N3-02): the copy constants are
   `guided::rules::ACK_*` and the message `Acknowledgment::message` (company or core
   variant exactly as above); `submit_batch` (real, Guided) raises the same dialog before
-  the §6.3 submit dialog; its safe button is audited as `dialog_declined`. Safe button → `cancelled_by_user`; for
+  the §6.3 submit dialog; its answer is audited as `guided_ack` (`ok` / `declined`, real
+  and practice). Safe button → `cancelled_by_user`; for
   reset the decline is audited as `dialog_declined`, a confirmed reset as `paper_reset`.
 - **Remove the coach key** — Title `Remove the coach key?`, message `The coach turns off
   until you add a key again. Your Anthropic account isn't changed.`, buttons `Keep key` /

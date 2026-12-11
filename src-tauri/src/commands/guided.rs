@@ -156,6 +156,9 @@ pub struct GuidedOrderPlan {
 pub struct StoredPlan {
     pub plan: GuidedOrderPlan,
     pub money: Money,
+    /// The account selected when the plan was made (real money: a preview for another
+    /// account refuses the plan link, [`journal::MSG_PLAN_OTHER_ACCOUNT`]).
+    pub account_id: Option<i64>,
     pub reason: TradeReason,
     pub reason_note: Option<String>,
     /// The accepted plan's version when the plan was made (`None` without one).
@@ -227,14 +230,17 @@ impl GuidedPlanner {
         reason_note: Option<String>,
         now: DateTime<Utc>,
     ) {
-        self.insert_with_version(plan, money, reason, reason_note, None, now);
+        self.insert_with_version(plan, money, None, reason, reason_note, None, now);
     }
 
-    /// [`Self::insert`] with the accepted plan's version (for the journal).
+    /// [`Self::insert`] with the plan's account and the accepted plan's version (for the
+    /// journal).
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_with_version(
         &self,
         plan: GuidedOrderPlan,
         money: Money,
+        account_id: Option<i64>,
         reason: TradeReason,
         reason_note: Option<String>,
         plan_version: Option<i64>,
@@ -257,6 +263,7 @@ impl GuidedPlanner {
             StoredPlan {
                 plan,
                 money,
+                account_id,
                 reason,
                 reason_note,
                 plan_version,
@@ -282,16 +289,25 @@ impl GuidedPlanner {
     /// The journal seed for a preview that names `plan_id` (N3-04): the plan must still be
     /// stored (else `blocked` [`journal::MSG_PLAN_EXPIRED`]), be for `money`, and the
     /// drafts must be exactly its one draft (else `blocked` [`journal::MSG_PLAN_MISMATCH`]).
+    /// Real money: the preview's account must be the plan's (else `blocked`
+    /// [`journal::MSG_PLAN_OTHER_ACCOUNT`]); practice has one local account.
     pub fn seed_for(
         &self,
         plan_id: &str,
         money: Money,
+        account_id: Option<i64>,
         drafts: &[OrderDraft],
         now: DateTime<Utc>,
     ) -> Result<TradeSeed, AppError> {
         let stored = self
             .get(plan_id, now)
             .ok_or_else(|| AppError::blocked(journal::MSG_PLAN_EXPIRED))?;
+        if money == Money::Real
+            && stored.money == Money::Real
+            && (account_id.is_none() || stored.account_id != account_id)
+        {
+            return Err(AppError::blocked(journal::MSG_PLAN_OTHER_ACCOUNT));
+        }
         let seed = stored.journal_seed();
         seed.check_drafts(money, drafts)?;
         Ok(seed)
@@ -579,8 +595,10 @@ pub struct PlanRuleInputs<'a> {
     /// A fresh market-hours read (only read for a MARKET order; `None` blocks it, N-1).
     pub market: Option<&'a MarketHoursDetail>,
     pub limits: RuleLimits,
-    /// Weekday holidays of the N-7 window (empty → weekdays).
+    /// Weekday holidays of the N-7 window.
     pub holidays: &'a [NaiveDate],
+    /// The calendar couldn't be read: N-7 counts weekdays over a wider window.
+    pub holidays_unknown: bool,
 }
 
 /// Everything [`build_plan`] needs besides the portfolio. Pure inputs.
@@ -823,6 +841,7 @@ fn rule_blocks(ctx: &PlanContext<'_>, draft: &OrderDraft) -> Result<Vec<GuidedBl
         quotes: &quotes,
         executions: p.executions.as_deref(),
         holidays: ctx.rules.holidays,
+        holidays_unknown: ctx.rules.holidays_unknown,
     };
     let rule_drafts = [RuleDraft {
         draft,
@@ -1113,10 +1132,12 @@ pub async fn plan_order(
     } else {
         None
     };
-    let holidays = if money == Money::Real && portfolio.day_trade_limit_applies {
-        recent_holidays(api, &deps.planner.calendar, today).await
+    let (holidays, holidays_unknown) = if money == Money::Real && portfolio.day_trade_limit_applies
+    {
+        let read = recent_holidays(api, &deps.planner.calendar, today).await;
+        (read.clone().unwrap_or_default(), read.is_none())
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
 
     let plan = build_plan(
@@ -1136,6 +1157,7 @@ pub async fn plan_order(
                 market: market.as_ref(),
                 limits: rule_limits,
                 holidays: &holidays,
+                holidays_unknown,
             },
         },
         uuid::Uuid::now_v7().to_string(),
@@ -1143,6 +1165,7 @@ pub async fn plan_order(
     deps.planner.insert_with_version(
         plan.clone(),
         money,
+        deps.account.as_ref().map(|a| a.id),
         checked_req.reason,
         checked_req.reason_note,
         plan_version,

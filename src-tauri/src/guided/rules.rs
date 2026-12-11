@@ -34,7 +34,9 @@ use crate::clearstreet::models::{
 };
 use crate::commands::accounts::new_york_date;
 use crate::error::AppError;
-use crate::guided::plan::{GuidedLimits, PlanInput};
+use crate::guided::plan::{
+    COOL_OFF_MAX, GuidedLimits, HARD_CEILING_MAX, POSITION_LIMIT_MAX, POSITION_LIMIT_MIN, PlanInput,
+};
 use crate::learn::BroadFundEntry;
 use crate::mode::Money;
 use crate::orders::draft::{OrderDraft, StrategyKind, parse_decimal};
@@ -54,6 +56,11 @@ pub const PDT_WINDOW_TRADING_DAYS: usize = 5;
 /// The `count` (day trades already made in the window) at which a new day trade is
 /// blocked (it would be the 4th); one less only warns (`day_trade_third`).
 pub const PDT_BLOCK_AT_COUNT: usize = 3;
+/// N-7 when the market calendar couldn't be read: the window reaches this many extra
+/// weekdays further back (the stricter answer; more days can only count more day trades).
+/// Two holidays fall in one 5-trading-day window at most (Christmas and New Year's Day);
+/// one more covers an unscheduled closure.
+pub const PDT_CALENDAR_FALLBACK_EXTRA_WEEKDAYS: usize = 3;
 
 /// N-6 cool-off length (fixed, SAFETY.md §9.1).
 pub const COOL_OFF_SECONDS: i64 = 30;
@@ -311,12 +318,36 @@ impl RuleLimits {
         })
     }
 
-    /// From the accepted plan (validated on save), or the defaults without one.
+    /// From the accepted plan (validated on save), or the defaults without one. Defence
+    /// in depth against a corrupted or hand-edited database row: the limits are clamped
+    /// to SAFETY.md §9.1's bounds (`positionLimitPct` 2–20, `hardCeilingPct` ≤ 35,
+    /// `coolOffOverPct` ≤ 20; lower ceilings and cool-off thresholds are stricter and are
+    /// kept), and a clamp is logged.
     pub fn from_plan(plan: Option<&PlanInput>) -> Result<Self, AppError> {
         match plan {
-            Some(p) => Self::parse(&p.limits, Some(&p.target_mix.core_pct)),
+            Some(p) => Ok(Self::parse(&p.limits, Some(&p.target_mix.core_pct))?.clamped()),
             None => Ok(Self::default()),
         }
+    }
+
+    fn clamped(self) -> Self {
+        let out = Self {
+            position_limit_pct: self
+                .position_limit_pct
+                .clamp(POSITION_LIMIT_MIN, POSITION_LIMIT_MAX),
+            hard_ceiling_pct: self.hard_ceiling_pct.min(HARD_CEILING_MAX),
+            cool_off_over_pct: self.cool_off_over_pct.min(COOL_OFF_MAX),
+            core_pct: self.core_pct,
+        };
+        if out != self {
+            tracing::warn!(
+                position_limit_pct = %self.position_limit_pct,
+                hard_ceiling_pct = %self.hard_ceiling_pct,
+                cool_off_over_pct = %self.cool_off_over_pct,
+                "the accepted plan's limits are out of bounds; clamped to the allowed range"
+            );
+        }
+        out
     }
 }
 
@@ -467,9 +498,11 @@ pub struct RuleContext<'a> {
     /// N-7 (real only): executions since [`day_trade_window_start`], all pages; `None`
     /// when they couldn't be read.
     pub executions: Option<&'a [Execution]>,
-    /// Weekdays the market is closed (holidays) as far as the calendar told us; empty →
-    /// weekdays are trading days (the fallback).
+    /// Weekdays the market is closed (holidays) as far as the calendar told us.
     pub holidays: &'a [NaiveDate],
+    /// The calendar couldn't be read (`holidays` is then empty): N-7's window counts
+    /// weekdays and reaches [`PDT_CALENDAR_FALLBACK_EXTRA_WEEKDAYS`] further back.
+    pub holidays_unknown: bool,
 }
 
 /// One draft and its resolved instrument (the V-rules passed).
@@ -486,6 +519,20 @@ pub struct RuleDraft<'a> {
 /// N-1: `preview_replace` in Guided mode.
 pub fn refuse_replace() -> GuidedBlock {
     GuidedBlock::new(GuidedBlockReason::GuidedReplace, MSG_REPLACE, "")
+}
+
+/// N-2: `guided_no_short` "Guided mode can't sell more than you own. You own {H} of
+/// {SYM}." (`left` = what is left to sell). Also the real gate's second check on the
+/// short analysis (`safety/preview.rs`).
+pub fn no_short_block(symbol: &str, left: Decimal, draft_id: &str) -> GuidedBlock {
+    GuidedBlock::new(
+        GuidedBlockReason::GuidedNoShort,
+        format!(
+            "Guided mode can't sell more than you own. You own {} of {symbol}.",
+            left.max(Decimal::ZERO).normalize()
+        ),
+        draft_id,
+    )
 }
 
 /// N-4: `submit_option_instruction` in Guided mode.
@@ -516,11 +563,33 @@ fn is_trading_day(d: NaiveDate, holidays: &[NaiveDate]) -> bool {
 /// The last [`PDT_WINDOW_TRADING_DAYS`] trading days up to and including `today` (if it
 /// is one), newest first. Weekends and `holidays` are skipped.
 pub fn trading_days_back(today: NaiveDate, holidays: &[NaiveDate]) -> Vec<NaiveDate> {
-    let mut out = Vec::with_capacity(PDT_WINDOW_TRADING_DAYS);
+    days_back(today, holidays, PDT_WINDOW_TRADING_DAYS)
+}
+
+/// N-7's window: [`trading_days_back`], or when the calendar couldn't be read
+/// (`holidays_unknown`), the last 5 + [`PDT_CALENDAR_FALLBACK_EXTRA_WEEKDAYS`] weekdays.
+pub fn pdt_window(
+    today: NaiveDate,
+    holidays: &[NaiveDate],
+    holidays_unknown: bool,
+) -> Vec<NaiveDate> {
+    if holidays_unknown {
+        days_back(
+            today,
+            &[],
+            PDT_WINDOW_TRADING_DAYS + PDT_CALENDAR_FALLBACK_EXTRA_WEEKDAYS,
+        )
+    } else {
+        trading_days_back(today, holidays)
+    }
+}
+
+fn days_back(today: NaiveDate, holidays: &[NaiveDate], n: usize) -> Vec<NaiveDate> {
+    let mut out = Vec::with_capacity(n);
     let mut d = today;
     // A year back is far more than enough; the bound keeps a bad holiday list finite.
     for _ in 0..366 {
-        if out.len() == PDT_WINDOW_TRADING_DAYS {
+        if out.len() == n {
             break;
         }
         if is_trading_day(d, holidays) {
@@ -534,10 +603,15 @@ pub fn trading_days_back(today: NaiveDate, holidays: &[NaiveDate]) -> Vec<NaiveD
     out
 }
 
-/// N-7: the executions `from` (start of the 5th trading day back, New York midnight).
-pub fn day_trade_window_start(now: DateTime<Utc>, holidays: &[NaiveDate]) -> DateTime<Utc> {
+/// N-7: the executions `from` (start of the oldest day of [`pdt_window`], New York
+/// midnight).
+pub fn day_trade_window_start(
+    now: DateTime<Utc>,
+    holidays: &[NaiveDate],
+    holidays_unknown: bool,
+) -> DateTime<Utc> {
     let today = new_york_date(now);
-    let first = trading_days_back(today, holidays)
+    let first = pdt_window(today, holidays, holidays_unknown)
         .last()
         .copied()
         .unwrap_or(today);
@@ -789,7 +863,7 @@ pub fn check(
         && ctx.account.is_margin()
         && ctx.portfolio_value.is_none_or(|e| e < PDT_EQUITY_THRESHOLD);
     let mut day_trades = if pdt_applies {
-        let window = trading_days_back(today, ctx.holidays);
+        let window = pdt_window(today, ctx.holidays, ctx.holidays_unknown);
         ctx.executions.map(|ex| count_day_trades(ex, &window))
     } else {
         None
@@ -827,16 +901,7 @@ pub fn check(
                 let earlier = batch_sells.entry(inst.id.as_str()).or_default();
                 let left = checked::sub(checked::sub(long, working)?, *earlier)?.max(Decimal::ZERO);
                 if qty > left {
-                    return Err(GuidedBlock::new(
-                        R::GuidedNoShort,
-                        format!(
-                            "Guided mode can't sell more than you own. You own {} of {}.",
-                            left.normalize(),
-                            d.symbol
-                        ),
-                        id,
-                    )
-                    .into());
+                    return Err(no_short_block(&d.symbol, left, id).into());
                 }
                 *earlier = checked::add(*earlier, qty)?;
             }

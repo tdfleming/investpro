@@ -799,7 +799,9 @@ results, money/quantity/percent as decimal **strings**, `AppError` on failure.
   the gate ignores it in Pro mode, logged). The plan must still be stored (else `blocked`
   "This trade plan expired. Plan the trade again."), be a real-money plan, and the drafts
   must be exactly `[plan.draft]` (else `blocked` "This order doesn't match its trade plan.
-  Plan the trade again."); nothing is stored then. The batch keeps the plan's journal part
+  Plan the trade again."), and (real money) be for the selected account (else `blocked`
+  "This trade plan was for another account. Plan the trade again."); nothing is stored
+  then. The batch keeps the plan's journal part
   (`StoredBatch.journal`). `paper_preview` behaves the same for practice plans.
 - `preview_batch` / `submit_batch` apply the N-rules when `mode == 'guided'` (N3);
   `submit_batch` raises the N-5 acknowledgment dialog first when

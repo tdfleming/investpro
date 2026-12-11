@@ -422,6 +422,35 @@ pub fn recover_pending_sends(db: &Db, now: DateTime<Utc>) -> Result<usize, AppEr
                          WHERE u.state = 'pending_send')",
         [ts(now)],
     )?;
+    // Review fix 4: an entry written right before the app stopped, before its
+    // `submit_started` audit row was finished and before any `pending_send` row, was
+    // never sent: `not_sent`. Every send leaves a trace that keeps an entry as it is: a
+    // `pending_send` / unknown row for its orders (written before `POST …/orders`), a
+    // broker id, or a **finished** `submit_started` / `submit_finished` audit row naming
+    // its orders (written after the response, even if recording the outcome on the entry
+    // failed). Runs only at app start, when nothing is being sent.
+    let unsent = conn.execute(
+        "UPDATE journal_entries SET outcome = 'not_sent', updated_at = ?1
+          WHERE kind = 'trade' AND money = 'real' AND outcome = 'submitted'
+            AND json_array_length(broker_order_ids) = 0
+            AND json_array_length(client_order_ids) > 0
+            AND NOT EXISTS (SELECT 1 FROM json_each(journal_entries.client_order_ids) j
+                              JOIN unknown_orders u ON u.client_order_id = j.value)
+            AND NOT EXISTS (SELECT 1 FROM audit_log a, json_each(a.client_ids) ac,
+                                          json_each(journal_entries.client_order_ids) j
+                             WHERE a.action IN ('submit_started', 'submit_finished')
+                               AND a.outcome IS NOT NULL
+                               AND a.at >= strftime('%Y-%m-%dT%H:%M:%fZ',
+                                                    journal_entries.created_at, '-1 day')
+                               AND ac.value = j.value)",
+        [ts(now)],
+    )?;
+    if unsent > 0 {
+        tracing::warn!(
+            unsent,
+            "journal entries of submits stopped before sending are now not sent"
+        );
+    }
     let moved = conn.execute(
         "UPDATE unknown_orders SET state = 'checking', updated_at = ?1
           WHERE state = 'pending_send'",
@@ -1612,20 +1641,25 @@ fn set_journal_outcome_on(
 }
 
 /// Trade entries of `money` whose outcome is one of `outcomes` (and of `account_id` when
-/// given): the ones still waiting for a result. Oldest first.
+/// given): the ones still waiting for a result.
+///
+/// Bounded (each `order-update` and practice sync rescans it): only entries created at
+/// or after `since`, newest first, at most `max`.
 pub fn journal_trades_waiting(
     db: &Db,
     money: JournalMoney,
     outcomes: &[JournalOutcome],
     account_id: Option<i64>,
+    since: DateTime<Utc>,
+    max: u32,
 ) -> Result<Vec<JournalRow>, AppError> {
     let conn = db.conn()?;
     let rows = journal_select(
         &conn,
         "WHERE kind = 'trade' AND money = ?1 AND (?2 IS NULL OR account_id = ?2)
-           AND outcome IN ('submitted','unknown')
-         ORDER BY id",
-        &[&money.as_str(), &account_id],
+           AND outcome IN ('submitted','unknown') AND created_at >= ?3
+         ORDER BY id DESC LIMIT ?4",
+        &[&money.as_str(), &account_id, &ts(since), &max],
     )?;
     Ok(rows
         .into_iter()
