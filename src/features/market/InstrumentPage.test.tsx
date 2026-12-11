@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
@@ -53,6 +53,12 @@ function instrument(overrides: Partial<Instrument> = {}): Instrument {
   };
 }
 
+/** Shows where the Guided Buy / Sell went (path + query). */
+function TradeProbe() {
+  const loc = useLocation();
+  return <p>Trade page {loc.pathname + loc.search}</p>;
+}
+
 function renderAt(path: string) {
   return render(
     <QueryClientProvider client={createQueryClient()}>
@@ -60,6 +66,7 @@ function renderAt(path: string) {
         <Routes>
           <Route path="/instrument/:id" element={<InstrumentPage />} />
           <Route path="/orders" element={<p>Orders page</p>} />
+          <Route path="/trade/:instrumentId" element={<TradeProbe />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -141,7 +148,7 @@ describe("InstrumentPage", () => {
     useTicketStore.getState().reset();
   });
 
-  it("Guided mode: no Buy / Sell and B / S do nothing (Guided trade lands in N3)", async () => {
+  it("Guided mode: Buy / Sell and B / S open the Guided trade, never the Pro ticket", async () => {
     useTicketStore.getState().reset();
     useModeStore.getState().setState({
       mode: "guided",
@@ -152,11 +159,19 @@ describe("InstrumentPage", () => {
     });
     getInstrument.mockResolvedValue(instrument());
     const user = userEvent.setup();
+    const { unmount } = renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    await user.click(await screen.findByRole("button", { name: "Buy" }));
+    expect(
+      await screen.findByText("Trade page /trade/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b?side=buy"),
+    ).toBeInTheDocument();
+    unmount();
+
     renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
-    await screen.findByRole("button", { name: "Research" });
-    expect(screen.queryByRole("button", { name: "Buy" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Sell" })).not.toBeInTheDocument();
-    await user.keyboard("bs");
+    await screen.findByRole("button", { name: "Sell" });
+    await user.keyboard("s");
+    expect(
+      await screen.findByText("Trade page /trade/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b?side=sell"),
+    ).toBeInTheDocument();
     expect(useTicketStore.getState().prefill).toBeNull();
     expect(useTicketStore.getState().batch).toEqual([]);
     expect(screen.queryByText("Orders page")).not.toBeInTheDocument();
