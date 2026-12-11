@@ -1292,7 +1292,9 @@ type CoachAnswer = {
   text: string;               // restricted markdown (UI_SPEC §10.12) with {{fig:id}} and [[c:id]] tokens
   figures: Record<string, Figure>;
   citations: Citation[];
-  unverified: { start: number; end: number }[]; // spans in `text` (C-5)
+  // Spans in `text` (C-5), in UTF-16 code units (JavaScript string indexes): Rust must
+  // convert from byte offsets, or non-ASCII text is underlined in the wrong place.
+  unverified: { start: number; end: number }[];
   removedSentences: number;   // C-8 replacements
   asOf: string;
   cached: boolean;
