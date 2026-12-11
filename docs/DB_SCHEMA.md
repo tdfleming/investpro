@@ -509,10 +509,13 @@ question ids with a known option id (anything else isn't stored). `done` never g
 (a later wrong attempt doesn't undo it) and `completed_at` keeps the first completion. Rows for
 ids no shipped lesson has are ignored. `learn_graduation` reads `plan_versions` (a row with
 status `accepted`), `paper_orders` and `journal_entries` (`db::graduation_facts`): filled
-practice orders are the ledger's `filled` orders plus the client ids of practice trade entries
-with outcome `filled` (so a practice reset doesn't lose them), each id counted once; a practice
-rebalance is a practice trade entry with reason `rebalancing` whose outcome is `filled` or one
-of whose orders is `filled` in the ledger. Migration test
+practice orders are the ledger's `filled` orders plus one per practice trade entry with outcome
+`filled` whose orders the ledger doesn't have (so a practice reset doesn't lose them; an entry
+is `filled` when any of its orders filled, so only one is known), each id counted once; the
+ledger decides for any order it has; a practice rebalance is a practice trade entry with reason
+`rebalancing` one of whose orders is `filled` in the ledger, or whose outcome is `filled` with
+an order the ledger doesn't have. A row whose `client_order_ids` isn't a JSON array of strings
+is skipped (N6 review). Migration test
 `migration_8_keeps_v7_rows_and_adds_lesson_progress`.
 
 ### Retention (planned)

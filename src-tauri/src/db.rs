@@ -1993,12 +1993,28 @@ pub fn lesson_quiz_json(db: &Db, lesson_id: &str) -> Option<String> {
 pub struct GraduationFacts {
     /// A plan is accepted now.
     pub plan_accepted: bool,
-    /// Filled practice orders: the ledger's, plus those a practice journal entry recorded as
-    /// filled (journal entries survive a practice reset). Each order counts once.
+    /// Filled practice orders: the ledger's while it has them, plus one for each practice
+    /// journal entry recorded as filled whose orders the ledger no longer has (journal entries
+    /// survive a practice reset; an entry is filled when any of its orders filled, so only
+    /// one is known). Each order counts once.
     pub practice_fills: u32,
     /// A practice trade with the reason `rebalancing` that filled.
     pub practice_rebalance: bool,
 }
+
+/// Every order id of a practice journal trade, with whether the ledger has it (and filled
+/// it). A row whose `client_order_ids` isn't a JSON array is skipped, not an error.
+const PRACTICE_ORDER_IDS: &str = "
+    WITH ids AS (
+      SELECT e.id AS entry, e.reason, e.outcome, j.value AS order_id,
+             EXISTS (SELECT 1 FROM paper_orders o WHERE o.id = j.value) AS in_ledger,
+             EXISTS (SELECT 1 FROM paper_orders o
+                      WHERE o.id = j.value AND o.status = 'filled') AS filled_in_ledger
+        FROM journal_entries e,
+             json_each(CASE WHEN json_valid(e.client_order_ids)
+                            THEN CASE WHEN json_type(e.client_order_ids) = 'array'
+                                      THEN e.client_order_ids END END) j
+       WHERE e.money = 'practice' AND e.kind = 'trade' AND j.type = 'text')";
 
 pub fn graduation_facts(db: &Db) -> Result<GraduationFacts, AppError> {
     let conn = db.conn()?;
@@ -2008,22 +2024,26 @@ pub fn graduation_facts(db: &Db) -> Result<GraduationFacts, AppError> {
         |r| r.get(0),
     )?;
     let practice_fills: u32 = conn.query_row(
-        "SELECT COUNT(*) FROM (
-           SELECT id FROM paper_orders WHERE status = 'filled'
-           UNION
-           SELECT j.value FROM journal_entries, json_each(journal_entries.client_order_ids) j
-            WHERE money = 'practice' AND kind = 'trade' AND outcome = 'filled')",
+        &format!(
+            "{PRACTICE_ORDER_IDS}
+             SELECT (SELECT COUNT(*) FROM paper_orders WHERE status = 'filled')
+                  + (SELECT COUNT(DISTINCT first) FROM (
+                       SELECT MIN(order_id) AS first FROM ids
+                        WHERE outcome = 'filled' AND NOT in_ledger
+                          AND entry NOT IN (SELECT entry FROM ids WHERE filled_in_ledger)
+                        GROUP BY entry))"
+        ),
         [],
         |r| r.get(0),
     )?;
     let practice_rebalance: bool = conn.query_row(
-        "SELECT EXISTS (
-           SELECT 1 FROM journal_entries
-            WHERE money = 'practice' AND kind = 'trade' AND reason = 'rebalancing'
-              AND (outcome = 'filled'
-                   OR EXISTS (SELECT 1 FROM json_each(journal_entries.client_order_ids) j
-                               JOIN paper_orders o ON o.id = j.value
-                              WHERE o.status = 'filled')))",
+        &format!(
+            "{PRACTICE_ORDER_IDS}
+             SELECT EXISTS (
+               SELECT 1 FROM ids
+                WHERE reason = 'rebalancing'
+                  AND (filled_in_ledger OR (outcome = 'filled' AND NOT in_ledger)))"
+        ),
         [],
         |r| r.get(0),
     )?;
@@ -3454,6 +3474,63 @@ mod tests {
         assert_eq!(graduation_facts(&db).expect("facts").practice_fills, 2);
         paper_order(&db, "pp-5", "filled");
         assert_eq!(graduation_facts(&db).expect("facts").practice_fills, 3);
+    }
+
+    #[test]
+    fn graduation_prefers_the_ledger_and_counts_only_known_fills() {
+        let db = Db::open_in_memory().expect("open");
+        let fills = |db: &Db| graduation_facts(db).expect("facts").practice_fills;
+        // The ledger says pp-1 was cancelled: the journal's "filled" doesn't count it.
+        paper_order(&db, "pp-1", "cancelled");
+        journal_trade(&db, "j1", "practice", "plan", "filled", r#"["pp-1"]"#);
+        assert_eq!(fills(&db), 0);
+        // A rebalance of three orders, filled, after a reset: only one of them is known filled.
+        journal_trade(
+            &db,
+            "j2",
+            "practice",
+            "rebalancing",
+            "filled",
+            r#"["pp-2","pp-3","pp-4"]"#,
+        );
+        assert_eq!(fills(&db), 1);
+        // One of an entry's orders is in the ledger and filled: that one counts, not another.
+        paper_order(&db, "pp-5", "filled");
+        journal_trade(
+            &db,
+            "j3",
+            "practice",
+            "plan",
+            "filled",
+            r#"["pp-5","pp-6"]"#,
+        );
+        assert_eq!(fills(&db), 2);
+    }
+
+    #[test]
+    fn graduation_skips_a_journal_row_with_bad_order_ids() {
+        let db = Db::open_in_memory().expect("open");
+        for (id, orders) in [
+            ("bad-1", "[not json"),
+            ("bad-2", r#"{"a":"pp-7"}"#),
+            ("bad-3", r#""pp-8""#),
+            ("bad-4", "[1,2]"),
+            ("bad-5", ""),
+        ] {
+            journal_trade(&db, id, "practice", "rebalancing", "filled", orders);
+        }
+        let facts = graduation_facts(&db).expect("facts");
+        assert_eq!((facts.practice_fills, facts.practice_rebalance), (0, false));
+        journal_trade(
+            &db,
+            "j1",
+            "practice",
+            "rebalancing",
+            "filled",
+            r#"["pp-1"]"#,
+        );
+        let facts = graduation_facts(&db).expect("facts");
+        assert_eq!((facts.practice_fills, facts.practice_rebalance), (1, true));
     }
 
     #[test]
