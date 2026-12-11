@@ -127,7 +127,6 @@ export const TRADE_COPY = {
   untilCancelled: "Until cancelled",
   // Step 5
   checkTitle: "Before you decide",
-  coachUnavailable: "Coach unavailable. These checks still apply.",
   /** Invented (N3-05). */
   noFacts: "Nothing to flag for this order.",
   // Step 6

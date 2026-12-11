@@ -76,6 +76,10 @@ describe("imports", () => {
       "./*.{ts,tsx}",
       "../market/guided/*.tsx",
       "../settings/CoachCard.tsx",
+      "../today/BriefCard.tsx",
+      "../trade/CoachCheck.tsx",
+      "../plan/CoachDraft.tsx",
+      "../plan/usePlanStart.ts",
       "!./*.test.{ts,tsx}",
       "!./testUtils.tsx",
       "!../market/guided/*.test.tsx",
@@ -84,7 +88,7 @@ describe("imports", () => {
   ) as Record<string, string>;
 
   it("never names a command that submits, previews, cancels or replaces, or renders HTML", () => {
-    expect(Object.keys(sources).length).toBeGreaterThanOrEqual(11);
+    expect(Object.keys(sources).length).toBeGreaterThanOrEqual(17);
     for (const [path, src] of Object.entries(sources)) {
       expect(src, path).not.toMatch(
         /\b(previewBatch|submitBatch|previewReplace|submitReplace|cancelOrder|cancelAllOrders|resubmitUnknownOrder|setLiveTrading|submitOptionInstruction|paperSubmit|paperPreview|paperCancel)\b/,

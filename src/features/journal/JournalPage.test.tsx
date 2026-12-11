@@ -162,6 +162,25 @@ describe("JournalPage", () => {
     expect(within(rows[1]).queryByRole("region")).not.toBeInTheDocument();
   });
 
+  it("shows how the coach read the note of an 'Other' trade, when it did", async () => {
+    const user = userEvent.setup();
+    const other = { ...TRADE, reason: "other" as const, reasonNote: "A friend told me" };
+    vi.mocked(ipc.journalList).mockResolvedValue({
+      items: [
+        { ...other, reasonTag: "recommended" },
+        { ...other, id: "j-9" },
+      ],
+    });
+    renderPage();
+    const rows = await screen.findAllByTestId("journal-entry");
+    for (const row of rows) await user.click(within(row).getByRole("button"));
+    expect(
+      within(rows[0]).getByText("The coach read your note as: Someone recommended it"),
+    ).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Your note: A friend told me")).toBeInTheDocument();
+    expect(within(rows[1]).queryByText(/The coach read/)).not.toBeInTheDocument();
+  });
+
   it("saves a reflection with journal_update (outcomeNote only)", async () => {
     const user = userEvent.setup();
     vi.mocked(ipc.journalUpdate).mockResolvedValue({ ...TRADE, outcomeNote: "Held on." });

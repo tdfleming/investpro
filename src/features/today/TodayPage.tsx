@@ -1,5 +1,5 @@
-// Today (`/today`, the Guided default route; UI_SPEC §10.3, task N1-09). No AI: health,
-// reasons and the mix are Rust's rules-based `plan_health` (kept fresh by the Shell's
+// Today (`/today`, the Guided default route; UI_SPEC §10.3, task N1-09). Only
+// the brief card uses AI. Health, reasons and the mix are Rust's rules-based `plan_health` (kept fresh by the Shell's
 // `plan-health` listener), holdings are the portfolio poller's positions (real money) or
 // the paper account's (practice, N2-03). Every read here is a GET or a paper read; nothing
 // on this screen can place, change or cancel an order.
@@ -13,10 +13,11 @@ import { useModeStore } from "../shell/modeStore";
 import { intervalFor } from "../shell/pollerStatus";
 import { useSessionStore } from "../shell/sessionStore";
 import { AttentionCard, type AttentionItem } from "./AttentionCard";
+import { BriefCard } from "./BriefCard";
 import { displayName, phraseReason, TODAY_COPY } from "./copy";
 import { HealthCard } from "./HealthCard";
 import { buildHoldingRows, HoldingsCard } from "./HoldingsCard";
-import { CoachBriefCard, FinishPlanCard } from "./PlanCards";
+import { FinishPlanCard } from "./PlanCards";
 import {
   findBroadFund,
   holdingRows,
@@ -149,7 +150,7 @@ export function TodayPage() {
         sentences={items.map((i) => i.sentence)}
       />
 
-      <CoachBriefCard />
+      <BriefCard />
 
       <AttentionCard
         health={health.data}

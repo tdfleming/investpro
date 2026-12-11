@@ -12,6 +12,7 @@ import {
 } from "../../lib/ipc";
 import type { CurrentPlans, InvestorProfileInput, PlanInput } from "../../lib/types";
 import { planHealthKey } from "../../lib/events";
+import { coachPlanDraftKey } from "../coach/queries";
 import { refreshMode } from "../shell/modeStore";
 
 /** Same key the `plan-health` event writes (IPC.md § Events). */
@@ -53,8 +54,9 @@ export function useSaveProfile() {
     mutationFn: (profile: InvestorProfileInput) => profileSave(profile),
     onSuccess: (saved) => {
       queryClient.setQueryData(profileKey, saved);
-      // The template is built from the profile.
+      // The template and the coach's draft are built from the profile.
       void queryClient.invalidateQueries({ queryKey: planTemplateKey });
+      queryClient.removeQueries({ queryKey: coachPlanDraftKey });
     },
   });
 }

@@ -20,13 +20,17 @@ import {
   coachCancel,
   coachCompanySummary,
   coachConsentText,
+  coachDailyBrief,
   coachExplainTerm,
   coachGetSettings,
+  coachPlanDraft,
+  coachPretradeReview,
   coachStatus,
   coachUpdateSettings,
 } from "../../lib/ipc";
 import {
   toAppError,
+  type AppErrorKind,
   type CoachAnswer,
   type CoachScreenContext,
   type CoachSettingsPatch,
@@ -34,7 +38,14 @@ import {
 } from "../../lib/types";
 import { useOmniStore } from "../omni/omniStore";
 import { useMode } from "../shell/modeStore";
-import { clearCoachConversation, isRunning, useCoachStore, type CoachTurn } from "./coachStore";
+import {
+  clearCoachConversation,
+  findTurn,
+  isRunning,
+  turnForEvent,
+  useCoachStore,
+  type CoachTurn,
+} from "./coachStore";
 import { COACH_COPY } from "./copy";
 import { coachContext } from "./screenContext";
 
@@ -51,6 +62,16 @@ export function useCoachStatus() {
 export function useCoachEnabled(): boolean {
   const guided = useMode() === "guided";
   return useCoachStatus().data?.enabled === true && guided;
+}
+
+/** Off only because what is sent has changed since the user accepted it. */
+export function consentTextChanged(status: CoachStatus | undefined): boolean {
+  return (
+    status !== undefined &&
+    !status.optedOut &&
+    status.consentedVersion !== null &&
+    status.consentedVersion !== status.currentConsentVersion
+  );
 }
 
 /** Stores the `CoachStatus` a command returned (a read already running would be older). */
@@ -88,9 +109,6 @@ export function useUpdateCoachSettings() {
   });
 }
 
-const findTurn = (id: string): CoachTurn | undefined =>
-  useCoachStore.getState().turns.find((t) => t.id === id);
-
 /** What went wrong, as shown under the question and read out; null when nothing did. */
 export function turnProblem(turn: CoachTurn): string | null {
   if (turn.phase === "refused") return COACH_COPY.refused;
@@ -102,7 +120,10 @@ export function turnProblem(turn: CoachTurn): string | null {
 function announceEnd(turn: CoachTurn | undefined): void {
   if (!turn || isRunning(turn)) return;
   if (turn.phase === "cancelled") announce(COACH_COPY.stopped);
-  else announce(turnProblem(turn) ?? COACH_COPY.answered);
+  else {
+    const ready = turn.kind === "brief" ? COACH_COPY.briefReady : COACH_COPY.answered;
+    announce(turnProblem(turn) ?? ready);
+  }
 }
 
 /**
@@ -112,13 +133,11 @@ function announceEnd(turn: CoachTurn | undefined): void {
 export function useCoachResponses(): void {
   const queryClient = useQueryClient();
   useTauriEvent("coach-response", (event) => {
-    const byRequest = () =>
-      useCoachStore.getState().turns.find((t) => t.requestId === event.requestId);
-    const before = byRequest();
+    const before = turnForEvent(event);
     useCoachStore.getState().receive(event);
     if (event.status === "streaming" || event.status === "tool") return;
     refreshCoachStatus(queryClient);
-    if (before && isRunning(before)) announceEnd(byRequest());
+    if (before && isRunning(before)) announceEnd(turnForEvent(event));
   });
   useTauriEvent("mode-changed", clearCoachConversation);
 }
@@ -144,30 +163,69 @@ export async function askCoach(
       text: question,
       context: termId ? { ...context, termId } : context,
     });
-    const attached = useCoachStore.getState().attach(id, started);
-    const turn = findTurn(id);
-    if (!attached) {
-      // Cleared while sending: nobody will see this answer, so don't let it run on.
-      void coachCancel(started.requestId).catch(() => undefined);
-    } else if (turn && !isRunning(turn)) {
-      announceEnd(turn);
-      refreshCoachStatus(queryClient);
-    } else if (turn?.stopRequested) {
-      await stopCoach(id).catch(() => undefined);
+    await requestStarted(queryClient, id, started);
+  } catch (e) {
+    // Rust may have dropped this conversation: the next question starts a new one.
+    if (requestFailed(queryClient, id, e) === "validation") {
+      useCoachStore.getState().forgetConversationId();
+    }
+  }
+}
+
+/** A streaming command replied with its request id. */
+async function requestStarted(
+  queryClient: QueryClient,
+  id: string,
+  started: { requestId: string; conversationId?: string },
+): Promise<void> {
+  const attached = useCoachStore.getState().attach(id, started);
+  const turn = findTurn(id);
+  if (!attached) {
+    // Cleared while sending: nobody will see this answer, so don't let it run on.
+    void coachCancel(started.requestId).catch(() => undefined);
+  } else if (turn && !isRunning(turn)) {
+    announceEnd(turn);
+    refreshCoachStatus(queryClient);
+  } else if (turn?.stopRequested) {
+    await stopCoach(id).catch(() => undefined);
+  }
+}
+
+/** The command itself failed. Returns the kind of error, or null when its turn is gone. */
+function requestFailed(queryClient: QueryClient, id: string, e: unknown): AppErrorKind | null {
+  const error = toAppError(e);
+  if (!findTurn(id)) return null;
+  useCoachStore
+    .getState()
+    .patch(
+      id,
+      error.kind === "cancelled_by_user" ? { phase: "cancelled" } : { phase: "error", error },
+    );
+  announceEnd(findTurn(id));
+  refreshCoachStatus(queryClient);
+  return error.kind;
+}
+
+/**
+ * "Get today's brief", or "Refresh" when `shown` is the brief on screen (UI_SPEC §10.3). The
+ * brief lives in the store: leaving Today neither stops it nor asks again.
+ */
+export async function askBrief(queryClient: QueryClient, shown: CoachAnswer | null): Promise<void> {
+  const store = useCoachStore.getState();
+  if (store.brief && isRunning(store.brief)) return;
+  const id = store.begin({ kind: "brief", question: "" });
+  // Kept until a new one is done, so a failed refresh loses nothing.
+  store.patch(id, { answer: shown });
+  try {
+    const result = shown ? await coachDailyBrief(true) : await coachDailyBrief();
+    if ("requestId" in result) {
+      await requestStarted(queryClient, id, result);
+    } else if (findTurn(id)) {
+      useCoachStore.getState().patch(id, { phase: "done", answer: result.cached });
+      announceEnd(findTurn(id));
     }
   } catch (e) {
-    const error = toAppError(e);
-    if (!findTurn(id)) return;
-    useCoachStore
-      .getState()
-      .patch(
-        id,
-        error.kind === "cancelled_by_user" ? { phase: "cancelled" } : { phase: "error", error },
-      );
-    // Rust may have dropped this conversation: the next question starts a new one.
-    if (error.kind === "validation") useCoachStore.getState().forgetConversationId();
-    announceEnd(findTurn(id));
-    refreshCoachStatus(queryClient);
+    requestFailed(queryClient, id, e);
   }
 }
 
@@ -233,34 +291,71 @@ export function useAskCoachAboutTerm(): AskCoachAboutTerm | null {
 }
 
 /**
+ * For an answer that costs money: asked for once per key in this run of the app, then only by an
+ * explicit `refetch`. Never by focus, remount, reconnect, an invalidation (`static`) or an
+ * automatic retry. `static` only protects an answer: after a failure, `askOnce` keeps it off.
+ */
+const PAID_QUERY = {
+  staleTime: "static",
+  gcTime: Infinity,
+  retry: false,
+  retryOnMount: false,
+  refetchOnMount: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+  networkMode: "always",
+} as const;
+
+const askOnce = (ask: boolean) => (q: { state: { status: string } }) =>
+  ask && q.state.status !== "error";
+
+/** Reads the spend meter again, however the request ended. */
+async function paid<T>(queryClient: QueryClient, answer: Promise<T>): Promise<T> {
+  try {
+    return await answer;
+  } finally {
+    refreshCoachStatus(queryClient);
+  }
+}
+
+/** The coach's note on a Guided trade (UI_SPEC §10.6 step 5): one request per plan id. */
+export function usePretradeReview(planId: string, ask: boolean) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: ["coach", "pretrade", planId],
+    queryFn: () => paid(queryClient, coachPretradeReview(planId)),
+    ...PAID_QUERY,
+    enabled: askOnce(ask),
+  });
+}
+
+export const coachPlanDraftKey = ["coach", "plan-draft"] as const;
+
+/** The coach's plan to start from (UI_SPEC §10.2 step 3), until the About you answers change. */
+export function useCoachPlanDraft(ask: boolean) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: coachPlanDraftKey,
+    queryFn: () => paid(queryClient, coachPlanDraft()),
+    ...PAID_QUERY,
+    enabled: askOnce(ask),
+  });
+}
+
+/**
  * The company card's summary. It is about the company only, so it is the same for every account
  * and kind of money. Opening the page asks for it once per company in this run of the app;
  * Rust answers again for free the same New York day.
- * After that only "Refresh" or "Try again" asks: never focus, remount, reconnect, an
- * invalidation (`static`) or an automatic retry, because each uncached answer costs money.
+ * After that only "Refresh" or "Try again" asks (`PAID_QUERY`).
  */
 export function useCompanySummary(instrumentId: string, enabled: boolean) {
   const queryClient = useQueryClient();
   const queryKey = ["coach", "company", instrumentId] as const;
   const query = useQuery<CoachAnswer>({
     queryKey,
-    queryFn: async () => {
-      try {
-        return await coachCompanySummary(instrumentId);
-      } finally {
-        refreshCoachStatus(queryClient);
-      }
-    },
-    // `static` only protects an answer: after a failure, off until "Try again" (`refetch`).
-    enabled: (q) => enabled && q.state.status !== "error",
-    staleTime: "static",
-    gcTime: Infinity,
-    retry: false,
-    retryOnMount: false,
-    refetchOnMount: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-    networkMode: "always",
+    queryFn: () => paid(queryClient, coachCompanySummary(instrumentId)),
+    ...PAID_QUERY,
+    enabled: askOnce(enabled),
   });
   const refreshKey = ["coach", "company-refresh", instrumentId];
   const refresh = useMutation({

@@ -15,6 +15,7 @@ import {
   applyCoachStatus,
   coachConsentKey,
   coachSettingsKey,
+  consentTextChanged,
   refreshCoachStatus,
   useCoachConsentText,
   useCoachStatus,
@@ -85,12 +86,9 @@ function Loaded({ text, status }: { text: CoachConsent; status: CoachStatus }) {
       <h1 id="coach-consent-title" className="text-[22px] font-bold text-text">
         {reviewOnly ? COACH_COPY.reviewTitle : COACH_COPY.consentTitle}
       </h1>
-      {!reviewOnly &&
-        !status.optedOut &&
-        status.consentedVersion !== null &&
-        status.consentedVersion !== status.currentConsentVersion && (
-          <Callout tone="info">{COACH_COPY.textChanged}</Callout>
-        )}
+      {!reviewOnly && consentTextChanged(status) && (
+        <Callout tone="info">{COACH_COPY.textChanged}</Callout>
+      )}
       <p className="text-[14px] text-text-2">{COACH_COPY.consentIntro}</p>
       <List heading={COACH_COPY.sentHeading}>
         {text.sent.map((s) => (

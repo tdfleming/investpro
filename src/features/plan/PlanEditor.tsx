@@ -17,6 +17,7 @@ import {
   TextInput,
 } from "../../components";
 import { toAppError, type AppError, type PlanInput, type PlanVersion } from "../../lib/types";
+import { Disclaimer } from "../coach/CoachParts";
 import { PLAN_COPY, WONT_DO_LABEL, WONT_DO_TERM } from "./planCopy";
 import {
   formFromPlan,
@@ -220,8 +221,9 @@ export function PlanEditor({ initial, onSaved, extraActions, showSaved = true }:
       className="flex flex-col gap-4"
     >
       {badge && (
-        <div>
+        <div className="flex flex-col items-start gap-2">
           <Badge tone={source === "coach" ? "outline" : "info"}>{badge}</Badge>
+          {source === "coach" && <Disclaimer />}
         </div>
       )}
 

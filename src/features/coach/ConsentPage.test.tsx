@@ -461,6 +461,16 @@ describe("Settings → Coach", () => {
     expect(useCoachStore.getState().turns).toEqual([]);
   });
 
+  it("new consent text: the card says so and leads to it", async () => {
+    const user = userEvent.setup();
+    rust = { ...ON, enabled: false, consentedVersion: 1, currentConsentVersion: 2 };
+    renderCard();
+    expect(await screen.findByText(COACH_COPY.textChanged)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Turn on the coach" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Review what's sent" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/coach/consent");
+  });
+
   it("Review what's sent opens the consent screen", async () => {
     rust = ON;
     renderCard();

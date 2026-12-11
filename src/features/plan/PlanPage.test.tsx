@@ -1,18 +1,24 @@
 // N1-08: `/plan` (UI_SPEC §10.2 step 3 form): start from draft / accepted / template, save a
 // draft, accept (save then accept), list versions, Rust field errors on their fields.
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
-import type { PlanInput, PlanVersion, PlanVersionSummary } from "../../lib/types";
+import type { CoachProposalOf, PlanInput, PlanVersion, PlanVersionSummary } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
+import { COACH_COPY } from "../coach/copy";
+import { GUIDED_PRACTICE, NEW, ON, appError, deferred } from "../coach/testUtils";
+import { useModeStore } from "../shell/modeStore";
+import { PLAN_COPY } from "./planCopy";
 import { PlanPage } from "./PlanPage";
 import { needsPlan } from "./queries";
 
 vi.mock("../../lib/ipc", () => ({
+  coachStatus: vi.fn(),
+  coachPlanDraft: vi.fn(),
   learnGlossary: vi.fn(() => Promise.resolve([])),
   modeGet: vi.fn(() => new Promise(() => {})),
   planGet: vi.fn(),
@@ -43,9 +49,9 @@ function version(n: number, status: PlanVersion["status"], over: Partial<PlanInp
   } satisfies PlanVersion;
 }
 
-function renderPage() {
+function renderPage(client = createQueryClient()) {
   return render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/plan"]}>
         <PlanPage />
       </MemoryRouter>
@@ -58,9 +64,115 @@ const cash = () => screen.getByLabelText(/^Cash/);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useModeStore.getState().setState(GUIDED_PRACTICE);
+  vi.mocked(ipc.coachStatus).mockResolvedValue(NEW);
+  vi.mocked(ipc.coachPlanDraft).mockReset();
   vi.mocked(ipc.planGet).mockResolvedValue({ accepted: null, draft: null });
   vi.mocked(ipc.planListVersions).mockResolvedValue([]);
   vi.mocked(ipc.planTemplate).mockResolvedValue(TEMPLATE);
+});
+
+describe("the coach's draft", () => {
+  const draft = (over: Partial<PlanInput> = {}): CoachProposalOf<"plan_change"> => ({
+    kind: "plan_change",
+    proposalId: "prop-1",
+    plan: {
+      ...TEMPLATE,
+      targetMix: { corePct: "80", companiesPct: "10", cashPct: "10" },
+      source: "coach",
+      ...over,
+    },
+    changes: [],
+  });
+  const BADGE = "Drafted by the coach · check it";
+  const starterButton = () => screen.findByRole("button", { name: COACH_COPY.planUseStarter });
+
+  beforeEach(() => {
+    vi.mocked(ipc.coachStatus).mockResolvedValue(ON);
+  });
+
+  it("waits with a message, then starts from the draft; accepting it untouched keeps its source", async () => {
+    const user = userEvent.setup();
+    const answered = deferred<CoachProposalOf<"plan_change">>();
+    vi.mocked(ipc.coachPlanDraft).mockReturnValue(answered.promise);
+    vi.mocked(ipc.planSaveDraft).mockImplementation((plan) =>
+      Promise.resolve({ ...plan, version: 1, status: "draft", createdAt: "2026-12-10T15:00:00Z" }),
+    );
+    renderPage();
+    expect(await screen.findByText(COACH_COPY.planDrafting)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Cash/)).not.toBeInTheDocument();
+    answered.resolve(draft());
+    expect(await screen.findByText(BADGE)).toBeInTheDocument();
+    expect(screen.getByText(COACH_COPY.disclaimer)).toBeInTheDocument();
+    expect(core()).toHaveValue("80");
+    await user.click(screen.getByRole("button", { name: "Save as draft" }));
+    await waitFor(() => expect(ipc.planSaveDraft).toHaveBeenCalledExactlyOnceWith(draft().plan));
+    expect(await screen.findByText(PLAN_COPY.draftSaved)).toBeInTheDocument();
+  });
+
+  it("the starter plan can be used meanwhile; the late draft never replaces it by itself", async () => {
+    const user = userEvent.setup();
+    const answered = deferred<CoachProposalOf<"plan_change">>();
+    vi.mocked(ipc.coachPlanDraft).mockReturnValue(answered.promise);
+    renderPage();
+    await user.click(await starterButton());
+    expect(screen.getByText("Starter plan")).toBeInTheDocument();
+    expect(screen.getByText(COACH_COPY.planStillDrafting)).toBeInTheDocument();
+    await user.clear(cash());
+    await user.type(cash(), "7");
+    answered.resolve(draft());
+    const useDraft = await screen.findByRole("button", { name: COACH_COPY.planUseDraft });
+    expect(cash()).toHaveValue("7");
+    await user.click(useDraft);
+    expect(core()).toHaveValue("80");
+    expect(screen.getByText(BADGE)).toBeInTheDocument();
+    expect(screen.queryByText(COACH_COPY.planDraftReady)).not.toBeInTheDocument();
+  });
+
+  it("a failure gives the starter plan; only Try again asks again, and the form stays", async () => {
+    const user = userEvent.setup();
+    vi.mocked(ipc.coachPlanDraft).mockRejectedValueOnce(appError("api", "Coach is down."));
+    const client = createQueryClient();
+    const first = renderPage(client);
+    expect(await screen.findByText(`${COACH_COPY.planDraftFailed} Coach is down.`)).toBeVisible();
+    expect(screen.getByText("Starter plan")).toBeInTheDocument();
+    first.unmount();
+    renderPage(client);
+    await screen.findByText("Starter plan");
+    await act(() => client.invalidateQueries());
+    expect(ipc.coachPlanDraft).toHaveBeenCalledTimes(1);
+    await user.clear(cash());
+    await user.type(cash(), "7");
+    vi.mocked(ipc.coachPlanDraft).mockResolvedValueOnce(draft());
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(COACH_COPY.planDraftReady)).toBeInTheDocument();
+    expect(cash()).toHaveValue("7");
+    expect(ipc.coachPlanDraft).toHaveBeenCalledTimes(2);
+  });
+
+  it("Rust sent the template after all: it is the starter plan", async () => {
+    vi.mocked(ipc.coachPlanDraft).mockResolvedValue(draft({ source: "template" }));
+    renderPage();
+    expect(await screen.findByText("Starter plan")).toBeInTheDocument();
+    expect(screen.queryByText(COACH_COPY.planDraftReady)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["a saved draft", () => ({ accepted: null, draft: version(2, "draft") })],
+    ["an accepted plan", () => ({ accepted: version(1, "accepted"), draft: null })],
+  ])("is not asked for with %s", async (_, plans) => {
+    vi.mocked(ipc.planGet).mockResolvedValue(plans());
+    renderPage();
+    expect(await screen.findByLabelText(/^Cash/)).toHaveValue("10");
+    expect(ipc.coachPlanDraft).not.toHaveBeenCalled();
+  });
+
+  it("is not asked for without a profile", async () => {
+    vi.mocked(ipc.planTemplate).mockRejectedValue(appError("blocked", PLAN_COPY.noProfile));
+    renderPage();
+    expect(await screen.findByText(PLAN_COPY.noProfile)).toBeInTheDocument();
+    expect(ipc.coachPlanDraft).not.toHaveBeenCalled();
+  });
 });
 
 describe("PlanPage", () => {

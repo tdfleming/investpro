@@ -1411,6 +1411,17 @@ other errors show Rust's message under the cards. Finish is disabled while a cal
 pending. "Skip for now" on steps 2–3 skips step 4 too (money stays as Rust has it:
 practice on a new install; no practice account is created, `/practice` then shows its
 create state).
+- **Coach draft (N5-06)**, step 3 and `/plan`: the order is saved draft, accepted plan, coach
+  draft, template (`usePlanStart.ts`, `CoachDraft.tsx`). With the coach on and nothing saved,
+  opening the form asks for a draft, and only once per run of the app; saving new About you
+  answers allows one more. While it is written: "The coach is drafting your plan. It can take a
+  minute." with "Use the starter plan now" (and "Skip for now" on step 3). The starter plan is
+  then never replaced by itself: above the form stands "The coach is still drafting your plan.
+  You can keep going without it.", then "The coach's draft is ready. Using it replaces what's on
+  this page." + "Use the coach's draft". A failure opens the starter plan with "The coach
+  couldn't draft a plan, so this is the starter plan. {message}" + "Try again". The badge follows
+  `plan.source`, with the disclaimer (§10.13) under the coach's. Every string here but the badges
+  is invented. The proposal's `changes` aren't shown.
 - **"Choose your practice amount"** (N2-03, `src/features/practice/AmountField.tsx`, shared
   with `/practice`): shown under the cards while Practice is selected, unless
   `paper_get_account` (read on open, only with practice money, since paper commands are
@@ -1518,9 +1529,22 @@ Rust's practice plan health; a holding with no quote yet is valued at cost, like
 `PaperAccount.marketValue`; GAIN uses `unrealizedPnl` / `unrealizedPnlPct`), SHARE OF
 PORTFOLIO against `paper_get_account` `equity`, names from the paper engine until the
 instrument lookups answer, age "Holdings · …" against the paper refresh (30 s). No
-practice account yet → the empty state. The brief card shows only the "Set up the coach" state and the disclaimer (neutral
-colours, built before the `--coach*` tokens). "Finish your plan" uses
-`plan_get` and links to `/plan`.
+practice account yet → the empty state. "Finish your plan" uses `plan_get` and links to `/plan`.
+
+**As built (N5-02):** `src/features/today/BriefCard.tsx`; the brief itself is `brief` in
+`coachStore.ts`, next to the chat. Only "Get today's brief" and "Refresh" ask.
+- `coach-response` events go by `route`: `daily_brief` to the brief, `ask` to the chat. The text
+  streams as in the dock (§10.9), with "Stop"; "Today's brief is ready." is read out at the end.
+  It keeps arriving while the user is on another screen.
+- `{time}` is the local "HH:MM". After it come the answer, sources, thumbs and the disclaimer,
+  then "Refresh". The old brief stays until the new one starts, and is back if that fails or is
+  stopped. A brief from an earlier New York day isn't shown.
+- An account, money, mode or session change, opt-out or key removal stops the running brief and
+  clears the card, as it does for the chat.
+- At the monthly limit: the cap message and "Open Settings". "Refresh" is disabled; "Get today's
+  brief" isn't, because a brief stored today is still free.
+- Invented copy: "Today's brief is ready."; the tooltip of "Refresh" "Makes a new brief. It
+  counts toward your monthly limit."
 
 ### 10.4 Discover (`/discover`)
 
@@ -1649,7 +1673,7 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
 **As built (N3-05):** `src/features/trade/` (`TradePage`, `ReviewStep`, `FactList`, `Gauge`,
 `copy.ts`, `tradeSchema.ts`, `queries.ts`) replaces the `/trade` and `/trade/:instrumentId`
 placeholders. One react-hook-form + zod form across the steps; amounts stay strings
-(`compareDecimal`). The coach parts wait for N4/N5.
+(`compareDecimal`).
 - Route: `/trade/:instrumentId?side=buy|sell` preselects the instrument and side. In
   Guided mode the instrument page's Buy / Sell (and B / S) now go there (Pro still opens
   the order ticket); no draft reaches the Pro ticket store from Guided mode. A new route
@@ -1703,8 +1727,8 @@ placeholders. One react-hook-form + zod form across the steps; amounts stay stri
   cancelled, and "Use the protected order" (resets all three). Blocks show here too.
 - Step 5: h2 "Before you decide"; the plan's facts (`FactList`: check `--gain` / triangle
   `--live` / block `--loss`, each icon with an accessible name "Fits" / "Heads up" /
-  "Blocks"), "Nothing to flag for this order." when there are none, then "Coach
-  unavailable. These checks still apply." (`coach_pretrade_review` is N5).
+  "Blocks"), "Nothing to flag for this order." when there are none, then the coach's note
+  (N5-01, below).
 - Step 6: the plan, name and money are frozen on entry; Back drops them and re-plans. The
   preview runs on entry (`preview_batch([plan.draft], planId)` real /
   `paper_preview([plan.draft], planId)` practice; "Getting the preview…"). Card: the review
@@ -1740,6 +1764,19 @@ placeholders. One react-hook-form + zod form across the steps; amounts stay stri
   names, "Nothing to flag for this order.", "Getting the preview…", "Preview again", the
   acknowledgment and 3rd-day-trade notes, the market review line, the rejected line, the
   resting market practice line, "Save note", "Note saved to your journal.".
+
+**As built (N5-01), step 5:** `src/features/trade/CoachCheck.tsx`. The facts are the plan's own,
+so they show at once; Next depends on the plan alone.
+- With the coach on, coming to the step asks for the note, once per plan id. Until it arrives:
+  "The coach is reading these checks. You don't have to wait for it." The card is titled "The
+  coach's note" and has the sources, thumbs and disclaimer of §10.9.
+- A plan that is replaced while the step is open or by going Back from step 6 has new checks,
+  perhaps for another account. The old note goes away and the new plan isn't sent by itself:
+  "These checks are new. The coach hasn't read them yet." + "Ask the coach".
+- Off or failed: "Coach unavailable. These checks still apply."; over the monthly limit the cap
+  message follows it. Nothing is asked for a blocked plan.
+- New consent text (§10.10): also "Reviewing it leaves this trade. You'd start it again."
+- All strings but "Coach unavailable…" and the disclaimer are invented.
 
 ### 10.7 Practice (`/practice`, Guided practice only)
 
@@ -1825,6 +1862,8 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   `details.outcomeNote` shows under the field. A note entry expands to its text.
 - States: skeletons, `ErrorState` + Retry, the empty sentence above.
 - Not built: "Monthly review" and "Revisit why you bought it" (coach, N6).
+- N5-06: under "Your note: …", "The coach read your note as: {reason label}" when the entry has a
+  `reasonTag` (invented). The tag `other` says nothing new and isn't shown.
 - Invented copy: "Show", "Note", "Your note", "Cancel", "Saved.", "Note added.", "Show
   more", "Checks at the time", "No checks were shown.", "Coach note at the time", "Your
   note: …", the price/amount line, "Plan version {n}".
@@ -1887,6 +1926,8 @@ which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
 - In the mock build a line at the top of the chat says "Fake coach (mock build). Answers don't
   come from Claude."
 - Over the limit the cap message shows with "Open Settings", and questions can't be sent.
+- N5: the suggested questions are `Suggestions.tsx`. What every coach surface shares (the
+  finished answer, the "Stop" line, the disclaimer, the coach-off state) is in `CoachParts.tsx`.
 
 ### 10.10 Coach consent, key and settings
 
@@ -1940,6 +1981,10 @@ Your Anthropic bill is the final word."
 - The key is held only in the input's local state (never a store, query or mutation) and is
   cleared on success and on leaving. "Passphrase" appears only when Rust asks for it, and the
   hint then says the key is in an encrypted file, not the keychain.
+- New consent text (N5): an older accepted version turns the coach off until the user accepts the
+  new one. The dock, Today's brief card, the Settings card and step 5 of a trade then say "The
+  consent text changed. Please review it again." with "Review what's sent", instead of "Set up
+  the coach", and the consent screen says it too. It leads back to the screen it was opened from.
 - If only the limit fails, the coach stays on: "The coach is on, but your monthly limit wasn't
   saved. {message}".
 - If turning off or removing the key can't be saved, the coach is still off until the app

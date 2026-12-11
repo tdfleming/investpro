@@ -206,6 +206,11 @@ function TradeDetails({ entry, name }: { entry: JournalEntry; name: string }) {
       {entry.reasonNote && (
         <p className="text-[14px] text-text-2">{JOURNAL_COPY.yourReason(entry.reasonNote)}</p>
       )}
+      {entry.reasonTag && entry.reasonTag !== "other" && (
+        <p className="text-[13px] text-muted">
+          {JOURNAL_COPY.coachReadAs(REASON_LABEL[entry.reasonTag])}
+        </p>
+      )}
       <div className="flex flex-col gap-2">
         <h3 className="text-[12px] font-semibold text-muted">{JOURNAL_COPY.factsTitle}</h3>
         {entry.facts.length > 0 ? (
