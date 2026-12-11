@@ -4,3 +4,6 @@ pub mod fake_api;
 
 #[cfg(test)]
 mod paper_mock_smoke;
+
+#[cfg(test)]
+mod guided_mock_smoke;

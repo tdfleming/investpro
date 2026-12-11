@@ -190,6 +190,7 @@ struct Fx {
     quotes: HashMap<String, RuleQuote>,
     executions: Option<Vec<Execution>>,
     holidays: Vec<NaiveDate>,
+    holidays_unknown: bool,
 }
 
 impl Fx {
@@ -227,6 +228,7 @@ impl Fx {
             quotes,
             executions: Some(vec![]),
             holidays: vec![],
+            holidays_unknown: false,
         }
     }
 
@@ -269,6 +271,7 @@ impl Fx {
             quotes: &self.quotes,
             executions: self.executions.as_deref(),
             holidays: &self.holidays,
+            holidays_unknown: self.holidays_unknown,
         }
     }
 
@@ -1219,13 +1222,72 @@ fn n7_holiday_skipped_in_5_trading_days() {
     );
     // The executions `from`: midnight New York on the 5th trading day back.
     assert_eq!(
-        day_trade_window_start(now(), &[day(2026, 12, 8)]),
+        day_trade_window_start(now(), &[day(2026, 12, 8)], false),
         t("2026-12-02T05:00:00Z")
     );
     // Weekend today: only trading days count.
     assert_eq!(
         trading_days_back(day(2026, 12, 13), &[])[0],
         day(2026, 12, 11)
+    );
+}
+
+/// Review fix 2b: when the calendar couldn't be read, the window is 5 + 3 weekdays (the
+/// stricter answer): a day trade 7 weekdays back still counts, and the executions `from`
+/// moves back to match.
+#[test]
+fn n7_calendar_unknown_widens_the_window() {
+    // Day trades on Tue 1 Dec, Thu 3 Dec and Fri 4 Dec; today is Wed 9 Dec. Weekdays
+    // only: 9, 8, 7, 4, 3 → count 2 (warning). Calendar unknown: back to Mon 30 Nov →
+    // count 3 → blocked.
+    let mut ex = round_trip("2026-12-01");
+    ex.extend(round_trip("2026-12-03"));
+    ex.extend(round_trip("2026-12-04"));
+    ex.push(execution(
+        "today",
+        AAPL_ID,
+        Side::Buy,
+        "2026-12-09T14:40:00Z",
+    ));
+    let known = Fx {
+        executions: Some(ex.clone()),
+        ..Fx::pdt()
+    }
+    .hold(AAPL_ID, "AAPL", dec!(1), dec!(0), dec!(100));
+    assert_eq!(
+        known.one(sell("1", "100")).expect("warn").warnings,
+        vec![GuidedWarning::DayTradeThird]
+    );
+    let unknown = Fx {
+        executions: Some(ex),
+        holidays_unknown: true,
+        ..Fx::pdt()
+    }
+    .hold(AAPL_ID, "AAPL", dec!(1), dec!(0), dec!(100));
+    assert_eq!(
+        blocked(unknown.one(sell("1", "100"))).code,
+        GuidedBlockReason::GuidedDayTradeLimit
+    );
+    assert_eq!(
+        pdt_window(day(2026, 12, 9), &[], true),
+        vec![
+            day(2026, 12, 9),
+            day(2026, 12, 8),
+            day(2026, 12, 7),
+            day(2026, 12, 4),
+            day(2026, 12, 3),
+            day(2026, 12, 2),
+            day(2026, 12, 1),
+            day(2026, 11, 30)
+        ]
+    );
+    assert_eq!(
+        day_trade_window_start(now(), &[], true),
+        t("2026-11-30T05:00:00Z")
+    );
+    assert_eq!(
+        day_trade_window_start(now(), &[], false),
+        t("2026-12-03T05:00:00Z")
     );
 }
 
@@ -1312,6 +1374,65 @@ fn rule_limits_come_from_the_plan_or_the_d_n5_defaults() {
     let l = RuleLimits::from_plan(Some(&plan)).expect("parsed");
     assert_eq!(l.position_limit_pct, dec!(8));
     assert_eq!(l.core_pct, Some(dec!(70)));
+
+    // Review fix 3: a corrupted row can't loosen the limits past SAFETY.md §9.1's bounds.
+    plan.limits.position_limit_pct = "90".into();
+    plan.limits.hard_ceiling_pct = "100".into();
+    plan.limits.cool_off_over_pct = "80".into();
+    let l = RuleLimits::from_plan(Some(&plan)).expect("clamped");
+    assert_eq!(
+        (
+            l.position_limit_pct,
+            l.hard_ceiling_pct,
+            l.cool_off_over_pct
+        ),
+        (dec!(20), dec!(35), dec!(20))
+    );
+    plan.limits.position_limit_pct = "0".into();
+    plan.limits.hard_ceiling_pct = "12".into();
+    plan.limits.cool_off_over_pct = "5".into();
+    let l = RuleLimits::from_plan(Some(&plan)).expect("in bounds");
+    assert_eq!(
+        (
+            l.position_limit_pct,
+            l.hard_ceiling_pct,
+            l.cool_off_over_pct
+        ),
+        (dec!(2), dec!(12), dec!(5)),
+        "position limit raised to its minimum; stricter ceilings and thresholds kept"
+    );
+}
+
+/// Review fix 3 at the rule: with a corrupted ceiling of 100 %, a BUY to 45 % is still
+/// blocked at 35 %.
+#[test]
+fn n5_corrupted_plan_ceiling_still_stops_at_35() {
+    use crate::guided::plan::{PlanInputSource, ReviewEvery, TargetMix};
+    let mut plan = PlanInput {
+        title: "Plan".into(),
+        summary: String::new(),
+        target_mix: TargetMix {
+            core_pct: "60".into(),
+            companies_pct: "30".into(),
+            cash_pct: "10".into(),
+        },
+        limits: GuidedLimits::default(),
+        review_every: ReviewEvery::Quarter,
+        wont_do: vec![],
+        source: PlanInputSource::User,
+    };
+    plan.limits.hard_ceiling_pct = "100".into();
+    let fx = Fx {
+        limits: RuleLimits::from_plan(Some(&plan)).expect("limits"),
+        ..Fx::new()
+    };
+    let b = blocked(fx.one(buy("450", "100")));
+    assert_eq!(b.code, GuidedBlockReason::GuidedConcentrationCeiling);
+    assert!(
+        b.message.ends_with("Guided mode stops at 35%."),
+        "{}",
+        b.message
+    );
 }
 
 #[test]

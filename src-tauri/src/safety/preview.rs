@@ -50,7 +50,7 @@ use crate::mode::Money;
 use crate::orders::draft::parse_decimal;
 use crate::orders::summary::{LineStyle, order_line};
 use crate::orders::{
-    DraftQty, FieldErrors, Holdings, Leg, OrderDraft, SHORTS_ENABLED, ShortAnalysis,
+    DraftPlan, DraftQty, FieldErrors, Holdings, Leg, OrderDraft, SHORTS_ENABLED, ShortAnalysis,
     ShortEligibility, ValidationContext, plan_batch, plan_draft, validate_fields,
 };
 use crate::pollers::orders::fetch_open_orders;
@@ -961,6 +961,28 @@ fn preview_error_type(error: &crate::clearstreet::envelope::ApiError) -> String 
         .unwrap_or_else(|| error.code.to_string())
 }
 
+/// Guided mode (N-2, second check after `guided::rules::check`): any draft whose §3
+/// analysis opens a short (`short_qty > 0`) fails the preview with `guided_no_short`'s
+/// message (`{H}` = the long part the draft would close).
+fn refuse_guided_shorts(
+    drafts: &[OrderDraft],
+    plans: &[Option<DraftPlan>],
+) -> Result<(), AppError> {
+    for (d, plan) in drafts.iter().zip(plans) {
+        let opens = plan
+            .as_ref()
+            .and_then(|p| p.short.as_ref())
+            .filter(|s| s.short_qty > Decimal::ZERO);
+        if let Some(s) = opens {
+            return Err(
+                crate::guided::rules::no_short_block(&d.symbol, s.close_qty, &d.draft_id)
+                    .to_error(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Service behind `preview_batch` (SAFETY.md §4 up to `PreviewResult`).
 ///
 /// Errors: `validation` for an empty batch, more than 50 orders (before or after
@@ -1107,6 +1129,9 @@ pub async fn preview_batch_guided(
         let check =
             guided::check_batch(api, inputs, account_id, now, &ctx, &balances, &rule_drafts)
                 .await?;
+        // N-2 belt and braces: the short analysis itself must open no short either, so a
+        // drift between the rules' holdings arithmetic and `plan_batch` can't send one.
+        refuse_guided_shorts(drafts, &plans)?;
         Some(GuidedStored::new(check))
     } else {
         None
@@ -1371,6 +1396,46 @@ mod tests {
             PRACTICE_MONEY_MESSAGE
         );
         assert!(store.is_empty());
+    }
+
+    /// Review nit (N-2 belt and braces): in Guided mode any draft whose short analysis
+    /// opens a short fails with `guided_no_short`'s message, even if the rules missed it;
+    /// a SELL within the long passes.
+    #[test]
+    fn n2_guided_second_check_refuses_any_short_qty() {
+        let holdings = Holdings {
+            long_held: dec!(5),
+            ..Holdings::default()
+        };
+        let elig = ShortEligibility::default();
+        let sell = |q| DraftQty {
+            side: Side::Sell,
+            quantity: q,
+        };
+        let draft = OrderDraft {
+            side: Side::Sell,
+            quantity: "8".into(),
+            ..limit_buy()
+        };
+        let over = vec![Some(plan_draft(
+            sell(dec!(8)),
+            &holdings,
+            &elig,
+            SHORTS_ENABLED,
+        ))];
+        let err = refuse_guided_shorts(std::slice::from_ref(&draft), &over).expect_err("short");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Guided mode can't sell more than you own. You own 5 of AAPL."
+        );
+        let within = vec![Some(plan_draft(
+            sell(dec!(5)),
+            &holdings,
+            &elig,
+            SHORTS_ENABLED,
+        ))];
+        refuse_guided_shorts(std::slice::from_ref(&draft), &within).expect("within the long");
     }
 
     /// N-1 / D-N4 (N3-02): Pro mode is today's gate. A STOP order previews exactly as

@@ -495,19 +495,31 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
             dialog.confirm(ACK_TITLE, &message, ACK_SAFE_LABEL, ACK_CONFIRM_LABEL)
         })
         .await;
+        // DB_SCHEMA.md 0003: one `guided_ack` row per answer (`ok` / `declined`).
+        let ack_row = |summary: String| {
+            audit::entry(
+                AuditAction::GuidedAck,
+                Some(account_id),
+                Some(token.to_string()),
+                ids.clone(),
+                summary,
+            )
+        };
         match asked {
-            Ok(true) => {}
+            Ok(true) => {
+                audit::record(
+                    &deps.db,
+                    ack_row(format!("{ACK_TITLE} {ACK_CONFIRM_LABEL}")),
+                    "ok",
+                    None,
+                )
+                .await;
+            }
             Ok(false) => {
                 deps.previews.cancel_submit(token);
                 audit::record(
                     &deps.db,
-                    audit::entry(
-                        AuditAction::DialogDeclined,
-                        Some(account_id),
-                        Some(token.to_string()),
-                        ids,
-                        format!("{ACK_TITLE} {ACK_SAFE_LABEL}"),
-                    ),
+                    ack_row(format!("{ACK_TITLE} {ACK_SAFE_LABEL}")),
                     "declined",
                     None,
                 )
@@ -904,9 +916,10 @@ mod tests {
             "only the acknowledgment; the submit dialog never opened"
         );
         assert!(h.api.submits().is_empty(), "nothing sent");
-        assert!(
-            h.audit()
-                .contains(&("dialog_declined".to_string(), Some("declined".to_string())))
+        // Review fix 5: the acknowledgment's answer is a `guided_ack` row (DB_SCHEMA.md).
+        assert_eq!(
+            h.audit(),
+            vec![("guided_ack".to_string(), Some("declined".to_string()))]
         );
         peek(&h, &res.token);
 
@@ -919,6 +932,12 @@ mod tests {
             vec!["Go above your plan's limit?", "Send 1 live order?"]
         );
         assert_eq!(h.api.submits().len(), 1);
+        assert_eq!(
+            h.audit()[1],
+            ("guided_ack".to_string(), Some("ok".to_string())),
+            "confirmed, before the submit rows"
+        );
+        assert_eq!(h.audit()[2].0, "submit_started");
 
         // The submit dialog's safe button after the acknowledgment also sends nothing.
         let res = h.preview(&[draft("d1", "AAPL", "100", "150")]).await;

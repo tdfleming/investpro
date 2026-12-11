@@ -379,6 +379,17 @@ async fn acknowledgment_dialog_comes_first_and_declining_sends_nothing() {
         "This makes AAPL 22% of your portfolio. Your plan's limit is 10%.\n\nYou can change \
          your limits in your plan."
     );
+    // Review fix 5: the answer is a `guided_ack` row (DB_SCHEMA.md), practice too.
+    let acks = |db: &Db| -> Vec<(String, Option<String>)> {
+        crate::db::audit_rows(db)
+            .into_iter()
+            .filter(|(a, _)| a == "guided_ack")
+            .collect()
+    };
+    assert_eq!(
+        acks(&h.db),
+        vec![("guided_ack".to_string(), Some("declined".to_string()))]
+    );
     let dialog = Arc::new(FakeDialog::answers([true, true]));
     h.submit(dialog.clone(), &res.token)
         .await
@@ -387,6 +398,13 @@ async fn acknowledgment_dialog_comes_first_and_declining_sends_nothing() {
     assert_eq!(
         titles,
         vec!["Go above your plan's limit?", "Send 1 practice order?"]
+    );
+    assert_eq!(
+        acks(&h.db),
+        vec![
+            ("guided_ack".to_string(), Some("declined".to_string())),
+            ("guided_ack".to_string(), Some("ok".to_string()))
+        ]
     );
 }
 

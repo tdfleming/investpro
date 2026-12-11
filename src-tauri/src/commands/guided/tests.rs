@@ -110,6 +110,7 @@ fn build(
                 market: None,
                 limits: RuleLimits::default(),
                 holidays: &[],
+                holidays_unknown: false,
             },
         },
         "plan-1".into(),
@@ -425,6 +426,7 @@ fn guided_plan_blocks_report_the_rule_code_and_message() {
             quotes: &quotes,
             executions: None,
             holidays: &[],
+            holidays_unknown: false,
         },
         &[RuleDraft {
             draft: &plan.draft,
@@ -511,6 +513,7 @@ fn guided_plan_seed_for_checks_money_and_drafts() {
     planner.insert_with_version(
         plan.clone(),
         Money::Real,
+        Some(ACCOUNT),
         TradeReason::Rebalancing,
         Some("back to 60/40".into()),
         Some(3),
@@ -518,7 +521,7 @@ fn guided_plan_seed_for_checks_money_and_drafts() {
     );
     let drafts = [plan.draft.clone()];
     let seed = planner
-        .seed_for("plan-1", Money::Real, &drafts, now())
+        .seed_for("plan-1", Money::Real, Some(ACCOUNT), &drafts, now())
         .expect("seed");
     assert_eq!(seed.reason, TradeReason::Rebalancing);
     assert_eq!(seed.reason_note.as_deref(), Some("back to 60/40"));
@@ -530,25 +533,64 @@ fn guided_plan_seed_for_checks_money_and_drafts() {
     assert_eq!(seed.instrument_id, AAPL_ID);
 
     let err = planner
-        .seed_for("plan-1", Money::Practice, &drafts, now())
+        .seed_for("plan-1", Money::Practice, None, &drafts, now())
         .expect_err("money");
     assert_eq!(err.message, journal::MSG_PLAN_MISMATCH);
     let mut changed = plan.draft.clone();
     changed.quantity = "6".into();
     let err = planner
-        .seed_for("plan-1", Money::Real, &[changed], now())
+        .seed_for("plan-1", Money::Real, Some(ACCOUNT), &[changed], now())
         .expect_err("drafts");
     assert_eq!(err.message, journal::MSG_PLAN_MISMATCH);
     let err = planner
         .seed_for(
             "plan-1",
             Money::Real,
+            Some(ACCOUNT),
             &drafts,
             now() + Duration::minutes(11),
         )
         .expect_err("expired");
     assert_eq!(err.kind, ErrorKind::Blocked);
     assert_eq!(err.message, journal::MSG_PLAN_EXPIRED);
+}
+
+/// Review fix 7: a real-money plan is linked only to a preview for the account it was
+/// made for.
+#[test]
+fn guided_plan_link_refused_for_another_account() {
+    let planner = GuidedPlanner::new();
+    let i = inst(false);
+    let snaps = [snapshot("189.99", "190.01", "1")];
+    let plan = build(&req(Side::Buy, dollars("1000")), &i, &snaps, &portfolio()).expect("plan");
+    planner.insert_with_version(
+        plan.clone(),
+        Money::Real,
+        Some(ACCOUNT),
+        TradeReason::CorePlan,
+        None,
+        None,
+        now(),
+    );
+    let drafts = [plan.draft.clone()];
+    for other in [Some(ACCOUNT + 1), None] {
+        let err = planner
+            .seed_for("plan-1", Money::Real, other, &drafts, now())
+            .expect_err("other account");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "This trade plan was for another account. Plan the trade again."
+        );
+    }
+    let seed = planner
+        .seed_for("plan-1", Money::Real, Some(ACCOUNT), &drafts, now())
+        .expect("same account");
+    assert_eq!(seed.plan_id, "plan-1");
+    assert_eq!(
+        planner.get("plan-1", now()).expect("kept").account_id,
+        Some(ACCOUNT)
+    );
 }
 
 #[tokio::test]

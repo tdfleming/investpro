@@ -177,6 +177,60 @@ describe("InstrumentPage", () => {
     expect(screen.queryByText("Orders page")).not.toBeInTheDocument();
   });
 
+  it("Guided mode: options, OSI symbols and OTC stocks are view-only (no Buy / Sell, B / S inert)", async () => {
+    const user = userEvent.setup();
+    const cases: Partial<Instrument>[] = [
+      { instrument_type: "OPTION", symbol: "AAPL  261218C00200000" },
+      { instrument_type: "COMMON_STOCK", symbol: "AAPL  261218C00200000" },
+      { venue: "OTCM", symbol: "ABCD" },
+    ];
+    for (const overrides of cases) {
+      useTicketStore.getState().reset();
+      useModeStore.getState().setState({
+        mode: "guided",
+        money: "real",
+        canTurnOnPro: false,
+        proBlockers: ["plan_not_accepted", "check_not_passed"],
+        epoch: 0,
+      });
+      getInstrument.mockResolvedValue(instrument(overrides));
+      const { unmount } = renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+      expect(await screen.findByTestId("guided-view-only")).toHaveTextContent(
+        "Not available in Guided mode",
+      );
+      expect(screen.queryByRole("button", { name: "Buy" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Sell" })).not.toBeInTheDocument();
+      await user.keyboard("b");
+      await user.keyboard("s");
+      expect(screen.queryByText(/Trade page/)).not.toBeInTheDocument();
+      expect(screen.queryByText("Orders page")).not.toBeInTheDocument();
+      expect(useTicketStore.getState().prefill).toBeNull();
+      unmount();
+    }
+    // Pro mode is unchanged: an option still has Buy / Sell (the Pro ticket).
+    useModeStore.getState().setState({
+      mode: "pro",
+      money: "real",
+      canTurnOnPro: true,
+      proBlockers: [],
+      epoch: 1,
+    });
+    getInstrument.mockResolvedValue(
+      instrument({ instrument_type: "OPTION", symbol: "AAPL  261218C00200000" }),
+    );
+    renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    expect(await screen.findByRole("button", { name: "Buy" })).toBeInTheDocument();
+    expect(screen.queryByTestId("guided-view-only")).not.toBeInTheDocument();
+    // Leave the store as the previous test did, for the tests below.
+    useModeStore.getState().setState({
+      mode: "guided",
+      money: "real",
+      canTurnOnPro: false,
+      proBlockers: ["plan_not_accepted", "check_not_passed"],
+      epoch: 0,
+    });
+  });
+
   it("B / S do nothing while typing in an input or with a modifier", async () => {
     useTicketStore.getState().reset();
     getInstrument.mockResolvedValue(instrument());

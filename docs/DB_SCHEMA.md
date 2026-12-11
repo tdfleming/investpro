@@ -188,7 +188,9 @@ CREATE TABLE daily_closes (
 Then `audit_log` is rebuilt (SQLite can't alter a `CHECK`; same pattern as `0002`, ids
 copied unchanged, the index recreated) with these extra `action` values, added once for
 all N-phases: `'mode_change'` (any mode/money change; `summary` "guided/practice →
-guided/real"), `'guided_ack'` (the N-5 acknowledgment dialog: outcome `ok`/`declined`),
+guided/real"), `'guided_ack'` (the N-5 acknowledgment dialog: outcome `ok`/`declined`; as built, one row
+per answer in `submit_batch` and `paper_submit`, practice with no account id; the
+acknowledgment's safe button no longer writes `dialog_declined`),
 `'coach_key_set'`, `'coach_key_forgotten'`, `'paper_reset'`. Paper orders are not audited
 here (no real money; they are in `paper_orders`).
 
@@ -388,10 +390,18 @@ As built (N3-04; SQL in `db.rs`, typed view and services in `src-tauri/src/guide
   `not_sent`. `db::transition_unknown_order` to `found` moves a linked `unknown` (or
   `submitted`) entry to `submitted` with the broker id; `not_found` / dismissed leave it
   `unknown` (nothing is retried). `db::recover_pending_sends` (app start) turns a
-  `submitted` entry whose order is still `pending_send` into `unknown`. The orders
+  `submitted` entry whose order is still `pending_send` into `unknown`, and then (review
+  fix 4) a real `submitted` entry that has no broker id, no `unknown_orders` row (any
+  state) and no **finished** `submit_started` / `submit_finished` audit row naming one of
+  its client ids (from a day before the entry on) into `not_sent`: the app stopped after
+  the entry was written and before the audit row was finished or `pending_send` was
+  written, so nothing was sent. The orders
   poller's `order-update` (`guided::journal::on_order_update`, a blocking task) learns
   broker ids from open orders and sets `filled` once an execution of one of the entry's
-  orders is seen. Real `cancelled` isn't detected yet (a cancelled or expired real order
+  orders is seen. That rescan (and the practice sync's) is bounded:
+  `journal_trades_waiting(…, since, max)` reads only entries created in the last
+  `WAITING_RESCAN_DAYS` (30) days, newest first, at most `WAITING_RESCAN_MAX` (200); an
+  older entry keeps its last outcome. Real `cancelled` isn't detected yet (a cancelled or expired real order
   stays `submitted`; detecting it needs a closed-orders read). Practice: the paper engine
   calls `journal::sync_practice` after a submit, a cancel and a sweep that changed
   anything: any order filled → `filled`; none open: all rejected → `not_sent`, else

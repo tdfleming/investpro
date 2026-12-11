@@ -896,6 +896,7 @@ impl PaperEngine {
             quotes: &quotes,
             executions: None,
             holidays: &[],
+            holidays_unknown: false,
         };
         let rule_drafts: Vec<RuleDraft<'_>> = drafts
             .iter()

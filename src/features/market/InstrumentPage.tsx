@@ -8,6 +8,7 @@ import { hasModifier, isTypingTarget, modalOpen } from "../../lib/keyboard";
 import { toAppError, type Instrument, type Side } from "../../lib/types";
 import { useTicketStore } from "../orders/useTicketStore";
 import { useMode } from "../shell/modeStore";
+import { guidedUnavailable } from "../trade/availability";
 import { InstrumentTabs } from "../research/InstrumentTabs";
 import { researchPath } from "../research/paths";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
@@ -138,11 +139,16 @@ function Actions({ inst }: { inst: Instrument }) {
   const isOption = inst.instrument_type === "OPTION";
   const openTicket = useTicketStore((s) => s.openTicket);
   const guided = useMode() === "guided";
+  // N-4 / N-1 (SAFETY.md §9.2): in Guided mode options (and OSI-shaped symbols), OTC
+  // stocks and anything that isn't a stock or fund are view-only: no Buy / Sell, and
+  // B / S do nothing. Rust refuses them anyway; this keeps the page honest.
+  const viewOnly = guided ? guidedUnavailable(inst) : null;
   // Pro: opens the order ticket pre-filled (UI_SPEC §5.5). Guided: no Pro ticket; Buy /
   // Sell start the Guided trade stepper (UI_SPEC §10.6) for this instrument, so no draft
   // ever lands in the ticket store from Guided mode. Nothing is sent from here either way.
   const trade = useCallback(
     (side: Side) => {
+      if (viewOnly !== null) return;
       if (guided) {
         navigate(`/trade/${encodeURIComponent(inst.id)}?side=${side === "BUY" ? "buy" : "sell"}`);
         return;
@@ -150,7 +156,7 @@ function Actions({ inst }: { inst: Instrument }) {
       openTicket({ symbol: inst.symbol, instrumentId: inst.id, instrument: inst, side });
       navigate("/orders");
     },
-    [guided, inst, navigate, openTicket],
+    [guided, viewOnly, inst, navigate, openTicket],
   );
   // UI_SPEC §8: B / S do the same as the buttons, only when focus is not in an input.
   useEffect(() => {
@@ -167,12 +173,20 @@ function Actions({ inst }: { inst: Instrument }) {
   }, [trade]);
   return (
     <div className="flex flex-wrap gap-2">
-      <Button aria-keyshortcuts="B" onClick={() => trade("BUY")}>
-        Buy
-      </Button>
-      <Button aria-keyshortcuts="S" onClick={() => trade("SELL")}>
-        Sell
-      </Button>
+      {viewOnly === null ? (
+        <>
+          <Button aria-keyshortcuts="B" onClick={() => trade("BUY")}>
+            Buy
+          </Button>
+          <Button aria-keyshortcuts="S" onClick={() => trade("SELL")}>
+            Sell
+          </Button>
+        </>
+      ) : (
+        <p data-testid="guided-view-only" className="self-center text-[13px] text-muted">
+          {viewOnly}
+        </p>
+      )}
       <AddToWatchlist instrumentId={inst.id} />
       <OpenChartButton inst={inst} />
       {!isOption && (

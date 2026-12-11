@@ -34,7 +34,7 @@ use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{
     AccountBalances, AccountSubtype, Execution, MarketHoursDetail, OrderType, Side,
 };
-use crate::clearstreet::pagination::fetch_all;
+use crate::clearstreet::pagination::fetch_all_complete;
 use crate::commands::accounts::{MAX_PAGE_SIZE, new_york_date};
 use crate::db::Db;
 use crate::error::AppError;
@@ -102,12 +102,19 @@ pub struct GuidedStored {
 }
 
 impl GuidedStored {
-    /// Starts the cool-off (if any) now: [`COOL_OFF_SECONDS`] from the preview.
-    pub fn new(check: GuidedCheck) -> Self {
-        let cool_off_deadline = check
-            .cool_off
-            .as_ref()
-            .map(|_| Instant::now() + Duration::from_secs(COOL_OFF_SECONDS.unsigned_abs()));
+    /// Starts the cool-off (if any) now: [`COOL_OFF_SECONDS`] from the moment the batch is
+    /// stored. The token-clock deadline and the wall-clock `until` the UI is shown
+    /// (`coolOffUntil`) come from this one moment: the instant is read first and the wall
+    /// clock right after it, and `until` is rounded **up** to the millisecond it is sent
+    /// with, so `coolOffUntil` is never earlier than the deadline `submit_batch` enforces
+    /// (the rules' `ctx.now`, read before the preview's GETs, is not used for it).
+    pub fn new(mut check: GuidedCheck) -> Self {
+        let cool_off_deadline = check.cool_off.as_mut().map(|c| {
+            let started = Instant::now();
+            let wall = Utc::now();
+            c.until = ceil_to_millis(wall + chrono::Duration::seconds(COOL_OFF_SECONDS));
+            started + Duration::from_secs(COOL_OFF_SECONDS.unsigned_abs())
+        });
         Self {
             check,
             cool_off_deadline,
@@ -135,13 +142,24 @@ impl GuidedStored {
     }
 }
 
-/// Weekdays in the N-7 window the calendar says are closed. Any calendar failure → none
-/// (weekdays are trading days, SAFETY.md N-7's fallback).
+/// `t` rounded up to a whole millisecond (`coolOffUntil` is sent with milliseconds).
+fn ceil_to_millis(t: DateTime<Utc>) -> DateTime<Utc> {
+    let sub_ms = t.timestamp_subsec_nanos() % 1_000_000;
+    if sub_ms == 0 {
+        t
+    } else {
+        t + chrono::Duration::nanoseconds(i64::from(1_000_000 - sub_ms))
+    }
+}
+
+/// Weekdays in the N-7 window the calendar says are closed. Any calendar failure → `None`
+/// (logged): the rules then count weekdays over a wider window
+/// (`rules::PDT_CALENDAR_FALLBACK_EXTRA_WEEKDAYS` more, the stricter answer).
 pub(crate) async fn recent_holidays(
     api: &dyn ClearStreetApi,
     calendar: &TradingCalendar,
     today: NaiveDate,
-) -> Vec<NaiveDate> {
+) -> Option<Vec<NaiveDate>> {
     let mut holidays = Vec::new();
     let mut trading = 0usize;
     let mut d = today;
@@ -151,8 +169,8 @@ pub(crate) async fn recent_holidays(
                 Ok(true) => trading += 1,
                 Ok(false) => holidays.push(d),
                 Err(e) => {
-                    tracing::warn!(kind = ?e.kind, error = %e.message, request_id = ?e.request_id, "N-7 calendar read failed; counting weekdays");
-                    return Vec::new();
+                    tracing::warn!(kind = ?e.kind, error = %e.message, request_id = ?e.request_id, "N-7 calendar read failed; counting weekdays over a wider window");
+                    return None;
                 }
             }
             if trading == PDT_WINDOW_TRADING_DAYS {
@@ -164,16 +182,18 @@ pub(crate) async fn recent_holidays(
             None => break,
         }
     }
-    holidays
+    Some(holidays)
 }
 
-/// Every execution since `from` (all pages); `None` (logged) when it can't be read.
+/// Every execution since `from` (all pages); `None` (logged) when it can't be read or
+/// the list is cut short at the page limit (a partial list could under-count day trades,
+/// so N-7 blocks).
 async fn executions_since(
     api: &dyn ClearStreetApi,
     account_id: i64,
     from: DateTime<Utc>,
 ) -> Option<Vec<Execution>> {
-    let read: Result<Vec<Execution>, AppError> = fetch_all(
+    let read: Result<Vec<Execution>, AppError> = fetch_all_complete(
         api,
         &format!("/v1/accounts/{account_id}/executions"),
         &[("from", from.to_rfc3339_opts(SecondsFormat::Secs, true))],
@@ -266,12 +286,18 @@ pub async fn check_batch(
         subtype: (inputs.subtype)(account_id),
     };
     let pdt_applies = facts.is_margin() && balances.equity < PDT_EQUITY_THRESHOLD;
-    let (holidays, executions) = if pdt_applies {
-        let holidays = recent_holidays(api, &inputs.calendar, new_york_date(now)).await;
-        let from = rules::day_trade_window_start(now, &holidays);
-        (holidays, executions_since(api, account_id, from).await)
+    let (holidays, holidays_unknown, executions) = if pdt_applies {
+        let read = recent_holidays(api, &inputs.calendar, new_york_date(now)).await;
+        let holidays_unknown = read.is_none();
+        let holidays = read.unwrap_or_default();
+        let from = rules::day_trade_window_start(now, &holidays, holidays_unknown);
+        (
+            holidays,
+            holidays_unknown,
+            executions_since(api, account_id, from).await,
+        )
     } else {
-        (Vec::new(), None)
+        (Vec::new(), false, None)
     };
 
     let ctx = RuleContext {
@@ -288,6 +314,7 @@ pub async fn check_batch(
         quotes: &quotes,
         executions: executions.as_deref(),
         holidays: &holidays,
+        holidays_unknown,
     };
     rules::check(&ctx, drafts).map_err(rules::GuidedRefusal::into_error)
 }
@@ -424,14 +451,19 @@ mod tests {
         assert_eq!(g["warnings"], json!([]));
         let until = g["coolOffUntil"].as_str().expect("coolOffUntil");
         let until = DateTime::parse_from_rfc3339(until).expect("rfc3339");
-        assert_eq!(
-            until.with_timezone(&Utc).timestamp_millis(),
-            (now + chrono::Duration::seconds(30)).timestamp_millis()
-        );
+        // 30 s from when the batch was stored (not before the rules' `now`).
+        let until = until.with_timezone(&Utc);
+        assert!(until >= now + chrono::Duration::seconds(30));
+        assert!(until <= Utc::now() + chrono::Duration::milliseconds(30_001));
         let batch = store.begin_submit(&res.token, ACCOUNT).expect("stored");
         store.cancel_submit(&res.token);
         let stored = batch.guided.as_ref().expect("guided stored with the token");
         assert!(stored.cool_off_deadline.is_some());
+        assert_eq!(
+            stored.info().cool_off_until.as_deref(),
+            g["coolOffUntil"].as_str(),
+            "what the UI got is what is stored"
+        );
         assert_eq!(
             stored.acknowledge().map(|a| a.message.as_str()),
             Some("This makes AAPL 22.5% of your portfolio. Your plan's limit is 10%.")
@@ -550,6 +582,50 @@ mod tests {
         );
     }
 
+    /// Review fix 2a: an executions list cut short at the page limit is treated like an
+    /// unreadable one (N-7 blocks), never counted as if complete.
+    #[tokio::test]
+    async fn n7_executions_cut_at_the_page_limit_block() {
+        let api = FakeApi::new()
+            .with_balance_field("equity", json!("20000.00"))
+            .executions_endless();
+        let store = guided_store();
+        let err = preview_at(&api, &store, &[buy("1", "150")], thursday())
+            .await
+            .expect_err("truncated");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Couldn't check your recent trades, so nothing was previewed. Try again."
+        );
+        assert_eq!(
+            api.gets_to("/executions"),
+            crate::clearstreet::pagination::MAX_PAGES
+        );
+        assert_eq!(previews_sent(&api), 0);
+        assert!(store.is_empty());
+    }
+
+    /// Review fix 2b: a calendar read failure widens the N-7 window (5 + 3 weekdays, the
+    /// stricter answer) instead of counting just 5 weekdays.
+    #[tokio::test]
+    async fn n7_calendar_failure_reads_executions_from_further_back() {
+        let api = FakeApi::new()
+            .with_balance_field("equity", json!("20000.00"))
+            .market_hours_error(AppError::network("offline"));
+        let store = guided_store();
+        preview_at(&api, &store, &[buy("1", "150")], thursday())
+            .await
+            .expect("no day trades");
+        let from = api.calls_to(Method::GET, "/executions")[0]
+            .query
+            .iter()
+            .find(|(k, _)| k == "from")
+            .map(|(_, v)| v.clone());
+        // Thu 10 Dec back 8 weekdays: 10, 9, 8, 7, 4, 3, 2, 1 Dec.
+        assert_eq!(from.as_deref(), Some("2026-12-01T05:00:00Z"));
+    }
+
     /// N-2 in Guided mode wins over the short analysis: selling more than you own is
     /// blocked as a whole with the Guided message.
     #[tokio::test]
@@ -620,5 +696,55 @@ mod tests {
         let none = GuidedStored::new(GuidedCheck::default());
         assert!(none.cool_off_refusal().is_none());
         assert!(none.cool_off_deadline.is_none());
+    }
+
+    /// Review fix 1: `coolOffUntil` (what the UI counts down to) is never earlier than the
+    /// token-clock deadline `submit_batch` enforces, even when the rules' `now` was read
+    /// long before the batch was stored (slow GETs in between).
+    #[test]
+    fn n6_cool_off_until_is_never_before_the_token_deadline() {
+        let stale_now = Utc::now() - chrono::Duration::seconds(5);
+        let check = GuidedCheck {
+            cool_off: Some(rules::CoolOffNeed {
+                until: stale_now + chrono::Duration::seconds(30),
+                pct: rust_decimal_macros::dec!(24.5),
+                pct_text: "24.5".into(),
+            }),
+            ..GuidedCheck::default()
+        };
+        let stored = GuidedStored::new(check);
+        let sent = stored.info().cool_off_until.expect("coolOffUntil");
+        let until = DateTime::parse_from_rfc3339(&sent)
+            .expect("rfc3339")
+            .with_timezone(&Utc);
+        // Wall clock first, then what is left on the token clock: `wall + left` is at or
+        // after the deadline's wall time, so `until` must not be before it.
+        let wall = Utc::now();
+        let left = stored
+            .cool_off_deadline
+            .expect("deadline")
+            .saturating_duration_since(Instant::now());
+        let deadline_wall = wall + chrono::Duration::from_std(left).expect("duration");
+        assert!(
+            until >= deadline_wall - chrono::Duration::milliseconds(1),
+            "coolOffUntil {until} before the deadline {deadline_wall}"
+        );
+        assert!(until > stale_now + chrono::Duration::seconds(30));
+        assert_eq!(until.timestamp_subsec_nanos() % 1_000_000, 0, "whole ms");
+        // At the instant the UI shows, the gate no longer refuses (same moment).
+        let shown_secs = rules::cool_off_message("24.5", until, wall);
+        assert!(
+            shown_secs.ends_with("You can submit in 30 s."),
+            "{shown_secs}"
+        );
+        assert_eq!(
+            ceil_to_millis(
+                DateTime::parse_from_rfc3339("2026-12-10T15:00:00.000000001Z")
+                    .expect("t")
+                    .with_timezone(&Utc)
+            )
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+            "2026-12-10T15:00:00.001Z"
+        );
     }
 }
