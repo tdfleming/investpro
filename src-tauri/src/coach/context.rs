@@ -122,12 +122,6 @@ impl LocalReads {
             .await
     }
 
-    /// Whether this money (and account) has any journal entry before `to`.
-    pub async fn journal_before(&self, scope: &Scope, to: DateTime<Utc>) -> Result<bool, AppError> {
-        let rows = self.journal_up_to(scope, None, None, Some(to), 1).await?;
-        Ok(!rows.is_empty())
-    }
-
     async fn journal_up_to(
         &self,
         scope: &Scope,

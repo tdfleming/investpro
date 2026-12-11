@@ -1487,7 +1487,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
   ("2 of 5 practice trades"). A suggestion, never a gate.
 - `coach_monthly_review(month, refresh?)`: like the brief (cached per month, prompt version and
   model; events `route: 'monthly_review'`, no `conversationId`; `coach_cancel` stops it). A month
-  that isn't finished, or is before the first journal entry → `validation` `details.month`.
+  that isn't finished, or has no journal entries in this scope → `validation` `details.month`.
   Scope: the current kind of money.
 - `coach_thesis_revisit(instrumentId)`: needs a journal buy for the instrument in the current kind
   of money, else `blocked` "There's no reason saved for this one yet.". Not streamed, not cached.
@@ -1501,9 +1501,8 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `coach_monthly_review`: the result has the brief's shape. `month` errors are `validation`
   `details.month`: not "YYYY-MM" → "Use a month like 2026-12."; this New York month or later →
   "You can review a month once it has ended."; no journal entry of the current money (and, for
-  real money, account) up to the month's end → "There's nothing in your journal from that
-  month.". A finished month after the first entry may be empty: it is reviewed (the counts are
-  zero). Errors after that (the cap included) are the final event, like the brief. A second call
+  real money, account) in that month → "There's nothing in your journal from that
+  month.", so nothing is paid for an empty month (the user's choice, 2026-12-11). Errors after that (the cap included) are the final event, like the brief. A second call
   for the **same month** while its review runs (with or without `refresh`) returns that
   `requestId`; another month starts its own request. The stored review is kept 365 days, keyed by
   month, money, account, plan version, prompt version and model; it is served at the cap.

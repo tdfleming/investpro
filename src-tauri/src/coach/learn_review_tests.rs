@@ -256,6 +256,25 @@ async fn an_unfinished_month_or_one_before_the_journal_is_refused() {
 
 const MSG_BAD_MONTH_TEXT: &str = crate::coach::gate::MSG_BAD_MONTH;
 
+/// A finished month after the journal began, but with nothing in it, isn't paid for.
+#[tokio::test]
+async fn an_empty_month_after_the_journal_began_is_refused() {
+    let anthropic = fake([]);
+    let app = CoachApp::new(anthropic.clone(), Money::Real).await;
+    store(
+        &app,
+        sell(JournalMoney::Real, "2026-09-15T15:00:00Z", "150", ""),
+    );
+    november(&app);
+    let err = app
+        .service
+        .monthly_review("2026-10", false)
+        .await
+        .expect_err("empty October");
+    assert_eq!(month_error(&err), MSG_BEFORE_JOURNAL);
+    assert_eq!(anthropic.requests(), 0);
+}
+
 /// The 500-entry limit applies after the account and the month: another account's newer
 /// entries, or this account's after the month, can't push the month's own out.
 #[tokio::test]
