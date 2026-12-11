@@ -228,6 +228,7 @@ describe("rateLimit scenario (P1-05)", () => {
       rateLimit: true,
       omni: "auto",
       prices: "static",
+      coach: "ok",
     });
 
     for (const url of ["/v1/accounts", "/v1/clock"]) {
@@ -258,6 +259,7 @@ describe("rateLimit scenario (P1-05)", () => {
       rateLimit: false,
       omni: "auto",
       prices: "static",
+      coach: "ok",
     });
     const ok = await invoke(handler, { url: "/v1/accounts", headers: AUTH });
     assert.equal(ok.status, 200);
@@ -289,6 +291,7 @@ describe("rateLimit scenario (P1-05)", () => {
       rateLimit: false,
       omni: "auto",
       prices: "static",
+      coach: "ok",
     });
   });
 });

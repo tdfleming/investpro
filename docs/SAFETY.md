@@ -927,17 +927,45 @@ Coach requests are never retried after any response byte has arrived; a 429, 500
 a connection error before that is retried at most twice (honouring `retry-after`, at most
 10 s). They are not order changes, so CLAUDE.md rule 5 is unaffected.
 
+**As built (N4-01): `src-tauri/src/coach/{api,client,sse}.rs`.**
+- C-1 (logs): `logging.rs` redacts fields named `x-api-key`, the value after `x-api-key:` /
+  `x-api-key=` inside text, and any `sk-ant-…`. The header value is marked sensitive.
+  Errors carry only short machine codes, never the API's message text. Key storage and
+  `coach_set_key` are N4-02.
+- C-2: `config::COACH_BASE_URL`; `AnthropicClient::new` takes no URL, and the real host
+  isn't in a mock binary. `check_body` (run by the client and the fake) allows only
+  `model`, `max_tokens`, `system`, `tools`, `tool_choice`, `messages`, `output_config` and
+  `fallbacks`, so `inference_geo`, sampling and `thinking` can't be sent; a bad body is
+  `internal` and nothing is sent. Redirects are never followed.
+- Limits: 60 s for a non-streamed call including its retries; for a stream 60 s until the
+  response starts, 30 s without any byte (a `ping` counts), 5 min in total.
+- Retries: a timeout isn't retried (only 429, 500, 529 and connection errors are). A
+  `retry-after` over 10 s fails at once instead of retrying early, and so does a 429 with
+  `error_code` `enforced_spend_limit_reached` (the user's own Anthropic spend cap).
+- C-9: a response's content is private; `MessagesResponse::finish` checks `stop_reason`
+  first. After a mid-answer fallback, the declined model's tool calls are dropped. `usage`
+  stays readable for refused and cut-off answers (they can cost money).
+- Coach errors as `AppError`: "Coach unavailable. Try again in a moment." with kind
+  `rate_limited` (429), `server` (5xx, stream error), `network` (timeout, connection), `api`
+  (other 4xx), `internal` (our bug) or `blocked` (no key); a 401 is `validation` "That
+  Anthropic key was rejected."; refusal and cut-off are `api` with C-9's text; a cancelled
+  stream is `cancelled_by_user`. Never `unauthorized` / `not_connected`, which mean the
+  ClearStreet session.
+
 ### 9.5 Required tests (C-rules)
 
 - C-1: `c1_anthropic_key_not_in_logs` (capture `tracing` during a request: no key, no
-  `x-api-key` value, no `sk-ant-`), `c1_anthropic_key_not_in_any_command_result_or_event`,
+  `x-api-key` value, no `sk-ant-`; as built N4-01, `coach/client.rs`),
+  `c1_anthropic_key_not_in_any_command_result_or_event`,
   `c1_anthropic_key_not_in_sqlite`, `c1_set_key_validates_with_models_list_and_never_echoes`,
-  `c1_forget_key_requires_dialog_confirm`.
+  `c1_forget_key_requires_dialog_confirm`. The other four need N4-02; the client half of the
+  validation is `c1_validate_key_uses_the_models_list_and_never_echoes` (N4-01).
 - C-2: `c2_base_url_fixed_per_build_profile`, `c2_request_headers_version_and_fallback_beta`,
-  `c2_body_has_no_sampling_thinking_or_prefill_and_tool_choice_auto`.
+  `c2_body_has_no_sampling_thinking_or_prefill_and_tool_choice_auto`,
+  `c2_real_host_is_only_in_config`. As built (N4-01): `coach/{api,client,mod}.rs`.
 - C-3: `c3_tool_registry_is_read_only_allowlist` (registry names == `TOOL_ALLOWLIST`; each
   tool runs against a fake whose `send_json` panics), `c3_coach_never_references_trading_guard`
-  (source scan of `src/coach/**/*.rs`), `c3_unknown_tool_name_gets_error_result`,
+  (source scan of `src/coach/**/*.rs`; as built N4-01), `c3_unknown_tool_name_gets_error_result`,
   `c3_tool_loop_stops_after_6_rounds`.
 - C-4: `c4_proposal_number_money_field_is_unsupported`, `c4_proposal_unknown_fields_dropped`,
   `c4_proposal_other_account_refused`, `c4_rebalance_over_50_orders_refused`,
@@ -950,7 +978,9 @@ a connection error before that is retried at most twice (honouring `retry-after`
   breakpoint).
 - C-8: `c8_banned_phrase_sentence_replaced`, `c8_every_route_prompt_includes_guardrails`.
 - C-9: `c9_max_tokens_not_cached_and_message_shown`, `c9_refusal_logs_category_only`,
-  `c9_tool_use_runs_loop`, `c9_fallback_answer_labelled`.
+  `c9_tool_use_runs_loop`, `c9_fallback_answer_labelled`. As built (N4-01, `coach/api.rs`)
+  except `c9_tool_use_runs_loop`, which needs N4-03's loop; N4-03 also adds the cache check
+  to the first one (so far: a cut-off response gives an error without any text).
 - C-10: `c10_no_request_before_consent`, `c10_reconsent_after_version_change`,
   `c10_cap_blocks_before_sending`, `c10_cost_from_usage_including_cache_tokens`,
   `c10_cost_uses_iterations_when_present`, `c10_opt_out_stops_requests`,

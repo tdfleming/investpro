@@ -1,5 +1,6 @@
 //! Test-only seams shared by several modules (docs/TESTING.md §2).
 
+pub mod fake_anthropic;
 pub mod fake_api;
 
 #[cfg(test)]

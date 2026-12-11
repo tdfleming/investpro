@@ -1,8 +1,8 @@
 //! Build-profile configuration (PLAN.md §4.7).
 //!
-//! The ClearStreet base URL is fixed at compile time by the `prod` cargo feature. There is
-//! deliberately no environment variable, setting or command that can change it, and the
-//! development API host is never used.
+//! The ClearStreet and coach base URLs are fixed at compile time by the `prod` cargo
+//! feature. There is deliberately no environment variable, setting or command that can
+//! change them, and the development API host is never used.
 
 /// Base URL for every ClearStreet request.
 #[cfg(feature = "prod")]
@@ -10,6 +10,14 @@ pub const BASE_URL: &str = "https://api.clearstreet.com";
 /// Base URL for every ClearStreet request: the local stateful mock (docs/TESTING.md §4).
 #[cfg(not(feature = "prod"))]
 pub const BASE_URL: &str = "http://localhost:4011";
+
+/// Base URL for every coach (Anthropic) request (SAFETY.md C-2).
+#[cfg(feature = "prod")]
+pub const COACH_BASE_URL: &str = "https://api.anthropic.com";
+/// Base URL for every coach request: the fake endpoint of the local mock
+/// (docs/TESTING.md §7.2). A mock build doesn't contain the real host at all.
+#[cfg(not(feature = "prod"))]
+pub const COACH_BASE_URL: &str = "http://localhost:4011/coach";
 
 /// Build profile name shown in the UI and logs.
 #[cfg(feature = "prod")]
@@ -40,6 +48,7 @@ mod tests {
     #[test]
     fn mock_build_points_at_localhost() {
         assert_eq!(BASE_URL, "http://localhost:4011");
+        assert_eq!(COACH_BASE_URL, "http://localhost:4011/coach");
         assert_eq!(BUILD, "mock");
         assert_eq!(host(), "localhost:4011");
     }
@@ -48,6 +57,7 @@ mod tests {
     #[test]
     fn prod_build_points_at_production_over_https() {
         assert_eq!(BASE_URL, "https://api.clearstreet.com");
+        assert_eq!(COACH_BASE_URL, "https://api.anthropic.com");
         assert_eq!(BUILD, "prod");
         assert_eq!(host(), "api.clearstreet.com");
     }

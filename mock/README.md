@@ -194,6 +194,54 @@ curl -s -H "$H" http://localhost:4011/v1/saved-screeners | jq '.data[].name'
 # watchlist…" → Core. AAPL, XLE and TSLA are already in Core, so 1 is added (GME), 3 skipped.
 ```
 
+## Coach (`mock/coach.mjs`)
+
+A scripted stand-in for the Anthropic Messages API (docs/TESTING.md §7.2). The mock build's
+coach base URL is `http://localhost:4011/coach`; it never contacts Anthropic. `/coach/*` has
+its own key (`x-api-key`) and ignores the ClearStreet key, `expire-key` and `rateLimit`.
+
+| Route                                  | Behaviour                                                                                                        |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `POST /coach/v1/messages`              | A Messages API response; with `"stream": true`, the documented SSE events.                                       |
+| `POST /coach/v1/messages/count_tokens` | `{ "input_tokens": characters ÷ 4 }`. `max_tokens`, `fallbacks` and `stream` → 400.                              |
+| `GET /coach/v1/models`                 | One model (key validation).                                                                                      |
+| Any of them                            | No `x-api-key`, or `anthropic-version` other than `2026-10-21` → 400; `x-api-key: bad` → 401; other paths → 404. |
+
+Requests the real API refuses, or SAFETY.md C-2 forbids, are 400 here too: sampling
+parameters, `thinking`, `inference_geo`, a forced `tool_choice`, an assistant prefill,
+`fallbacks` without its beta header or on Haiku.
+
+The canned answer depends on a `route: <name>` line in the system prompt (default `ask`);
+structured routes answer with JSON text. Answers contain one `{{fig:…}}` and one `[[c:…]]`
+token, using the first ids written that way in the request's `messages` (else
+`weight_after:AAPL` and `c1`).
+
+| `coach` scenario | Answer                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok` (default)   | The route's canned answer.                                                                                                                              |
+| `tool_use`       | Asks for `get_quote`, then answers once the tool result is sent back.                                                                                   |
+| `refusal`        | `stop_reason: "refusal"`, category `cyber`, no content.                                                                                                 |
+| `max_tokens`     | A partial answer with `stop_reason: "max_tokens"`.                                                                                                      |
+| `slow`           | Waits 40 s, then answers.                                                                                                                               |
+| `overloaded_529` | 529 `overloaded_error`.                                                                                                                                 |
+| `bad_json`       | A structured answer whose decimals are JSON numbers.                                                                                                    |
+| `injection`      | Asks for `get_news` (the mock's `/v1/news?instrument_ids=…` then carries a hostile article), next for `place_order`, which doesn't exist, then answers. |
+| `fallback`       | `claude-opus-4-8` answers, with the `fallback` block and `usage.iterations`. Without `fallbacks` in the request: a refusal.                             |
+| `banned_phrase`  | "You should buy AAPL now."                                                                                                                              |
+
+```bash
+K=(-H 'x-api-key: test' -H 'anthropic-version: 2026-10-21' -H 'content-type: application/json')
+B='{"model":"claude-haiku-5-5","max_tokens":2000,"system":"route: explain_term","messages":[{"role":"user","content":"What is an ETF?"}]}'
+curl -s "${K[@]}" http://localhost:4011/coach/v1/messages -d "$B" | jq
+curl -sN "${K[@]}" http://localhost:4011/coach/v1/messages -d "$(jq -c '.stream=true' <<<"$B")"
+curl -s "${K[@]}" http://localhost:4011/coach/v1/messages/count_tokens -d "$(jq -c 'del(.max_tokens)' <<<"$B")" | jq
+curl -s "${K[@]}" 'http://localhost:4011/coach/v1/models?limit=1' | jq
+curl -s -H 'x-api-key: bad' -H 'anthropic-version: 2026-10-21' http://localhost:4011/coach/v1/models | jq   # 401
+
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"coach":"tool_use"}'
+curl -s -X POST http://localhost:4011/__mock/scenario -d '{"coach":"ok"}'
+```
+
 ## Examples
 
 Any non-empty `Authorization: Bearer <token>` header is accepted until `/__mock/expire-key` is called.
@@ -243,9 +291,10 @@ curl -s -X POST http://localhost:4011/__mock/reset
 ### Scenarios
 
 `POST /__mock/scenario` takes any subset of
-`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true, "omni": "auto" | "modify" | "cancel" | "open_chart" | "open_screener" | "steered" | "interrupted", "prices": "static" | "ramp_up" | "ramp_down" }`
+`{ "submit": "ok" | "timeout" | "drop" | "risk_reject_first" | "status_422", "instruction": "ok" | "reject_duplicate" | "timeout", "rateLimit": false | true, "omni": "auto" | "modify" | "cancel" | "open_chart" | "open_screener" | "steered" | "interrupted", "prices": "static" | "ramp_up" | "ramp_down", "coach": "ok" | … }`
 (`omni` is described under [Omni AI](#omni-ai-stateful-mockomnimjs), `prices` under
-[Moving prices](#moving-prices-alerts-mockpricesmjs)).
+[Moving prices](#moving-prices-alerts-mockpricesmjs), `coach` under
+[Coach](#coach-mockcoachmjs)).
 Values persist until changed or reset. Unknown keys/values → 400 and nothing changes.
 
 | Scenario                        | `POST /orders` / `POST /positions/instructions` behaviour                                                                                                         |
@@ -311,5 +360,5 @@ curl -s -X POST http://localhost:4011/__mock/price -d '{"symbol":"AAPL","price":
 ## Tests
 
 ```bash
-node --test mock/stateful.test.mjs
+node --test mock/
 ```

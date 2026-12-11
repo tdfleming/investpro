@@ -100,7 +100,7 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
   `prod` feature), used from Rust only (`check_for_update` / `install_update`, no webview
   permission). Updates come from this repo's GitHub Releases (`latest.json`), signed with
   the Tauri updater key; see `RELEASING.md`.
-- **Coach engine (novice redesign, planned N4): no new crate.** The Anthropic Messages API
+- **Coach engine (novice redesign, N4; client as built in N4-01): no new crate.** The Anthropic Messages API
   is called with the existing `reqwest` (no official Rust SDK); requests/responses with
   `serde`/`serde_json`; the key in the OS keychain with `keyring`; costs with
   `rust_decimal`. Streaming (SSE) is parsed by hand from `Response::chunk()`, so no
@@ -111,11 +111,12 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 - ClearStreet Trading API (`https://api.clearstreet.com`), JWT key, §5.
 - TradingView widget (chart window only), §4.5.
 - GitHub Releases (updater, prod build), `RELEASING.md`.
-- **Anthropic (Claude), novice redesign, planned (D-N1):** `POST
+- **Anthropic (Claude), novice redesign (D-N1; client as built in N4-01):** `POST
   https://api.anthropic.com/v1/messages` (also `/v1/messages/count_tokens` and
   `GET /v1/models` to validate the key), headers `x-api-key`, `anthropic-version:
   2026-10-21`, `content-type: application/json`, `anthropic-beta:
-  server-side-fallback-2026-07-01` (body `fallbacks: "default"`). Base URL fixed per build,
+  server-side-fallback-2026-07-01` (body `fallbacks: "default"`; neither on Haiku). Base URL
+  fixed per build (`config::COACH_BASE_URL`),
   never user-editable; the mock build points at the fake coach endpoint in `mock/`. The
   user's own key; it never leaves Rust (`SAFETY.md` C-1). Data sent is listed on the
   consent screen (`UI_SPEC.md` §10.10). Price table in Rust (`coach/spend.rs`, `Decimal`,
