@@ -253,7 +253,8 @@ export function useCompanySummary(instrumentId: string, enabled: boolean) {
         refreshCoachStatus(queryClient);
       }
     },
-    enabled,
+    // `static` only protects an answer: after a failure, off until "Try again" (`refetch`).
+    enabled: (q) => enabled && q.state.status !== "error",
     staleTime: "static",
     gcTime: Infinity,
     retry: false,
