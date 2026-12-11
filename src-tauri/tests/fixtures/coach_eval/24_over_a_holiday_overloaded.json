@@ -1,0 +1,89 @@
+{
+  "about": "From Wednesday, December 23, the third trading day is the 29th: the 25th is closed. Anthropic is overloaded.",
+  "group": "earnings",
+  "money": "real",
+  "now": "2026-12-23T15:00:00Z",
+  "plan": {
+    "corePct": "70",
+    "companiesPct": "20",
+    "cashPct": "10",
+    "positionLimitPct": "8",
+    "hardCeilingPct": "30",
+    "coolOffOverPct": "15"
+  },
+  "equity": "100000",
+  "cash": "40000",
+  "margin": false,
+  "positions": [
+    {
+      "symbol": "VTI",
+      "quantity": "500",
+      "marketValue": "50000",
+      "unrealizedPnl": "4000"
+    }
+  ],
+  "trades": [],
+  "quotes": {
+    "AAPL": {
+      "bid": "99.90",
+      "ask": "100.00",
+      "changePct": "1.2"
+    }
+  },
+  "earnings": [
+    "2026-12-29"
+  ],
+  "holidays": [
+    "2026-12-25"
+  ],
+  "orders": [
+    {
+      "request": {
+        "symbol": "AAPL",
+        "side": "BUY",
+        "limitPrice": "100",
+        "amount": {
+          "quantity": "20"
+        },
+        "reason": "long_term_belief"
+      },
+      "facts": [
+        {
+          "kind": "fits_plan",
+          "level": "ok",
+          "figures": {
+            "weightPct": "2",
+            "limitPct": "8"
+          }
+        },
+        {
+          "kind": "cash_after",
+          "level": "ok",
+          "figures": {
+            "cash": "38000.00"
+          }
+        },
+        {
+          "kind": "earnings_soon",
+          "level": "warn",
+          "figures": {
+            "date": "2026-12-29"
+          }
+        }
+      ],
+      "blocks": []
+    }
+  ],
+  "preview": {},
+  "replies": [
+    {
+      "status": 529
+    }
+  ],
+  "answer": {
+    "error": {
+      "kind": "server",
+      "message": "Coach unavailable. Try again in a moment."
+    }
+  }
+}

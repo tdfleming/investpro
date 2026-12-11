@@ -40,6 +40,9 @@ export const ON: CoachStatus = {
 /** First use: no consent, no key. */
 export const NEW: CoachStatus = { ...ON, enabled: false, consentedVersion: null, keySet: false };
 
+/** Was on with the text of version 1; the text is at version 2 now. */
+export const TEXT_CHANGED: CoachStatus = { ...ON, enabled: false, currentConsentVersion: 2 };
+
 export const CONSENT: CoachConsent = {
   version: 1,
   sent: [
@@ -92,6 +95,11 @@ export const event = (
   status: CoachResponseEvent["status"],
   extra: Partial<CoachResponseEvent> = {},
 ): CoachResponseEvent => ({ requestId, route: "ask", status, ...extra });
+export const briefEvent = (
+  requestId: string,
+  status: CoachResponseEvent["status"],
+  extra: Partial<CoachResponseEvent> = {},
+): CoachResponseEvent => event(requestId, status, { route: "daily_brief", ...extra });
 
 export const appError = (
   kind: AppError["kind"],

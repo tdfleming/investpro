@@ -216,6 +216,10 @@ structured routes answer with JSON text. Answers contain one `{{fig:…}}` and o
 token, using the first ids written that way in the request's `messages` (else
 `weight_after:AAPL` and `c1`).
 
+Three answers depend on the request: `pretrade_review` has one note for each fact in it,
+`daily_brief` asks for `get_holdings` before it answers, and `trade_reason_tag` is a tag the
+request's schema offers.
+
 | `coach` scenario | Answer                                                                                                                                                  |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ok` (default)   | The route's canned answer.                                                                                                                              |

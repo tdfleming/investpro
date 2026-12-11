@@ -36,7 +36,7 @@ import { displayName } from "../today/copy";
 import { usePlanCurrent } from "../today/queries";
 import { BUY_REASONS, REASON_LABEL, SELL_REASONS, STEP_NAMES, stepLabel, TRADE_COPY } from "./copy";
 import { guidedUnavailable } from "./availability";
-import { FactList } from "./FactList";
+import { CoachCheck } from "./CoachCheck";
 import { Gauge } from "./Gauge";
 import {
   guidedPlanKeyRoot,
@@ -242,16 +242,7 @@ function TradeFlow({
         )}
         {step === 4 && <HowStep headingRef={headingRef} form={form} planState={planState} />}
         {step === 5 && <StepHeading headingRef={headingRef}>{TRADE_COPY.checkTitle}</StepHeading>}
-        {step === 5 && plan && (
-          <div className="flex flex-col gap-3">
-            {plan.facts.length > 0 ? (
-              <FactList facts={plan.facts} name={name} />
-            ) : (
-              <p className="text-[14px] text-text-2">{TRADE_COPY.noFacts}</p>
-            )}
-            <p className="text-[13px] text-muted">{TRADE_COPY.coachUnavailable}</p>
-          </div>
-        )}
+        {step === 5 && <CoachCheck plan={plan} name={name} />}
         {step === 5 && <PlanProblems planState={planState} />}
         {step === 6 && <StepHeading headingRef={headingRef}>{STEP_NAMES[5]}</StepHeading>}
         {step === 6 && review && (

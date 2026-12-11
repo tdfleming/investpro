@@ -18,15 +18,13 @@ export const TODAY_COPY = {
   brief: {
     title: "Today's brief",
     off: "Turn on the coach to get a short daily summary of your holdings.",
-    setUp: "Set up the coach",
-    disclaimer:
-      "Educational only, not investment advice. The coach can be wrong; check the numbers and sources.",
   },
   attention: {
     title: "Needs your attention",
     // Invented (UI_SPEC §10.3 has no empty sentence for this list).
     empty: "Nothing needs your attention right now.",
     review: "Review",
+    rebalance: "Rebalance…",
   },
   holdings: {
     title: "Holdings",

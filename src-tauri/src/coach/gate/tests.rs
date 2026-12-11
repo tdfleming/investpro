@@ -195,11 +195,11 @@ async fn c10_reconsent_after_version_change() {
     let (first, db) = gate(api.clone(), true);
     assert!(first.status().await.expect("status").enabled);
 
-    // The user accepted another version of the text.
+    // The user accepted the text before it named trades (N5).
     db::kv_set(
         &db,
         "coach_consent",
-        r#"{"version":0,"acceptedAt":"2026-01-01T00:00:00.000Z"}"#,
+        r#"{"version":1,"acceptedAt":"2026-01-01T00:00:00.000Z"}"#,
     )
     .expect("kv");
     let gate = CoachGate::load(db.clone(), api.clone(), first.key.clone(), clock());
@@ -207,7 +207,7 @@ async fn c10_reconsent_after_version_change() {
     assert!(!status.enabled && status.key_set && !status.opted_out);
     assert_eq!(
         (status.consented_version, status.current_consent_version),
-        (Some(0), CONSENT_VERSION)
+        (Some(1), CONSENT_VERSION)
     );
     assert_eq!(
         ask(&gate).await.expect_err("old consent").message,
@@ -215,12 +215,17 @@ async fn c10_reconsent_after_version_change() {
     );
     assert_eq!(api.requests(), 0);
 
-    let err = gate.accept_consent(0).await.expect_err("old version");
+    let err = gate.accept_consent(1).await.expect_err("old version");
     assert_eq!(
         (err.kind, err.message.as_str()),
         (ErrorKind::Validation, MSG_CONSENT_CHANGED)
     );
-    assert!(gate.accept_consent(1).await.expect("accepted").enabled);
+    assert!(
+        gate.accept_consent(CONSENT_VERSION)
+            .await
+            .expect("accepted")
+            .enabled
+    );
     ask(&gate).await.expect("works");
 }
 
@@ -331,7 +336,12 @@ async fn c10_opt_out_stops_requests() {
     // Kept after a restart, until the user accepts again.
     let gate = CoachGate::load(db.clone(), api.clone(), gate.key.clone(), clock());
     assert!(gate.status().await.expect("status").opted_out);
-    assert!(gate.accept_consent(1).await.expect("accept").enabled);
+    assert!(
+        gate.accept_consent(crate::coach::consent::CONSENT_VERSION)
+            .await
+            .expect("accept")
+            .enabled
+    );
 }
 
 #[tokio::test]
@@ -519,7 +529,9 @@ async fn c10_the_cap_is_per_local_month() {
 async fn c1_set_key_validates_with_models_list_and_never_echoes() {
     let api = fake([]);
     let (gate, _db) = gate(api.clone(), false);
-    gate.accept_consent(1).await.expect("consent");
+    gate.accept_consent(crate::coach::consent::CONSENT_VERSION)
+        .await
+        .expect("consent");
 
     let err = gate
         .set_key("  ".to_owned().into(), None)

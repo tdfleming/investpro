@@ -835,6 +835,13 @@ pub fn run() {
             commands::coach::coach_cancel,
             commands::coach::coach_explain_term,
             commands::coach::coach_company_summary,
+            commands::coach::coach_pretrade_review,
+            commands::coach::coach_daily_brief,
+            commands::coach::coach_nl_screener,
+            commands::coach::coach_nl_alert,
+            commands::coach::coach_rebalance,
+            commands::coach::coach_plan_draft,
+            commands::rebalance::coach_proposal_to_drafts,
             commands::coach::coach_feedback,
         ])
         .build(tauri::generate_context!())

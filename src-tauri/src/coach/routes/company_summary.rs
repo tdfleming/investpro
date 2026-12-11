@@ -35,7 +35,7 @@ pub fn request(
         data: RouteData::default(),
         output: Output::Json {
             schema: schema(),
-            compose,
+            compose: Box::new(compose),
         },
         cache: Some(CachePolicy {
             input: json!({ "instrument_id": instrument_id }),
@@ -101,7 +101,7 @@ fn compose(form: &Value) -> Option<String> {
 
 /// The text of one part without heading or list marks of its own, which would look like
 /// another part. Its lines are joined with `join`.
-fn part(value: &Value, join: &str) -> Option<String> {
+pub(super) fn part(value: &Value, join: &str) -> Option<String> {
     let lines: Vec<&str> = value
         .as_str()?
         .lines()

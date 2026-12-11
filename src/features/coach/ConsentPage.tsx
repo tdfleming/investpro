@@ -15,6 +15,7 @@ import {
   applyCoachStatus,
   coachConsentKey,
   coachSettingsKey,
+  consentTextChanged,
   refreshCoachStatus,
   useCoachConsentText,
   useCoachStatus,
@@ -85,12 +86,9 @@ function Loaded({ text, status }: { text: CoachConsent; status: CoachStatus }) {
       <h1 id="coach-consent-title" className="text-[22px] font-bold text-text">
         {reviewOnly ? COACH_COPY.reviewTitle : COACH_COPY.consentTitle}
       </h1>
-      {!reviewOnly &&
-        !status.optedOut &&
-        status.consentedVersion !== null &&
-        status.consentedVersion !== status.currentConsentVersion && (
-          <Callout tone="info">{COACH_COPY.textChanged}</Callout>
-        )}
+      {!reviewOnly && consentTextChanged(status) && (
+        <Callout tone="info">{COACH_COPY.textChanged}</Callout>
+      )}
       <p className="text-[14px] text-text-2">{COACH_COPY.consentIntro}</p>
       <List heading={COACH_COPY.sentHeading}>
         {text.sent.map((s) => (
@@ -210,6 +208,14 @@ function TurnOnForm({
             <KeyFields form={keyForm} disabled={busy} />
           )}
           <LimitField value={limit} onChange={setLimit} error={limitError} disabled={busy} />
+          <div className="flex flex-col gap-1 text-[13px] text-text-2" data-testid="auto-answers">
+            <p id="auto-answers-title">{COACH_COPY.autoAnswersTitle}</p>
+            <ul aria-labelledby="auto-answers-title" className="list-disc pl-5">
+              {COACH_COPY.autoAnswers.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
           {error && (
             <p role="alert" className="text-[13px] text-loss-text">
               {error}

@@ -104,7 +104,10 @@ fn body() -> serde_json::Value {
 #[tokio::test]
 async fn c1_forget_key_requires_dialog_confirm() {
     let h = harness(Db::open_in_memory().expect("db"), []);
-    h.coach.accept_consent(1).await.expect("consent");
+    h.coach
+        .accept_consent(crate::coach::consent::CONSENT_VERSION)
+        .await
+        .expect("consent");
     h.set_key(KEY).await.expect("key");
 
     let dialog = Arc::new(FakeDialog::answers([false]));
@@ -158,7 +161,10 @@ async fn c1_anthropic_key_not_in_any_command_result_or_event() {
         ));
         add(serde_json::to_string(&consent_text()));
         add(serde_json::to_string(
-            &h.coach.accept_consent(1).await.expect("consent"),
+            &h.coach
+                .accept_consent(crate::coach::consent::CONSENT_VERSION)
+                .await
+                .expect("consent"),
         ));
         add(serde_json::to_string(&h.set_key(KEY).await.expect("key")));
         // Saving fails after the check.
@@ -238,7 +244,10 @@ async fn c1_anthropic_key_not_in_sqlite() {
         db::open(&dir.join("test.sqlite3")).expect("db"),
         [Reply::text("Hi")],
     );
-    h.coach.accept_consent(1).await.expect("consent");
+    h.coach
+        .accept_consent(crate::coach::consent::CONSENT_VERSION)
+        .await
+        .expect("consent");
     h.set_key(KEY).await.expect("key");
     h.coach
         .messages(CoachRoute::Ask, body(), Duration::from_secs(1))
@@ -291,7 +300,10 @@ async fn linux_coach_key_needs_the_clearstreet_passphrase() {
         Arc::new(CoachKey::new(KeyBackend::File(file("anthropic-key.enc")))),
         Arc::new(|| chrono::Local::now().fixed_offset()),
     );
-    coach.accept_consent(1).await.expect("consent");
+    coach
+        .accept_consent(crate::coach::consent::CONSENT_VERSION)
+        .await
+        .expect("consent");
     let session = session(KeyBackend::File(file("key.enc")));
     for passphrase in [None, Some("another passphrase".to_owned().into())] {
         let err = set_key(&coach, &session, &db, KEY.to_owned().into(), passphrase)

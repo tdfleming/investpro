@@ -13,6 +13,7 @@ import { COACH_COPY, MODELS, ROUTES } from "../coach/copy";
 import { KeyFields, LimitField, useKeyForm } from "../coach/KeyFields";
 import {
   applyCoachStatus,
+  consentTextChanged,
   useCoachSettings,
   useCoachStatus,
   useUpdateCoachSettings,
@@ -144,6 +145,8 @@ function Actions({ status }: { status: CoachStatus }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const textChanged = consentTextChanged(status);
+
   const openConsent = () =>
     navigate("/coach/consent", { state: { from: `/settings#${COACH_ANCHOR}` } });
 
@@ -173,10 +176,11 @@ function Actions({ status }: { status: CoachStatus }) {
 
   return (
     <div className="flex flex-col gap-3">
+      {textChanged && <p className="text-[14px] text-text-2">{COACH_COPY.textChanged}</p>}
       <div className="flex flex-wrap gap-2">
         {!status.enabled && (
           <Button onClick={openConsent}>
-            {status.keySet ? COACH_COPY.turnOn : COACH_COPY.setUp}
+            {textChanged ? COACH_COPY.review : status.keySet ? COACH_COPY.turnOn : COACH_COPY.setUp}
           </Button>
         )}
         {status.enabled && (

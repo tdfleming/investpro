@@ -2,6 +2,9 @@
 // can't reach an order-changing command (SAFETY.md C-3, C-4).
 import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../../lib/queryClient";
+import { ALERT_COPY } from "../alerts/AlertInWords";
+import { DISCOVER_COPY } from "../discover/copy";
+import { HOLDINGS_COPY } from "../holdings/copy";
 import { FIT_COPY } from "../market/guided/PlanFitCard";
 import { COACH_COPY, ROUTES, SUGGESTED, modelName, servedByAnother } from "./copy";
 import { coachContext, parseScreen } from "./screenContext";
@@ -57,9 +60,13 @@ describe("advice-language rules (UI_SPEC §10.13)", () => {
     /\b(you should (buy|sell|invest)|i('d)? recommend|my recommendation|(buy|sell|act) now|don't miss|guaranteed|can't lose|risk-free|sure thing|will (go up|go down|rise|fall)|price target|best stock|safe investment|you can't go wrong|get rich)\b/i;
 
   it("no coach string uses a banned phrase or an emoji", () => {
-    const text = [COACH_COPY, FIT_COPY].flatMap((copy) =>
+    const text = [COACH_COPY, FIT_COPY, DISCOVER_COPY, HOLDINGS_COPY, ALERT_COPY].flatMap((copy) =>
       Object.values(copy).map((v) =>
-        typeof v === "string" ? v : String((v as (...a: unknown[]) => unknown)("1", "x")),
+        typeof v === "string"
+          ? v
+          : Array.isArray(v)
+            ? v.join(" ")
+            : String((v as (...a: unknown[]) => unknown)("1", "x")),
       ),
     );
     text.push(...Object.values(SUGGESTED).flat(), ...ROUTES.map((r) => r.label));
@@ -76,6 +83,15 @@ describe("imports", () => {
       "./*.{ts,tsx}",
       "../market/guided/*.tsx",
       "../settings/CoachCard.tsx",
+      "../today/BriefCard.tsx",
+      "../trade/CoachCheck.tsx",
+      "../plan/CoachDraft.tsx",
+      "../plan/usePlanStart.ts",
+      "../discover/*.{ts,tsx}",
+      "../alerts/*.{ts,tsx}",
+      "../holdings/{HoldingsPage.tsx,rebalanceStore.ts}",
+      "!../discover/*.test.{ts,tsx}",
+      "!../alerts/*.test.{ts,tsx}",
       "!./*.test.{ts,tsx}",
       "!./testUtils.tsx",
       "!../market/guided/*.test.tsx",
@@ -84,7 +100,7 @@ describe("imports", () => {
   ) as Record<string, string>;
 
   it("never names a command that submits, previews, cancels or replaces, or renders HTML", () => {
-    expect(Object.keys(sources).length).toBeGreaterThanOrEqual(11);
+    expect(Object.keys(sources).length).toBeGreaterThanOrEqual(17);
     for (const [path, src] of Object.entries(sources)) {
       expect(src, path).not.toMatch(
         /\b(previewBatch|submitBatch|previewReplace|submitReplace|cancelOrder|cancelAllOrders|resubmitUnknownOrder|setLiveTrading|submitOptionInstruction|paperSubmit|paperPreview|paperCancel)\b/,

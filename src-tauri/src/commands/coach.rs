@@ -12,13 +12,18 @@ use crate::coach::answer::CoachAnswer;
 use crate::coach::consent::{CoachConsent, consent_text};
 use crate::coach::context::CoachScreenContext;
 use crate::coach::gate::CoachStatus;
+use crate::coach::proposals::CoachProposal;
 use crate::coach::routes::ask::{AskRequest, AskStarted};
+use crate::coach::routes::daily_brief::DailyBrief;
+use crate::coach::routes::pretrade::PretradeReview;
 use crate::coach::service::Rating;
 use crate::coach::settings::{CoachSettings, CoachSettingsPatch};
 use crate::coach::spend::CoachUsage;
 use crate::coach::{CoachGate, CoachService};
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
+use crate::guided::journal;
+use crate::mode::Money;
 use crate::safety::audit;
 use crate::safety::dialog::ConfirmDialog;
 use crate::session::Session;
@@ -130,6 +135,63 @@ pub async fn coach_company_summary(
         .await
 }
 
+/// An error only for a plan that is gone or isn't for the current mode, money or account. A
+/// coach problem is in `coachError`.
+#[tauri::command]
+pub async fn coach_pretrade_review(
+    guided_plan_id: String,
+    state: State<'_, AppState>,
+) -> Result<PretradeReview, AppError> {
+    let plan = state.guided_plans.plan_to_review(
+        &guided_plan_id,
+        state.mode.current(),
+        state.session.selected_account_id(),
+        chrono::Utc::now(),
+    )?;
+    Ok(state.coach_answers.pretrade_review(&plan).await)
+}
+
+/// Today's stored brief, or a request id whose answer arrives as `coach-response` events.
+#[tauri::command]
+pub async fn coach_daily_brief(
+    refresh: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<DailyBrief, AppError> {
+    state
+        .coach_answers
+        .daily_brief(refresh.unwrap_or(false))
+        .await
+}
+
+/// Never searches: the user runs the filters.
+#[tauri::command]
+pub async fn coach_nl_screener(
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<CoachProposal, AppError> {
+    state.coach_answers.nl_screener(text).await
+}
+
+/// Never saves: the user saves the alert.
+#[tauri::command]
+pub async fn coach_nl_alert(
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<CoachProposal, AppError> {
+    state.coach_answers.nl_alert(text).await
+}
+
+#[tauri::command]
+pub async fn coach_rebalance(state: State<'_, AppState>) -> Result<CoachProposal, AppError> {
+    state.coach_answers.rebalance().await
+}
+
+/// Works without the coach: then it is the rules-based template.
+#[tauri::command]
+pub async fn coach_plan_draft(state: State<'_, AppState>) -> Result<CoachProposal, AppError> {
+    state.coach_answers.plan_draft().await
+}
+
 /// Local only: nothing is sent anywhere.
 #[tauri::command]
 pub async fn coach_feedback(
@@ -142,6 +204,60 @@ pub async fn coach_feedback(
         .coach_answers
         .feedback(answer_id, rating, comment)
         .await
+}
+
+/// N5-06: after a submit, lets the coach read the note of a trade whose reason is "other". The
+/// submit commands start this as a task of its own and don't look at it again. With the coach
+/// off it does nothing.
+pub async fn tag_reasons(
+    coach: &CoachService,
+    db: &Arc<Db>,
+    money: Money,
+    account_id: Option<i64>,
+    order_ids: Vec<String>,
+) {
+    if order_ids.is_empty() || coach.gate.ensure_on().await.is_err() {
+        return;
+    }
+    let reads = db.clone();
+    let trades = tokio::task::spawn_blocking(move || {
+        journal::trades_to_tag(&reads, money, account_id, &order_ids)
+    });
+    let trades = match trades.await.map_err(AppError::from).flatten() {
+        Ok(trades) => trades,
+        Err(e) => {
+            tracing::warn!(kind = ?e.kind, "couldn't look for trade reasons to tag");
+            return;
+        }
+    };
+    for trade in trades {
+        let tag = match coach.reason_tag(&trade).await {
+            Ok(Some(tag)) => tag,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::info!(kind = ?e.kind, "no tag for a trade's reason");
+                continue;
+            }
+        };
+        let db = db.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            journal::set_reason_tag(&db, &trade, tag, chrono::Utc::now())
+        });
+        if let Err(e) = saved.await.map_err(AppError::from).flatten() {
+            tracing::warn!(kind = ?e.kind, "couldn't save a trade's reason tag");
+        }
+    }
+}
+
+/// [`tag_reasons`] in the background.
+pub fn tag_reasons_later(
+    state: &AppState,
+    money: Money,
+    account_id: Option<i64>,
+    order_ids: Vec<String>,
+) {
+    let (coach, db) = (state.coach_answers.clone(), state.db.clone());
+    tokio::spawn(async move { tag_reasons(&coach, &db, money, account_id, order_ids).await });
 }
 
 /// Service function behind `coach_set_key`.

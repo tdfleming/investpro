@@ -16,6 +16,8 @@
 //! This module never imports the safety module: the paper engine calls it (SAFETY.md N-9).
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -128,6 +130,71 @@ pub struct TradeSeed {
     pub plan_version: Option<i64>,
     /// The plan's draft: the preview must send exactly this.
     pub draft: OrderDraft,
+    /// The coach's note on the plan (N5-01), filled in whenever it arrives. The entry gets
+    /// what is there when it is written.
+    pub coach_summary: Arc<OnceLock<String>>,
+    /// A coach rebalance's (shared by all its drafts): set once its orders may have left the
+    /// app. A Guided trade's is its own and never stops a send.
+    pub sent: SentMark,
+}
+
+/// IPC.md `coach_proposal_to_drafts`: a rebalance whose orders may have been sent can't be
+/// turned into orders or previewed again.
+pub const MSG_ALREADY_SENT: &str =
+    "These orders may already have been sent. Check your holdings, then ask the coach again.";
+
+/// Whether a suggestion's orders may have left the app. Equal when both say the same.
+#[derive(Debug, Clone, Default)]
+pub struct SentMark(Arc<AtomicBool>);
+
+impl SentMark {
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl PartialEq for SentMark {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_set() == other.is_set()
+    }
+}
+
+impl Eq for SentMark {}
+
+pub fn already_sent() -> AppError {
+    AppError::new(crate::error::ErrorKind::Validation, MSG_ALREADY_SENT)
+}
+
+/// Marks the batch's suggestion as sent, right before its orders may leave the app. Refused,
+/// with nothing marked, when one of them is marked already (two submits of one suggestion).
+pub fn claim_sent(seeds: &[TradeSeed]) -> Result<SentClaim, AppError> {
+    let mut claimed: Vec<SentMark> = Vec::new();
+    for seed in seeds {
+        if claimed.iter().any(|m| Arc::ptr_eq(&m.0, &seed.sent.0)) {
+            continue;
+        }
+        if seed.sent.0.swap(true, Ordering::SeqCst) {
+            claimed.iter().for_each(SentMark::release);
+            return Err(already_sent());
+        }
+        claimed.push(seed.sent.clone());
+    }
+    Ok(SentClaim(claimed))
+}
+
+/// The marks [`claim_sent`] set. [`SentClaim::release`] takes them back when nothing left the
+/// app after all.
+#[must_use]
+pub struct SentClaim(Vec<SentMark>);
+
+impl SentClaim {
+    pub fn release(self) {
+        self.0.iter().for_each(SentMark::release);
+    }
 }
 
 impl TradeSeed {
@@ -163,7 +230,7 @@ impl TradeSeed {
             reason_note: self.reason_note.clone(),
             note: None,
             facts_json: serde_json::to_string(&self.facts)?,
-            coach_summary: None,
+            coach_summary: self.coach_summary.get().cloned(),
             price_at_time: Some(self.price_at_time.clone()),
             quantity: Some(self.quantity.clone()),
             estimated_amount: Some(self.estimated_amount.clone()),
@@ -174,8 +241,32 @@ impl TradeSeed {
             outcome_note: None,
             created_at: now,
             updated_at: now,
+            reason_tag: None,
         })
     }
+}
+
+/// [`TradeSeed::check_drafts`] for a whole batch: `drafts` must be exactly the seeds'
+/// drafts, in the same order. A Guided trade has one; a coach rebalance one per order.
+pub fn check_batch_drafts(
+    seeds: &[TradeSeed],
+    money: Money,
+    drafts: &[OrderDraft],
+) -> Result<(), AppError> {
+    if seeds.is_empty() || seeds.len() != drafts.len() {
+        return Err(AppError::blocked(MSG_PLAN_MISMATCH));
+    }
+    seeds
+        .iter()
+        .zip(drafts)
+        .try_for_each(|(s, d)| s.check_drafts(money, std::slice::from_ref(d)))
+}
+
+/// A trade entry written for a batch, and the client ids of the orders it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenTrade {
+    pub id: String,
+    pub client_order_ids: Vec<String>,
 }
 
 fn side_text(side: Side) -> Result<&'static str, AppError> {
@@ -186,6 +277,14 @@ fn side_text(side: Side) -> Result<&'static str, AppError> {
     }
 }
 
+fn side_of(text: Option<&str>) -> Option<Side> {
+    match text? {
+        "BUY" => Some(Side::Buy),
+        "SELL" => Some(Side::Sell),
+        _ => None,
+    }
+}
+
 fn money_db(m: Money) -> JournalMoney {
     match m {
         Money::Practice => JournalMoney::Practice,
@@ -193,19 +292,95 @@ fn money_db(m: Money) -> JournalMoney {
     }
 }
 
-/// Writes one trade entry for a confirmed Guided submit, **before** its request, and
-/// returns its id. The caller treats a failure like a failed audit row: nothing is sent.
-pub fn write_trade(
+/// Writes the trade entries of a confirmed Guided submit, **before** its request: one per
+/// seed, with the orders of its draft. `ready` is (draft id, client order id) of every order
+/// about to be sent; a seed without one was rejected at preview and gets no entry. All
+/// entries are written or none, and the caller treats a failure like a failed audit row:
+/// nothing is sent.
+pub fn write_trades(
     db: &Db,
-    seed: &TradeSeed,
+    seeds: &[TradeSeed],
     account_id: Option<i64>,
-    client_order_ids: Vec<String>,
+    ready: &[(String, String)],
     now: DateTime<Utc>,
-) -> Result<String, AppError> {
-    let row = seed.trade_row(account_id, client_order_ids, now)?;
-    db::insert_journal_entry(db, &row)?;
-    tracing::info!(entry = %row.id, plan = %seed.plan_id, "journal trade entry written");
-    Ok(row.id)
+) -> Result<Vec<WrittenTrade>, AppError> {
+    let mut rows = Vec::with_capacity(seeds.len());
+    for seed in seeds {
+        let ids: Vec<String> = ready
+            .iter()
+            .filter(|(draft, _)| *draft == seed.draft.draft_id)
+            .map(|(_, client)| client.clone())
+            .collect();
+        if !ids.is_empty() {
+            rows.push(seed.trade_row(account_id, ids, now)?);
+        }
+    }
+    db::insert_journal_entries(db, &rows)?;
+    for row in &rows {
+        tracing::info!(entry = %row.id, "journal trade entry written");
+    }
+    Ok(rows
+        .into_iter()
+        .map(|r| WrittenTrade {
+            id: r.id,
+            client_order_ids: r.client_order_ids,
+        })
+        .collect())
+}
+
+/// A sent trade whose reason is "other" and that has a note (N5-06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TradeToTag {
+    pub entry_id: String,
+    pub money: Money,
+    /// `None` for practice.
+    pub account_id: Option<i64>,
+    pub side: Side,
+    pub note: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Those of the entries of these orders that the coach may tag, for this money and account.
+pub fn trades_to_tag(
+    db: &Db,
+    money: Money,
+    account_id: Option<i64>,
+    order_ids: &[String],
+) -> Result<Vec<TradeToTag>, AppError> {
+    let rows = db::journal_trades_of_orders(db, order_ids)?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| r.money == money_db(money) && r.account_id == account_id)
+        .filter(|r| r.reason_tag.is_none())
+        .filter(|r| r.reason.as_deref() == Some(TradeReason::Other.as_str()))
+        .filter_map(|r| {
+            Some(TradeToTag {
+                entry_id: r.id,
+                money,
+                account_id,
+                side: side_of(r.side.as_deref())?,
+                note: r.reason_note.filter(|n| !n.trim().is_empty())?,
+                created_at: r.created_at,
+            })
+        })
+        .collect())
+}
+
+/// Stores the coach's reading of the note. Only ever fills in an empty tag of that trade.
+pub fn set_reason_tag(
+    db: &Db,
+    trade: &TradeToTag,
+    tag: TradeReason,
+    now: DateTime<Utc>,
+) -> Result<bool, AppError> {
+    db::set_journal_reason_tag(
+        db,
+        &trade.entry_id,
+        money_db(trade.money),
+        trade.account_id,
+        tag.as_str(),
+        now,
+    )
 }
 
 /// The outcome a real submit result gives its entry: any unknown → `unknown` (it stays
@@ -417,6 +592,9 @@ pub struct JournalEntry {
     pub reason: Option<TradeReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_note: Option<String>,
+    /// What the coach made of `reason_note` when `reason` is `other` (N5-06).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_tag: Option<TradeReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub facts: Vec<PretradeFact>,
@@ -456,13 +634,10 @@ impl JournalEntry {
             },
             instrument_id: row.instrument_id,
             symbol: row.symbol,
-            side: row.side.as_deref().and_then(|s| match s {
-                "BUY" => Some(Side::Buy),
-                "SELL" => Some(Side::Sell),
-                _ => None,
-            }),
+            side: side_of(row.side.as_deref()),
             reason: row.reason.as_deref().and_then(TradeReason::parse),
             reason_note: row.reason_note,
+            reason_tag: row.reason_tag.as_deref().and_then(TradeReason::parse),
             note: row.note,
             facts,
             coach_summary: row.coach_summary,
@@ -640,6 +815,7 @@ pub fn add_note(db: &Db, entry: &NewNote, now: DateTime<Utc>) -> Result<JournalE
         outcome_note: None,
         created_at: now,
         updated_at: now,
+        reason_tag: None,
     };
     db::insert_journal_entry(db, &row)?;
     JournalEntry::of(row)
@@ -697,6 +873,8 @@ pub fn test_seed(plan_id: &str, money: Money, draft: &OrderDraft) -> TradeSeed {
         estimated_amount: "954.85".to_string(),
         plan_version: Some(2),
         draft: draft.clone(),
+        coach_summary: Arc::default(),
+        sent: SentMark::default(),
     }
 }
 

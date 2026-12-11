@@ -79,11 +79,15 @@ import type {
   CoachAskRequest,
   CoachAskStarted,
   CoachConsent,
+  CoachProposalOf,
   CoachScreenContext,
   CoachSettings,
   CoachSettingsPatch,
   CoachStatus,
   CoachUsage,
+  DailyBriefResult,
+  PretradeReview,
+  ProposalDrafts,
 } from "./types";
 import type {
   JournalEntry,
@@ -531,6 +535,24 @@ export const coachExplainTerm = (termId: string, context?: CoachScreenContext) =
   invoke<CoachAnswer>("coach_explain_term", { termId, context });
 export const coachCompanySummary = (instrumentId: string, refresh?: boolean) =>
   invoke<CoachAnswer>("coach_company_summary", { instrumentId, refresh });
+/** Facts always; the coach's note only when it is on and answers. Never rejects for a coach problem. */
+export const coachPretradeReview = (guidedPlanId: string) =>
+  invoke<PretradeReview>("coach_pretrade_review", { guidedPlanId });
+/** Today's stored brief, or a `requestId` whose answer arrives in `coach-response` events. */
+export const coachDailyBrief = (refresh?: boolean) =>
+  invoke<DailyBriefResult>("coach_daily_brief", { refresh });
+/** Turns words into filters. Runs no search. */
+export const coachNlScreener = (text: string) =>
+  invoke<CoachProposalOf<"screener">>("coach_nl_screener", { text });
+/** Turns words into an alert rule. Saves nothing. */
+export const coachNlAlert = (text: string) =>
+  invoke<CoachProposalOf<"alert">>("coach_nl_alert", { text });
+export const coachRebalance = () => invoke<CoachProposalOf<"rebalance">>("coach_rebalance");
+/** The template plan when the coach is off (`plan.source` says which). Saves nothing. */
+export const coachPlanDraft = () => invoke<CoachProposalOf<"plan_change">>("coach_plan_draft");
+/** Drafts for `previewBatch` / `paperPreview`; pass `proposalId` there as the plan id. */
+export const coachProposalToDrafts = (proposalId: string) =>
+  invoke<ProposalDrafts>("coach_proposal_to_drafts", { proposalId });
 /** Stored on this computer only. */
 export const coachFeedback = (answerId: string, rating: "up" | "down", comment?: string) =>
   invoke<void>("coach_feedback", { answerId, rating, comment });

@@ -135,6 +135,22 @@ describe("consent screen", () => {
     expect(unnamedControls()).toEqual([]);
   });
 
+  it("next to the limit, says which answers are asked for without a button press", async () => {
+    renderConsent();
+    await keyInput();
+    const auto = screen.getByRole("list", { name: COACH_COPY.autoAnswersTitle });
+    expect(
+      within(auto)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "the note when the trade check opens",
+      "a plan draft when an empty plan form opens",
+      "the summary on a company page",
+      'reading the note of a trade whose reason is "Other"',
+    ]);
+  });
+
   it("no mock line in a production build", async () => {
     rust = { ...NEW, build: "prod" };
     renderConsent();
@@ -459,6 +475,16 @@ describe("Settings → Coach", () => {
     await user.click(await button("Remove key…"));
     expect(await button("Set up the coach")).toBeInTheDocument();
     expect(useCoachStore.getState().turns).toEqual([]);
+  });
+
+  it("new consent text: the card says so and leads to it", async () => {
+    const user = userEvent.setup();
+    rust = { ...ON, enabled: false, consentedVersion: 1, currentConsentVersion: 2 };
+    renderCard();
+    expect(await screen.findByText(COACH_COPY.textChanged)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Turn on the coach" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Review what's sent" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/coach/consent");
   });
 
   it("Review what's sent opens the consent screen", async () => {

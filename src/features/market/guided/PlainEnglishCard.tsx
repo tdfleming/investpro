@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { Button, Card, RichText, Skeleton } from "../../../components";
 import { toAppError, type CoachAnswer, type Instrument } from "../../../lib/types";
-import { AnsweredBy } from "../../coach/CoachPanel";
+import { AnsweredBy } from "../../coach/CoachParts";
 import { COACH_COPY } from "../../coach/copy";
 import { useCoachStatus, useCompanySummary } from "../../coach/queries";
 import { useFundamentals } from "../../research/queries";

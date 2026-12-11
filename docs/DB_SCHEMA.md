@@ -148,7 +148,7 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
 
 ## Novice redesign migrations (N-phases)
 
-**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006` as built (N4-02, `user_version` = 6); `0007` planned.** Each file
+**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006` as built (N4-02, `user_version` = 6); `0007` as built (N5-06, `user_version` = 7); `0008` planned.** Each file
 lands with the phase in brackets (`TASKS.md` § Novice redesign). Numbering continues from
 `0002`; `PRAGMA user_version` follows the file number as today. Same rules: TEXT
 timestamps (RFC 3339 UTC), TEXT decimal strings for money/quantity/percent, INTEGER 0/1
@@ -453,7 +453,7 @@ CREATE TABLE coach_usage (
 CREATE INDEX idx_coach_usage_month ON coach_usage(month);
 ```
 
-New `kv` keys: `coach_consent` (`{"version":1,"acceptedAt":"…"}` or `{"optedOut":true}`),
+New `kv` keys: `coach_consent` (`{"version":2,"acceptedAt":"…"}` or `{"optedOut":true}`),
 `coach_settings` (`CoachSettings` JSON). The key itself: keychain only (C-1). No prompt
 or answer text is logged; `coach_usage` holds counts and cost only.
 
@@ -480,7 +480,18 @@ As built (N4-02):
   `{"answerId": …}` without any text, kept 30 days. No request has such a key.
 - Migration test `migration_6_keeps_v5_rows_and_adds_the_coach_tables`.
 
-### `0007_lessons.sql` (N6)
+### `0007_reason_tag.sql` (N5-06)
+
+```sql
+-- The coach's reading of reason_note when reason is 'other' (a TradeReason). NULL = no tag.
+ALTER TABLE journal_entries ADD COLUMN reason_tag TEXT;
+```
+
+As built (N5-06): `set_journal_reason_tag` fills in an empty tag only, and only for a trade entry
+with the reason `other` of the given money and account (`updated_at` moves too). Migration test
+`migration_7_keeps_v6_rows_and_adds_the_reason_tag`.
+
+### `0008_lessons.sql` (N6)
 
 ```sql
 CREATE TABLE lesson_progress (
@@ -576,4 +587,9 @@ pub fn prune_daily_closes(db: &Db, today: NaiveDate) -> Result<usize, AppError>;
 // 0006 (N4-03). CacheRow is in coach/cache.rs.
 pub fn get_coach_answer(db: &Db, cache_key: &str, now: DateTime<Utc>) -> Result<Option<CacheRow>, AppError>; // None once expired
 pub fn put_coach_answer(db: &Db, row: &CacheRow) -> Result<(), AppError>; // replaces, clears feedback
+
+// 0007 (N5-06)
+pub fn journal_trades_of_orders(db: &Db, client_order_ids: &[String]) -> Result<Vec<JournalRow>, AppError>;
+pub fn set_journal_reason_tag(db: &Db, id: &str, money: JournalMoney, account_id: Option<i64>,
+                              tag: &str, now: DateTime<Utc>) -> Result<bool, AppError>; // true: changed
 ```

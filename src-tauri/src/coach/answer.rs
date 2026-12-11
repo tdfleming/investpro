@@ -124,6 +124,15 @@ pub struct CoachAnswer {
 }
 
 impl CoachAnswer {
+    /// This answer served again, without a request.
+    pub fn as_cached(self) -> Self {
+        Self {
+            cached: true,
+            cost_usd: "0.0000".to_owned(),
+            ..self
+        }
+    }
+
     /// The answer as plain text: figures written out, citations left out. For the next
     /// turn of a conversation (old ids mean nothing there).
     pub fn plain_text(&self) -> String {

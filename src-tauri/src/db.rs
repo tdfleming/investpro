@@ -27,6 +27,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (4, include_str!("../migrations/0004_paper.sql")),
     (5, include_str!("../migrations/0005_journal.sql")),
     (6, include_str!("../migrations/0006_coach.sql")),
+    (7, include_str!("../migrations/0007_reason_tag.sql")),
 ];
 
 /// Unknown-order rows in these final states are pruned after this many days.
@@ -1386,6 +1387,8 @@ pub struct JournalRow {
     pub outcome_note: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The coach's reading of `reason_note` (0007_reason_tag.sql).
+    pub reason_tag: Option<String>,
 }
 
 /// `journal_list` filter. `before_id` is the keyset cursor (ids are uuid v7, so they sort
@@ -1404,7 +1407,7 @@ pub struct JournalQuery {
 const JOURNAL_COLUMNS: &str = "id, money, kind, account_id, instrument_id, symbol, side, \
      reason, reason_note, note, facts_json, coach_summary, price_at_time, quantity, \
      estimated_amount, plan_version, client_order_ids, broker_order_ids, outcome, \
-     outcome_note, created_at, updated_at";
+     outcome_note, created_at, updated_at, reason_tag";
 
 fn json_ids(ids: &[String]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string())
@@ -1417,17 +1420,17 @@ fn parse_json_ids(s: &str) -> Result<Vec<String>, AppError> {
 
 /// The raw columns of one row, in [`JOURNAL_COLUMNS`] order.
 struct RawJournal {
-    text: [Option<String>; 20],
+    text: [Option<String>; 21],
     account_id: Option<i64>,
     plan_version: Option<i64>,
 }
 
 fn raw_journal(r: &Row<'_>) -> rusqlite::Result<RawJournal> {
-    let mut text: [Option<String>; 20] = Default::default();
+    let mut text: [Option<String>; 21] = Default::default();
     let mut slot = 0;
     let mut account_id = None;
     let mut plan_version = None;
-    for i in 0..22 {
+    for i in 0..23 {
         match i {
             3 => account_id = r.get(i)?,
             15 => plan_version = r.get(i)?,
@@ -1466,6 +1469,7 @@ fn journal_from(raw: RawJournal) -> Result<JournalRow, AppError> {
         outcome_note,
         created_at,
         updated_at,
+        reason_tag,
     ] = raw.text;
     let need = |v: Option<String>, what: &str| {
         v.ok_or_else(|| AppError::bug(format_args!("journal row without {what}")))
@@ -1493,6 +1497,7 @@ fn journal_from(raw: RawJournal) -> Result<JournalRow, AppError> {
         outcome_note,
         created_at: parse_ts(&need(created_at, "created_at")?)?,
         updated_at: parse_ts(&need(updated_at, "updated_at")?)?,
+        reason_tag,
     })
 }
 
@@ -1668,11 +1673,20 @@ pub fn known_account_ids(db: &Db) -> Result<Vec<i64>, AppError> {
 
 /// Inserts one journal entry (trade or note).
 pub fn insert_journal_entry(db: &Db, row: &JournalRow) -> Result<(), AppError> {
-    db.conn()?.execute(
+    insert_journal_entries(db, std::slice::from_ref(row))
+}
+
+/// All of `rows` or, when one fails, none.
+pub fn insert_journal_entries(db: &Db, rows: &[JournalRow]) -> Result<(), AppError> {
+    db.with_transaction(|tx| rows.iter().try_for_each(|row| insert_journal_row(tx, row)))
+}
+
+fn insert_journal_row(conn: &Connection, row: &JournalRow) -> Result<(), AppError> {
+    conn.execute(
         &format!(
             "INSERT INTO journal_entries ({JOURNAL_COLUMNS})
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22)"
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
         ),
         params![
             row.id,
@@ -1697,6 +1711,7 @@ pub fn insert_journal_entry(db: &Db, row: &JournalRow) -> Result<(), AppError> {
             row.outcome_note,
             ts(row.created_at),
             ts(row.updated_at),
+            row.reason_tag,
         ],
     )?;
     Ok(())
@@ -1758,6 +1773,40 @@ pub fn update_journal_text(
             outcome_note.flatten(),
             ts(now),
         ],
+    )?;
+    Ok(changed == 1)
+}
+
+/// The trade entries that hold one of these client order ids.
+pub fn journal_trades_of_orders(
+    db: &Db,
+    client_order_ids: &[String],
+) -> Result<Vec<JournalRow>, AppError> {
+    let conn = db.conn()?;
+    journal_select(
+        &conn,
+        "WHERE kind = 'trade'
+           AND EXISTS (SELECT 1 FROM json_each(journal_entries.client_order_ids) j
+                         JOIN json_each(?1) wanted ON wanted.value = j.value)",
+        &[&json_ids(client_order_ids)],
+    )
+}
+
+/// Fills in the empty `reason_tag` of one trade entry with the reason "other", and only if it
+/// belongs to this money and account. Returns whether it changed.
+pub fn set_journal_reason_tag(
+    db: &Db,
+    id: &str,
+    money: JournalMoney,
+    account_id: Option<i64>,
+    tag: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, AppError> {
+    let changed = db.conn()?.execute(
+        "UPDATE journal_entries SET reason_tag = ?4, updated_at = ?5
+          WHERE id = ?1 AND money = ?2 AND account_id IS ?3
+            AND kind = 'trade' AND reason = 'other' AND reason_tag IS NULL",
+        params![id, money.as_str(), account_id, tag, ts(now)],
     )?;
     Ok(changed == 1)
 }
@@ -1954,7 +2003,7 @@ mod tests {
         }
     }
 
-    const LATEST: i32 = 6;
+    const LATEST: i32 = 7;
 
     fn user_version(db: &Db) -> i32 {
         db.conn()
@@ -2790,8 +2839,8 @@ mod tests {
             "v5 has no coach tables"
         );
 
-        migrate(&mut db.conn().expect("conn")).expect("to v6");
-        assert_eq!(user_version(&db), 6);
+        migrate(&mut db.conn().expect("conn")).expect("migrate");
+        assert_eq!(user_version(&db), LATEST);
         assert!(
             get_unknown_order(&db, "ip-old")
                 .expect("get")
@@ -2819,7 +2868,100 @@ mod tests {
         assert!(db.execute_batch_for_test(&cache("a", "NULL")).is_err());
         assert!(db.execute_batch_for_test(&cache("b", "'meh'")).is_err());
         migrate(&mut db.conn().expect("conn")).expect("rerun is a no-op");
-        assert_eq!(user_version(&db), 6);
+        assert_eq!(user_version(&db), LATEST);
+    }
+
+    /// N5-06: v6 → v7 keeps every v6 row and adds the empty reason tag.
+    #[test]
+    fn migration_7_keeps_v6_rows_and_adds_the_reason_tag() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        for (_, sql) in &MIGRATIONS[..6] {
+            conn.execute_batch(sql).expect("v1..v6");
+        }
+        conn.pragma_update(None, "user_version", 6).expect("v6");
+        let db = Db(Mutex::new(conn));
+        insert_unknown_order(&db, &unknown("ip-old", UnknownState::Checking, t(1)))
+            .expect("unknown row");
+        kv_set(&db, "mode", "guided").expect("kv");
+        db.execute_batch_for_test(
+            "INSERT INTO journal_entries (id, money, kind, account_id, reason, reason_note,
+               client_order_ids, created_at, updated_at)
+             VALUES ('j1', 'real', 'trade', 19816, 'other', 'Kept.', '[\"ip-1\"]',
+               '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z');
+             INSERT INTO coach_usage (at, month, route, model, input_tokens, output_tokens,
+               cost_usd, stop_reason)
+             VALUES ('x', '2026-11', 'ask', 'm', 1, 1, '0.01', 'end_turn')",
+        )
+        .expect("v6 rows");
+        assert!(
+            db.execute_batch_for_test("SELECT reason_tag FROM journal_entries")
+                .is_err(),
+            "v6 has no tag"
+        );
+
+        migrate(&mut db.conn().expect("conn")).expect("migrate");
+        assert_eq!(user_version(&db), LATEST);
+        let row = || get_journal_entry(&db, "j1").expect("get").expect("row");
+        assert_eq!(row().reason_note.as_deref(), Some("Kept."));
+        assert_eq!(row().client_order_ids, ["ip-1"]);
+        assert_eq!(row().reason_tag, None);
+        assert!(get_unknown_order(&db, "ip-old").expect("get").is_some());
+        assert_eq!(kv_get(&db, "mode").expect("kv"), Some("guided".into()));
+        db.execute_batch_for_test("SELECT cost_usd FROM coach_usage")
+            .expect("usage kept");
+        migrate(&mut db.conn().expect("conn")).expect("rerun is a no-op");
+        assert_eq!(user_version(&db), LATEST);
+    }
+
+    /// Only the empty tag of a trade with the reason "other", of that money and account.
+    #[test]
+    fn a_reason_tag_is_set_once_and_never_on_another_entry() {
+        let db = Db::open_in_memory().expect("open");
+        db.execute_batch_for_test(
+            "INSERT INTO journal_entries (id, money, kind, account_id, reason, note,
+               client_order_ids, created_at, updated_at)
+             VALUES
+               ('real', 'real', 'trade', 1, 'other', NULL, '[\"ip-1\"]', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'),
+               ('paper', 'practice', 'trade', NULL, 'other', NULL, '[\"po-1\"]', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'),
+               ('core', 'real', 'trade', 1, 'core_plan', NULL, '[\"ip-2\"]', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z'),
+               ('note', 'real', 'note', NULL, NULL, 'x', '[]', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')",
+        )
+        .expect("rows");
+        let set = |id: &str, money, account| {
+            set_journal_reason_tag(&db, id, money, account, "recommended", t(2)).expect("update")
+        };
+        for (id, money, account) in [
+            ("real", JournalMoney::Real, Some(2)),
+            ("real", JournalMoney::Real, None),
+            ("real", JournalMoney::Practice, Some(1)),
+            ("paper", JournalMoney::Practice, Some(1)),
+            ("paper", JournalMoney::Real, None),
+            ("core", JournalMoney::Real, Some(1)),
+            ("note", JournalMoney::Real, None),
+            ("gone", JournalMoney::Real, Some(1)),
+        ] {
+            assert!(!set(id, money, account), "{id} {money:?} {account:?}");
+        }
+        assert!(set("real", JournalMoney::Real, Some(1)));
+        assert!(!set("real", JournalMoney::Real, Some(1)), "only once");
+        assert!(set("paper", JournalMoney::Practice, None));
+        let ids = ["ip-1", "po-1", "ip-2", "ip-9"].map(String::from);
+        let mut rows = journal_trades_of_orders(&db, &ids).expect("rows");
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        let tags: Vec<_> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.reason_tag.as_deref()))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                ("core", None),
+                ("paper", Some("recommended")),
+                ("real", Some("recommended"))
+            ]
+        );
+        assert!(journal_trades_of_orders(&db, &[]).expect("none").is_empty());
     }
 
     #[test]
@@ -2919,6 +3061,7 @@ mod tests {
             outcome_note: None,
             created_at: t(2),
             updated_at: t(2),
+            reason_tag: None,
         };
         insert_journal_entry(&db, &row).expect("insert");
         assert_eq!(get_journal_entry(&db, "j1").expect("get"), Some(row));

@@ -332,6 +332,7 @@ pub fn allowed(route: CoachRoute) -> &'static [&'static str] {
             "get_balances_summary",
             "get_plan",
             "get_quote",
+            "get_broad_funds",
         ],
         CoachRoute::PlanDraft => &["get_profile_summary", "get_broad_funds"],
         CoachRoute::ThesisRevisit => &["get_journal", "get_holdings", "get_news", "get_events"],

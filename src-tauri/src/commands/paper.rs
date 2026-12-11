@@ -27,6 +27,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tauri::State;
 
+use crate::commands::coach::tag_reasons_later;
+use crate::commands::guided::PlanDeps;
+use crate::commands::rebalance::{plan_deps, preview_seeds};
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
 use crate::guided::journal::{self, TradeSeed};
@@ -147,7 +150,7 @@ pub async fn preview(
     engine: &PaperEngine,
     mode: ModeStamp<'_>,
     drafts: &[OrderDraft],
-    journal: Option<TradeSeed>,
+    journal: impl IntoIterator<Item = TradeSeed>,
 ) -> Result<PreviewResult, AppError> {
     let before = mode();
     require_practice(&|| before.0)?;
@@ -204,15 +207,29 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
         return Err(e);
     }
     let batch = deps.engine.consume(token)?;
-    // N3-04: the Guided trade's journal entry, after the dialogs and before anything is
-    // placed. If it can't be written, nothing is placed (like the real gate's audit row).
-    if let Some(seed) = batch.journal.clone() {
-        let ids: Vec<String> = batch.ready_orders().iter().map(|o| o.id.clone()).collect();
-        let db = deps.db.clone();
+    // N5-05 (L3): a coach rebalance is placed once.
+    let claim = journal::claim_sent(&batch.journal)?;
+    // N3-04: the Guided trade's journal entry (a coach rebalance: one per order), after the
+    // dialogs and before anything is placed. If it can't be written, nothing is placed (like
+    // the real gate's audit row).
+    if !batch.journal.is_empty() {
+        let (db, seeds) = (deps.db.clone(), batch.journal.clone());
+        let ready: Vec<(String, String)> = batch
+            .ready_orders()
+            .iter()
+            .map(|o| (o.draft_id.clone(), o.id.clone()))
+            .collect();
         let now = chrono::Utc::now();
-        tokio::task::spawn_blocking(move || journal::write_trade(&db, &seed, None, ids, now))
-            .await
-            .map_err(AppError::from)??;
+        let written = tokio::task::spawn_blocking(move || {
+            journal::write_trades(&db, &seeds, None, &ready, now)
+        })
+        .await
+        .map_err(AppError::from)
+        .and_then(|w| w);
+        if let Err(e) = written {
+            claim.release();
+            return Err(e);
+        }
     }
     deps.engine.execute(&batch).await
 }
@@ -354,13 +371,16 @@ pub async fn paper_preview(
     let mode_service = state.mode.clone();
     let mode = move || mode_service.money_and_epoch();
     require_practice(&money_of(&state))?;
-    let journal = guided_plan_id
-        .map(|id| {
-            state
-                .guided_plans
-                .seed_for(&id, Money::Practice, None, &drafts, chrono::Utc::now())
-        })
-        .transpose()?;
+    let journal = match guided_plan_id {
+        Some(id) => {
+            let deps = PlanDeps {
+                mode: (state.mode.current().0, Money::Practice),
+                ..plan_deps(&state)
+            };
+            preview_seeds(&deps, &state.coach_answers.chats, &id, &drafts).await?
+        }
+        None => Vec::new(),
+    };
     preview(&state.paper, &mode, &drafts, journal).await
 }
 
@@ -376,7 +396,11 @@ pub async fn paper_submit(
         dialog: state.dialog.clone(),
         db: state.db.clone(),
     };
-    submit(&deps, &token).await
+    let result = submit(&deps, &token).await?;
+    let placed = result.filled.iter().chain(&result.open);
+    let placed = placed.map(|o| o.id.clone()).collect();
+    tag_reasons_later(&state, Money::Practice, None, placed);
+    Ok(result)
 }
 
 #[tauri::command]

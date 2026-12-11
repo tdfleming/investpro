@@ -1411,6 +1411,17 @@ other errors show Rust's message under the cards. Finish is disabled while a cal
 pending. "Skip for now" on steps 2–3 skips step 4 too (money stays as Rust has it:
 practice on a new install; no practice account is created, `/practice` then shows its
 create state).
+- **Coach draft (N5-06)**, step 3 and `/plan`: the order is saved draft, accepted plan, coach
+  draft, template (`usePlanStart.ts`, `CoachDraft.tsx`). With the coach on and nothing saved,
+  opening the form asks for a draft, and only once per run of the app; saving new About you
+  answers allows one more. While it is written: "The coach is drafting your plan. It can take a
+  minute." with "Use the starter plan now" (and "Skip for now" on step 3). The starter plan is
+  then never replaced by itself: above the form stands "The coach is still drafting your plan.
+  You can keep going without it.", then "The coach's draft is ready. Using it replaces what's on
+  this page." + "Use the coach's draft". A failure opens the starter plan with "The coach
+  couldn't draft a plan, so this is the starter plan. {message}" + "Try again". The badge follows
+  `plan.source`, with the disclaimer (§10.13) under the coach's. Every string here but the badges
+  is invented. The proposal's `changes` aren't shown.
 - **"Choose your practice amount"** (N2-03, `src/features/practice/AmountField.tsx`, shared
   with `/practice`): shown under the cards while Practice is selected, unless
   `paper_get_account` (read on open, only with practice money, since paper commands are
@@ -1507,7 +1518,9 @@ holdings card; empty = "No plan yet" (health), "Nothing needs your attention rig
 the list has "Review" (`aria-label` "Review: {sentence}") → `/instrument/:id`
 (position_over_limit, big_move, earnings_soon, history_short), `/holdings` (drift, cash),
 `/settings` (key_expiring); `unknown_order` has none (Orders is a Pro screen).
-"Rebalance…" (N5) and "Open lesson" (N6) aren't built. The mix bar has a "Now" row and a
+"Rebalance…" (as built N5-05, next to "Review", `aria-label` "Rebalance… {sentence}") is on
+the drift and cash reasons and opens `/holdings#rebalance`; it asks the coach nothing by
+itself. "Open lesson" (N6) isn't built. The mix bar has a "Now" row and a
 "Your plan" row (only with an accepted plan), each a labelled `role="img"` bar plus visible
 percent text. Holdings: CASH rows hidden; SHARE OF PORTFOLIO = `market_value / equity`
 (one decimal); "over limit" for a `COMMON_STOCK` that isn't a core fund above the plan's
@@ -1518,9 +1531,22 @@ Rust's practice plan health; a holding with no quote yet is valued at cost, like
 `PaperAccount.marketValue`; GAIN uses `unrealizedPnl` / `unrealizedPnlPct`), SHARE OF
 PORTFOLIO against `paper_get_account` `equity`, names from the paper engine until the
 instrument lookups answer, age "Holdings · …" against the paper refresh (30 s). No
-practice account yet → the empty state. The brief card shows only the "Set up the coach" state and the disclaimer (neutral
-colours, built before the `--coach*` tokens). "Finish your plan" uses
-`plan_get` and links to `/plan`.
+practice account yet → the empty state. "Finish your plan" uses `plan_get` and links to `/plan`.
+
+**As built (N5-02):** `src/features/today/BriefCard.tsx`; the brief itself is `brief` in
+`coachStore.ts`, next to the chat. Only "Get today's brief" and "Refresh" ask.
+- `coach-response` events go by `route`: `daily_brief` to the brief, `ask` to the chat. The text
+  streams as in the dock (§10.9), with "Stop"; "Today's brief is ready." is read out at the end.
+  It keeps arriving while the user is on another screen.
+- `{time}` is the local "HH:MM". After it come the answer, sources, thumbs and the disclaimer,
+  then "Refresh". The old brief stays until the new one starts, and is back if that fails or is
+  stopped. A brief from an earlier New York day isn't shown.
+- An account, money, mode or session change, opt-out or key removal stops the running brief and
+  clears the card, as it does for the chat.
+- At the monthly limit: the cap message and "Open Settings". "Refresh" is disabled; "Get today's
+  brief" isn't, because a brief stored today is still free.
+- Invented copy: "Today's brief is ready."; the tooltip of "Refresh" "Makes a new brief. It
+  counts toward your monthly limit."
 
 ### 10.4 Discover (`/discover`)
 
@@ -1542,6 +1568,38 @@ colours, built before the `--coach*` tokens). "Finish your plan" uses
   limit at $1,000", "Single company"), sorted by plan fit, then market value. Row →
   `/instrument/:id`. Footer: "Results come from ClearStreet's screener. Check the company
   page before you trade."
+
+**As built (N5-03):** `src/features/discover/` (`DiscoverPage`, `ideas.ts`, `fit.ts`,
+`FilterEditor`, `Results`, `discoverStore.ts`, `copy.ts`) replaces the `/discover` placeholder.
+Only "See the list" and "Run search" call `run_screener`.
+- The ideas' filters: `earnings_per_share` (`TRAILING_TWELVE_MONTHS`) > 0, `market_cap` >
+  10,000,000,000, `beta` < 1 and `dividend_yield` > 0. Each is checked against the live
+  catalog; one it can't run is left out together with its "why" line. **The API spec documents no
+  dividend field for the screener.** Without one the "Dividend payers" card reads "Large,
+  profitable companies" with "ClearStreet's search can't check for dividends, so this list can
+  include companies that don't pay one."; without `beta`, "Large, steady companies" reads
+  "Large companies" with "ClearStreet's search can't check price swings, so this list can
+  include companies whose price moves a lot." With no usable filter the button is disabled:
+  "ClearStreet's search can't run this idea right now."
+- "Core: broad funds" lists `guided_broad_funds` ("InvestPro's own list of broad funds. No search
+  is run."); funds without an instrument id are left out with "Some funds couldn't be found at
+  ClearStreet and are left out." "Companies you already know" is the normal symbol search and
+  opens the company page ("Search by name or ticker. The company page explains what it does.").
+- In your own words: a teal "SUGGESTED SEARCH" card, with "Run search" off when every filter is
+  removed ("There are no filters left, so there is nothing to search for."). Results are titled
+  "Your search". "Change filters" is also on the results; "Run search" shows there after a
+  change. Coach off: "The coach can turn your own words into a search. You check the filters
+  before it runs." + "Set up the coach".
+- Results are one page of up to 50 ("Showing {n} of {total}."), the largest first unless the
+  coach's search has its own order. Sorting by fit is within that page. Names come from the
+  screener's `name` column; without it only the ticker shows (no lookup per row).
+- FITS YOUR PLAN uses data the app already has, with the "over limit" rule of §10.3 after
+  adding $1,000. "Fits" needs an accepted plan, the holdings, a portfolio value above zero and
+  a price for every practice holding; otherwise "Single company", "Broad fund" or "—". Broad
+  funds have no company limit. Without a plan the default 10% can still say "Would be over…".
+- The list and the suggestion are kept while the app is open (Back finds them) and dropped on a
+  mode, money, account or session change. Also invented: "Searching…", "No companies match these
+  filters.", "Filters".
 
 ### 10.5 Holdings (`/holdings`) and the company page in Guided mode
 
@@ -1590,6 +1648,12 @@ link are hidden in Guided mode.
   percentages and adds "Your portfolio's value isn't known right now, so some numbers are
   missing." The sector line is left out at 0 and reads "1 other {sector} company" at 1.
 
+**As built (N5-05), `/holdings`:** `src/features/holdings/` (`HoldingsPage`, `RebalanceReview`,
+`rebalanceStore.ts`, `copy.ts`) replaces the placeholder. Order: the "Mix" card, then the
+suggestion, the review or the results, then the holdings table of §10.3 (`useHoldings` is
+shared by Today, Holdings and Discover). The mix comes before the table so that "Rebalance…" and
+its review aren't below a long list. The rest of the rebalance is in §10.9.
+
 ### 10.6 Guided trade (`/trade`, `/trade/:instrumentId`)
 
 A stepper (`aria-label` "Trade steps", "Step {n} of 6: {name}"), Back/Next buttons, one
@@ -1633,6 +1697,11 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
      your portfolio. You'll get a 30-second pause before you can send it."
    Under it, the coach's note (teal-bordered card, restricted renderer, disclaimer). Coach
    off or failed: the facts alone + "Coach unavailable. These checks still apply."
+   **As built (N5-01, Rust):** the note has one bullet per check the coach explained, titled by
+   the app, then a short summary. The titles (not in the list above, so new strings): "Your
+   limits", "Over your limit", "Broad funds over your target", "Cash left", "Earnings soon",
+   "Big rise today", "Big fall today", "Possible wash sale", "Recent trade", "Day trade",
+   "Large order".
 6. **Review and confirm** — the preview in plain words: "{Buy|Sell} about {qty} shares of
    {Name} at up to {limit}" · "Estimated {cost|proceeds}: {amount}" · "Assumes a full fill
    at the limit price. Not a guarantee of fill or final cost." · line "Practice money" /
@@ -1646,10 +1715,13 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
 - Live trading off (real): step 6 shows "Turn on live trading to send real orders. Use
   the switch at the top." and the button is disabled (S-2 unchanged).
 
+**As built (N5-05):** preview, expiry, cool-off, live trading off, sending and its results are
+in `useOrderReview.ts` and `ReviewControls.tsx`, shared by step 6 and the rebalance review.
+
 **As built (N3-05):** `src/features/trade/` (`TradePage`, `ReviewStep`, `FactList`, `Gauge`,
 `copy.ts`, `tradeSchema.ts`, `queries.ts`) replaces the `/trade` and `/trade/:instrumentId`
 placeholders. One react-hook-form + zod form across the steps; amounts stay strings
-(`compareDecimal`). The coach parts wait for N4/N5.
+(`compareDecimal`).
 - Route: `/trade/:instrumentId?side=buy|sell` preselects the instrument and side. In
   Guided mode the instrument page's Buy / Sell (and B / S) now go there (Pro still opens
   the order ticket); no draft reaches the Pro ticket store from Guided mode. A new route
@@ -1703,8 +1775,8 @@ placeholders. One react-hook-form + zod form across the steps; amounts stay stri
   cancelled, and "Use the protected order" (resets all three). Blocks show here too.
 - Step 5: h2 "Before you decide"; the plan's facts (`FactList`: check `--gain` / triangle
   `--live` / block `--loss`, each icon with an accessible name "Fits" / "Heads up" /
-  "Blocks"), "Nothing to flag for this order." when there are none, then "Coach
-  unavailable. These checks still apply." (`coach_pretrade_review` is N5).
+  "Blocks"), "Nothing to flag for this order." when there are none, then the coach's note
+  (N5-01, below).
 - Step 6: the plan, name and money are frozen on entry; Back drops them and re-plans. The
   preview runs on entry (`preview_batch([plan.draft], planId)` real /
   `paper_preview([plan.draft], planId)` practice; "Getting the preview…"). Card: the review
@@ -1740,6 +1812,19 @@ placeholders. One react-hook-form + zod form across the steps; amounts stay stri
   names, "Nothing to flag for this order.", "Getting the preview…", "Preview again", the
   acknowledgment and 3rd-day-trade notes, the market review line, the rejected line, the
   resting market practice line, "Save note", "Note saved to your journal.".
+
+**As built (N5-01), step 5:** `src/features/trade/CoachCheck.tsx`. The facts are the plan's own,
+so they show at once; Next depends on the plan alone.
+- With the coach on, coming to the step asks for the note, once per plan id. Until it arrives:
+  "The coach is reading these checks. You don't have to wait for it." The card is titled "The
+  coach's note" and has the sources, thumbs and disclaimer of §10.9.
+- A plan that is replaced while the step is open or by going Back from step 6 has new checks,
+  perhaps for another account. The old note goes away and the new plan isn't sent by itself:
+  "These checks are new. The coach hasn't read them yet." + "Ask the coach".
+- Off or failed: "Coach unavailable. These checks still apply."; over the monthly limit the cap
+  message follows it. Nothing is asked for a blocked plan.
+- New consent text (§10.10): also "Reviewing it leaves this trade. You'd start it again."
+- All strings but "Coach unavailable…" and the disclaimer are invented.
 
 ### 10.7 Practice (`/practice`, Guided practice only)
 
@@ -1825,6 +1910,8 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   `details.outcomeNote` shows under the field. A note entry expands to its text.
 - States: skeletons, `ErrorState` + Retry, the empty sentence above.
 - Not built: "Monthly review" and "Revisit why you bought it" (coach, N6).
+- N5-06: under "Your note: …", "The coach read your note as: {reason label}" when the entry has a
+  `reasonTag` (invented). The tag `other` says nothing new and isn't shown.
 - Invented copy: "Show", "Note", "Your note", "Cancel", "Saved.", "Note added.", "Show
   more", "Checks at the time", "No checks were shown.", "Coach note at the time", "Your
   note: …", the price/amount line, "Plan version {n}".
@@ -1869,6 +1956,22 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   question", footer spend meter "This month: {spent} of {cap}" (12 px `--muted`; `--live`
   at ≥ 80 %).
 
+**As built (N5, Rust texts of the proposals).** No "SUGGESTED ORDER" card: the coach proposes
+no single orders (IPC.md). `lines` read "SELL 5 AAPL". Strings the spec didn't have:
+"Unsupported suggestion.", "This suggestion has expired. Ask the coach again.", "These orders
+don't match the suggestion. Ask the coach again.", "This trade wouldn't bring you closer to
+your plan.", "This would put {SYM} above your limit of {n}% for one company.", "Couldn't check
+which of your holdings are broad funds. Try again.", "Type what you're looking for.", "Use 500
+characters or fewer.", "Include the price or percent the alert should use, like $180 or 5%.".
+Review fixes: `lines` read "SELL 5 AAPL · Apple Inc." (ClearStreet's name; none when it has only
+the ticker; OSI symbols untouched), and also invented: "You already have an open order for
+{SYM}. Wait until it fills, or cancel it first.", "You don't own {SYM}, and it isn't on the
+broad-fund list. A rebalance only buys those.", "Couldn't value your open order for {SYM}. Try
+again.", "Couldn't tell which instrument one of your open orders is for. Try again.", "{SYM}: This
+trade wouldn't bring you closer to your plan.", "These orders may already have been sent. Check
+your holdings, then ask the coach again.", "Say whether you mean a gain or a loss: write a loss
+with a minus sign, like -$500, and a gain like +$500.".
+
 **As built (N4-04, without proposal cards, N5):** `src/features/coach/` (`CoachDock`,
 `CoachPanel`, `coachStore.ts`, `queries.ts`, `copy.ts`) in `src/features/omni/DockFrame.tsx`,
 which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
@@ -1887,6 +1990,58 @@ which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
 - In the mock build a line at the top of the chat says "Fake coach (mock build). Answers don't
   come from Claude."
 - Over the limit the cap message shows with "Open Settings", and questions can't be sent.
+- N5: the suggested questions are `Suggestions.tsx`. What every coach surface shares (the
+  finished answer, the "Stop" line, the disclaimer, the coach-off state) is in `CoachParts.tsx`.
+
+**As built (N5-04), alerts in words:** `src/features/alerts/AlertInWords.tsx`. `/alerts` is a Pro
+screen, so this is in the dock: a switch "Ask a question" / "Set an alert" (accessible name "What
+to do with the coach"), always shown. Field "Describe your alert", placeholder
+"tell me if Apple drops below $180", button "Ask the coach". "Review alert" opens the normal alert
+form (§5.6) prefilled, in one column; only "Save alert" saves. Then "Alert saved: {SYM} ·
+{condition} · {repeat}".
+- **"Your alerts"** (`YourAlerts.tsx`), below it: every saved alert, also ones made in Pro, as
+  "{SYM} {condition} · {repeat}", the status badge, "Turn off" / "Turn on" and "Delete", with the
+  wording, commands and native delete dialog of §5.6 (shared in `AlertControls.tsx`; keeping the
+  alert shows nothing), then the §5.6 line about alerts running only while the app is open.
+  Empty: "No alerts yet. Get notified when a price or P&L crosses a line." A failed read shows
+  the error with "Retry" above the last list.
+- The card shows ClearStreet's name under the rule (not when it is only the ticker).
+- P&L alerts are checked against the real account's positions whatever the money. With practice
+  money the card (for a P&L alert), each P&L row of "Your alerts" and the alert form's P&L hint
+  say "P&L alerts watch your real account's holdings, not your practice money." (invented).
+- Alerts run without the coach, so the switch and the list also work with the coach off, over its
+  limit or failing; only the field gives way to "Set up the coach", the limit message or the
+  error. The list makes no coach call. An alert can't be edited here: delete it and make a new
+  one.
+
+**As built (N5-05), rebalance:** `src/features/holdings/`.
+- "Rebalance…" ("The coach suggests orders that bring you closer to your own plan.") calls
+  `coach_rebalance` once per press. While asking: "The coach is comparing your holdings with
+  your plan. It can take a minute." Coach off: "The coach can suggest orders that bring you closer
+  to your own plan. Nothing is sent until you confirm." + "Set up the coach".
+- The card has "Dismiss"; without lines it has no "Review orders". An expired suggestion (a
+  `validation` error) is dropped with Rust's message; other errors keep it.
+- The review makes one preview with every draft and the proposal id as plan id, for the money in
+  use when it opened. The button counts the READY rows. No drafts: "None of these orders can be
+  placed right now." and no preview. A block (N-rules) fails the whole preview, as in §10.6, and
+  shows Rust's message; one order can't be taken out.
+- Each READY row shows ClearStreet's name under the order (not when it is only the ticker) and
+  the facts Rust computed for that order with the Guided trade's fact list (label "What to know
+  about {SYM}", invented); they are the facts the journal records.
+- After a send: "Rebalance results", orders grouped by what happened to them, until "Done". An
+  error that may have sent something closes the review, drops the suggestion and shows the
+  results with "Some of these orders may have been sent. Check your holdings before you go on.";
+  Rust refuses new drafts or previews of that suggestion.
+- A refusal (nothing sent) that arrives after the user left the page is kept: coming back shows
+  it in "Rebalance results" (`role="alert"`) with "Nothing was sent." (invented) and "Done".
+- Leaving the page closes the review and keeps the suggestion. Leaving during a send keeps the
+  result ("Your orders are being sent…"); a second rebalance can't start until it is back. A mode,
+  money, account or session change drops the suggestion and the review, but never the result of
+  orders on their way.
+
+The suggestion cards share `coach/{suggestion.ts,SuggestionCard,AskInWords,CoachGate}`. A question
+costs money, so nothing asks on opening a screen, focus or retry. Every card also has the
+disclaimer.
 
 ### 10.10 Coach consent, key and settings
 
@@ -1899,9 +2054,10 @@ questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`)
   average cost, today's change and share of your portfolio (real or practice)", "Your cash and
   portfolio value: now and, with real money, on past days", "Your journal: dates, what you
   bought or sold, your reasons, outcomes and your notes, for any question that needs them",
-  "Prices, company data, news, events, analyst ratings and earnings calls: for the companies
-  and funds involved or found in a search", "Your question: with your earlier questions and
-  the coach's answers in the same conversation", "Where you are in the app: the screen, the
+  "A trade you're preparing or just sent: what you would buy or sell, how much, the price, your
+  reason and note, and the app's checks of it", "Prices, company data, news, events, analyst ratings and earnings calls: for the companies
+  and funds involved or found in a search", "Your question: or what you type for a search or
+  an alert, with your earlier questions and the coach's answers in the same conversation", "Where you are in the app: the screen, the
   company, word or lesson on it, today's date, and whether you use practice or real money",
   "The app's own word list, lessons and list of broad funds".
 - "Never sent": "Your ClearStreet API key", "Your Anthropic API key, except to Anthropic
@@ -1919,6 +2075,10 @@ questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`)
 - "Monthly limit" money input, default "$10.00", allowed $1.00–$100.00 (OQ-3), hint "The coach
   stops for the rest of the month when it reaches this. Choose $1 to $100." Out of range:
   "Enter an amount from $1 to $100."
+- Under it: "Asked for without a button press (each counts toward the limit):" and a list "the
+  note when the trade check opens", "a plan draft when an empty plan form opens", "the summary
+  on a company page", "reading the note of a trade whose reason is "Other"". It is screen text,
+  not part of `coach_consent_text`, so it needs no new consent version.
 - Buttons "Turn on the coach" (primary; `coach_consent_accept` then `coach_set_key`) /
   "Not now". Mock build line: "Mock build: answers come from a fake coach, not Claude."
 
@@ -1939,6 +2099,10 @@ Your Anthropic bill is the final word."
 - The key is held only in the input's local state (never a store, query or mutation) and is
   cleared on success and on leaving. "Passphrase" appears only when Rust asks for it, and the
   hint then says the key is in an encrypted file, not the keychain.
+- New consent text (N5): an older accepted version turns the coach off until the user accepts the
+  new one. The dock, Today's brief card, the Settings card and step 5 of a trade then say "The
+  consent text changed. Please review it again." with "Review what's sent", instead of "Set up
+  the coach", and the consent screen says it too. It leads back to the screen it was opened from.
 - If only the limit fails, the coach stays on: "The coach is on, but your monthly limit wasn't
   saved. {message}".
 - If turning off or removing the key can't be saved, the coach is still off until the app

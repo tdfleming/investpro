@@ -1,5 +1,6 @@
 // N1-09: Today (UI_SPEC §10.3): each card's four data states, reason phrasing on screen,
-// the `plan-health` cache update, the coach "Set up" state and the "Finish your plan" card.
+// the `plan-health` cache update, the coach "Set up" state (the rest of the brief card is in
+// BriefCard.test.tsx) and the "Finish your plan" card.
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,6 +20,8 @@ import type {
   Position,
 } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
+import { COACH_COPY } from "../coach/copy";
+import { NEW } from "../coach/testUtils";
 import { useModeStore } from "../shell/modeStore";
 import { useSessionStore } from "../shell/sessionStore";
 import { TODAY_COPY } from "./copy";
@@ -35,6 +38,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 vi.mock("../../lib/ipc", () => ({
+  coachStatus: vi.fn(() => Promise.resolve(NEW)),
   planHealth: vi.fn(),
   planGet: vi.fn(),
   guidedBroadFunds: vi.fn(),
@@ -311,6 +315,19 @@ describe("TodayPage", () => {
     expect(await screen.findByText("Holdings page")).toBeInTheDocument();
   });
 
+  it("Rebalance… leads to Holdings, only for drift and cash reasons (N5-05)", async () => {
+    happyPath();
+    const user = userEvent.setup();
+    renderPage();
+    const attention = await screen.findByRole("region", { name: TODAY_COPY.attention.title });
+    await within(attention).findByRole("button", { name: /^Review: Broad funds are/ });
+    const buttons = within(attention).getAllByRole("button", { name: /^Rebalance…/ });
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toHaveAccessibleName(/^Rebalance… Broad funds are/);
+    await user.click(buttons[0]);
+    expect(await screen.findByText("Holdings page")).toBeInTheDocument();
+  });
+
   it("holdings row opens the company page", async () => {
     happyPath();
     const user = userEvent.setup();
@@ -544,14 +561,14 @@ describe("TodayPage", () => {
     expect(ipc.getBalances).not.toHaveBeenCalled();
   });
 
-  it("coach brief shows only the 'Set up the coach' state", async () => {
+  it("with the coach off, the brief card offers to set it up", async () => {
     happyPath();
     const user = userEvent.setup();
     renderPage();
 
     const brief = card(TODAY_COPY.brief.title);
-    expect(within(brief).getByText(TODAY_COPY.brief.off)).toBeInTheDocument();
-    expect(within(brief).getByText(TODAY_COPY.brief.disclaimer)).toBeInTheDocument();
+    expect(await within(brief).findByText(TODAY_COPY.brief.off)).toBeInTheDocument();
+    expect(within(brief).getByText(COACH_COPY.disclaimer)).toBeInTheDocument();
     expect(within(brief).queryByRole("button", { name: "Get today's brief" })).toBeNull();
     await user.click(within(brief).getByRole("button", { name: "Set up the coach" }));
     expect(await screen.findByText("Coach consent page")).toBeInTheDocument();

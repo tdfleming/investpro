@@ -132,8 +132,11 @@ struct State {
     economic_events: Vec<Value>,
     /// When set, `GET /v1/calendars/economic-events` fails with this error.
     economic_events_error: Option<AppError>,
-    /// When true, `GET /v1/instruments/{id}/events` answers with no events (else 404).
-    instrument_events: bool,
+    /// The earnings dates `GET /v1/instruments/{id}/events` answers with, for every
+    /// instrument; `None` → 404.
+    instrument_events: Option<Vec<String>>,
+    /// Dates `GET /v1/calendars/market-hours?date=…` calls a holiday.
+    holidays: Vec<String>,
     /// By instrument id; see `with_sector`.
     sectors: HashMap<String, Result<Value, AppError>>,
     /// When set, `GET /v1/instruments/{id}` fails with this error.
@@ -332,7 +335,8 @@ impl FakeApi {
                 market_facts_error: None,
                 economic_events: vec![],
                 economic_events_error: None,
-                instrument_events: false,
+                instrument_events: None,
+                holidays: vec![],
                 sectors: HashMap::new(),
                 instrument_error: None,
                 instrument_ok_first: 0,
@@ -531,7 +535,16 @@ impl FakeApi {
     }
     /// `GET /v1/instruments/{id}/events` answers `{instrument_id, earnings: []}`.
     pub fn with_instrument_events(self) -> Self {
-        self.st().instrument_events = true;
+        self.with_earnings(&[])
+    }
+    /// …or with earnings on these dates.
+    pub fn with_earnings(self, dates: &[String]) -> Self {
+        self.st().instrument_events = Some(dates.to_vec());
+        self
+    }
+    /// The calendar says the market is closed on these dates.
+    pub fn with_holidays(self, dates: &[String]) -> Self {
+        self.st().holidays = dates.to_vec();
         self
     }
     /// `GET /v1/instruments/{id}/fundamentals` answers with this sector, or fails. An
@@ -999,8 +1012,12 @@ impl ClearStreetApi for FakeApi {
             }
             ["v1", "calendars", "market-hours"] => {
                 let st = self.st();
+                let asked = query.iter().find(|(k, _)| *k == "date").map(|(_, v)| v);
                 match &st.market_hours_error {
                     Some(e) => Err(e.clone()),
+                    None if asked.is_some_and(|d| st.holidays.contains(d)) => {
+                        Ok(env(market_hours(false, None, "HOLIDAY", None, None), 200))
+                    }
                     None => Ok(env(
                         st.market_hours.clone().unwrap_or_else(market_hours_open),
                         200,
@@ -1071,14 +1088,17 @@ impl ClearStreetApi for FakeApi {
             // Instrument events aren't modelled unless asked for (empty): callers that
             // treat them as optional (guided_plan_order) see a 404.
             ["v1", "instruments", id, "events"] => {
-                if self.st().instrument_events {
-                    Ok(env(
-                        json!({ "instrument_id": decode(id), "earnings": [] }),
-                        200,
-                    ))
-                } else {
-                    Err(AppError::api("Not modelled by FakeApi").with_http_status(404))
-                }
+                let Some(dates) = self.st().instrument_events.clone() else {
+                    return Err(AppError::api("Not modelled by FakeApi").with_http_status(404));
+                };
+                let earnings: Vec<Value> = dates
+                    .iter()
+                    .map(|d| json!({ "date": d, "transcript_available": false }))
+                    .collect();
+                Ok(env(
+                    json!({ "instrument_id": decode(id), "earnings": earnings }),
+                    200,
+                ))
             }
             ["v1", "instruments", id, "fundamentals"] => match self.st().sectors.get(*id) {
                 Some(Ok(sector)) => Ok(env(json!({ "sector": sector }), 200)),

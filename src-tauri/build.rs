@@ -122,7 +122,15 @@ const COMMANDS: &[&str] = &[
     "coach_cancel",
     "coach_explain_term",
     "coach_company_summary",
+    "coach_pretrade_review",
+    "coach_daily_brief",
     "coach_feedback",
+    // N5 coach: proposals (nothing is sent, saved or run)
+    "coach_nl_screener",
+    "coach_nl_alert",
+    "coach_rebalance",
+    "coach_proposal_to_drafts",
+    "coach_plan_draft",
 ];
 
 fn main() {

@@ -30,6 +30,7 @@ use crate::clearstreet::models::{
 };
 use crate::clearstreet::pagination::fetch_all;
 use crate::clearstreet::read_only::ReadOnlyClient;
+use crate::coach::routes::pretrade::KeptReview;
 use crate::commands::accounts::{fetch_balances, fetch_positions, new_york_date};
 use crate::commands::market::fetch_instrument;
 use crate::db::Db;
@@ -156,7 +157,7 @@ pub struct GuidedOrderPlan {
 }
 
 /// What is kept for a plan id (journal and `preview_batch(…, guidedPlanId)` later).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StoredPlan {
     pub plan: GuidedOrderPlan,
     pub money: Money,
@@ -169,9 +170,16 @@ pub struct StoredPlan {
     pub plan_version: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    /// The coach's answer about this plan (N5-01), shared by every copy of it.
+    pub review: Arc<KeptReview>,
 }
 
 impl StoredPlan {
+    /// Practice has one local account, whatever account is selected.
+    pub fn is_for(&self, money: Money, account_id: Option<i64>) -> bool {
+        self.money == money && (money == Money::Practice || self.account_id == account_id)
+    }
+
     /// What the journal entry of this plan's submit carries (N3-04).
     pub fn journal_seed(&self) -> TradeSeed {
         let p = &self.plan;
@@ -189,6 +197,8 @@ impl StoredPlan {
             estimated_amount: p.estimated_amount.clone(),
             plan_version: self.plan_version,
             draft: p.draft.clone(),
+            coach_summary: self.review.summary(),
+            sent: journal::SentMark::default(),
         }
     }
 }
@@ -275,6 +285,7 @@ impl GuidedPlanner {
                 plan_version,
                 created_at: now,
                 expires_at: now + Duration::minutes(PLAN_TTL_MINUTES),
+                review: Arc::default(),
             },
         );
     }
@@ -290,6 +301,30 @@ impl GuidedPlanner {
             }
             None => None,
         }
+    }
+
+    /// The plan `coach_pretrade_review` is about: still stored, and for the current mode,
+    /// money and (real) account. Without an account its facts can still be shown.
+    pub fn plan_to_review(
+        &self,
+        plan_id: &str,
+        (mode, money): (Mode, Money),
+        account_id: Option<i64>,
+        now: DateTime<Utc>,
+    ) -> Result<StoredPlan, AppError> {
+        if mode != Mode::Guided {
+            return Err(AppError::blocked(GUIDED_ONLY_MESSAGE));
+        }
+        let stored = self
+            .get(plan_id, now)
+            .ok_or_else(|| AppError::blocked(journal::MSG_PLAN_EXPIRED))?;
+        if stored.money != money {
+            return Err(AppError::blocked(journal::MSG_PLAN_MISMATCH));
+        }
+        if account_id.is_some() && !stored.is_for(money, account_id) {
+            return Err(AppError::blocked(journal::MSG_PLAN_OTHER_ACCOUNT));
+        }
+        Ok(stored)
     }
 
     /// The journal seed for a preview that names `plan_id` (N3-04): the plan must still be
@@ -317,6 +352,10 @@ impl GuidedPlanner {
         let seed = stored.journal_seed();
         seed.check_drafts(money, drafts)?;
         Ok(seed)
+    }
+
+    pub(super) fn calendar(&self) -> &TradingCalendar {
+        &self.calendar
     }
 
     fn reads(&self) -> MutexGuard<'_, ReadCache> {
@@ -392,6 +431,26 @@ impl GuidedPlanner {
         }
     }
 
+    /// The instrument's earnings dates, and the end of the window the earnings fact looks at
+    /// when one of them is near.
+    pub(super) async fn earnings_facts(
+        &self,
+        api: &dyn ClearStreetApi,
+        instrument_id: &str,
+        now: DateTime<Utc>,
+    ) -> (Vec<NaiveDate>, Option<NaiveDate>) {
+        let today = new_york_date(now);
+        let earnings = self.earnings(api, instrument_id, now).await;
+        let horizon = today + Duration::days(EARNINGS_LOOKAHEAD_DAYS);
+        let end = if earnings.iter().any(|d| *d >= today && *d <= horizon) {
+            self.nth_trading_day_after(api, today, facts::EARNINGS_TRADING_DAYS)
+                .await
+        } else {
+            None
+        };
+        (earnings, end)
+    }
+
     /// Plans currently held (tests).
     pub fn len(&self) -> usize {
         self.lock().len()
@@ -434,7 +493,11 @@ impl GuidedPlanner {
     }
 
     /// Today and the trading days before it, [`facts::DAY_TRADE_WINDOW`] in all.
-    async fn day_trade_window(&self, api: &dyn ClearStreetApi, today: NaiveDate) -> Vec<NaiveDate> {
+    pub(super) async fn day_trade_window(
+        &self,
+        api: &dyn ClearStreetApi,
+        today: NaiveDate,
+    ) -> Vec<NaiveDate> {
         let mut days = vec![today];
         for step in 1..=MAX_CALENDAR_STEPS {
             if days.len() >= facts::DAY_TRADE_WINDOW {
@@ -591,6 +654,8 @@ pub struct PlanPortfolio {
     pub account: AccountFacts,
     /// The executions of the last 30 days (real; N-7). `None` = unreadable (or practice).
     pub executions: Option<Vec<Execution>>,
+    /// Broad-fund buys earlier in the same batch (a coach rebalance; 0 for one trade).
+    pub batch_core: Decimal,
 }
 
 /// What the N-rules need besides the plan context: the same inputs
@@ -740,6 +805,7 @@ pub fn build_plan(
                     .filter(|p| p.position_type == PositionType::Long && is_core(p, ctx.core_funds))
                     .map(|p| p.market_value),
             )?;
+            let core_now = checked::add(core_now, ctx.portfolio.batch_core)?;
             let core_after = if core && c.side == Side::Buy {
                 Some(facts::pct_of(checked::add(core_now, estimated)?, e)?)
             } else {
@@ -919,6 +985,7 @@ async fn real_portfolio(
             subtype: account.subtype,
         },
         executions,
+        batch_core: Decimal::ZERO,
     })
 }
 
@@ -1022,6 +1089,7 @@ async fn practice(
         open_orders: paper_open_order_facts(&orders),
         account: AccountFacts::default(),
         executions: None,
+        batch_core: Decimal::ZERO,
         trades: Some(
             fills
                 .iter()
@@ -1050,33 +1118,24 @@ pub struct PlanDeps<'a> {
     pub now: DateTime<Utc>,
 }
 
-/// `guided_plan_order`: Guided mode only. Reads (GET only) the instrument, a fresh
-/// snapshot, the holdings (real or practice), events, executions and the calendar, then
-/// converts and computes the facts, stores the plan for 10 minutes and returns it.
-/// Sends nothing; previews nothing.
-pub async fn plan_order(
-    deps: &PlanDeps<'_>,
-    req: &GuidedOrderRequest,
-) -> Result<GuidedOrderPlan, AppError> {
-    let (mode, money) = deps.mode;
-    if mode != Mode::Guided {
-        return Err(AppError::blocked(GUIDED_ONLY_MESSAGE));
-    }
-    let checked_req = check_request(req)?;
-    let api = deps.api.as_ref();
-    let now = deps.now;
-
-    let portfolio = match money {
+/// The holdings a plan or a rebalance is about, read now.
+pub(super) async fn portfolio_of(deps: &PlanDeps<'_>) -> Result<PlanPortfolio, AppError> {
+    match deps.mode.1 {
         Money::Real => {
             let account = deps.account.ok_or_else(AppError::not_connected)?;
-            real_portfolio(api, deps.planner, account, now).await?
+            real_portfolio(deps.api.as_ref(), deps.planner, account, deps.now).await
         }
-        Money::Practice => practice(deps.db, deps.api.clone(), now).await?,
-    };
-    let instrument = fetch_instrument(api, &req.instrument_id).await?;
-    // The instrument, plus every open BUY priced at the last price (a MARKET order or one
-    // without a limit price), as `check_batch` does.
-    let mut ids = vec![instrument.id.clone()];
+        Money::Practice => practice(deps.db, deps.api.clone(), deps.now).await,
+    }
+}
+
+/// Fresh snapshots of `ids`, plus every open BUY priced at the last price (a MARKET order or
+/// one without a limit price), as `check_batch` does.
+pub(super) async fn snapshots_for(
+    api: &dyn ClearStreetApi,
+    portfolio: &PlanPortfolio,
+    mut ids: Vec<String>,
+) -> Result<Vec<MarketDataSnapshot>, AppError> {
     ids.extend(
         portfolio
             .open_buys
@@ -1096,7 +1155,28 @@ pub async fn plan_order(
     );
     ids.sort();
     ids.dedup();
-    let snapshots = fetch_snapshots(api, &ids).await?;
+    fetch_snapshots(api, &ids).await
+}
+
+/// `guided_plan_order`: Guided mode only. Reads (GET only) the instrument, a fresh
+/// snapshot, the holdings (real or practice), events, executions and the calendar, then
+/// converts and computes the facts, stores the plan for 10 minutes and returns it.
+/// Sends nothing; previews nothing.
+pub async fn plan_order(
+    deps: &PlanDeps<'_>,
+    req: &GuidedOrderRequest,
+) -> Result<GuidedOrderPlan, AppError> {
+    let (mode, money) = deps.mode;
+    if mode != Mode::Guided {
+        return Err(AppError::blocked(GUIDED_ONLY_MESSAGE));
+    }
+    let checked_req = check_request(req)?;
+    let api = deps.api.as_ref();
+    let now = deps.now;
+
+    let portfolio = portfolio_of(deps).await?;
+    let instrument = fetch_instrument(api, &req.instrument_id).await?;
+    let snapshots = snapshots_for(api, &portfolio, vec![instrument.id.clone()]).await?;
 
     let db = deps.db.clone();
     let accepted = tokio::task::spawn_blocking(move || plan::get_plans(&db))
@@ -1116,15 +1196,8 @@ pub async fn plan_order(
     };
 
     let today = new_york_date(now);
-    let earnings = deps.planner.earnings(api, &instrument.id, now).await;
-    let horizon = today + Duration::days(EARNINGS_LOOKAHEAD_DAYS);
-    let earnings_window_end = if earnings.iter().any(|d| *d >= today && *d <= horizon) {
-        deps.planner
-            .nth_trading_day_after(api, today, facts::EARNINGS_TRADING_DAYS)
-            .await
-    } else {
-        None
-    };
+    let (earnings, earnings_window_end) =
+        deps.planner.earnings_facts(api, &instrument.id, now).await;
     let day_trade_window = match &portfolio.trades {
         Some(t) if facts::creates_day_trade(checked_req.side, &instrument.id, t, now) => {
             deps.planner.day_trade_window(api, today).await

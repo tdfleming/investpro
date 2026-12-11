@@ -362,7 +362,11 @@ impl Trigger {
                 app.mode.set_guided(Some(ACCOUNT)).await.expect("guided");
             }
             Self::OptOut => {
-                app.service.gate.accept_consent(1).await.expect("consent");
+                app.service
+                    .gate
+                    .accept_consent(crate::coach::consent::CONSENT_VERSION)
+                    .await
+                    .expect("consent");
             }
             Self::CoachKeyRemoved => {
                 let key = COACH_KEY.to_owned().into();
@@ -411,6 +415,40 @@ async fn every_trigger_stops_the_running_request_and_forgets_the_conversation() 
         let last = anthropic.inner.calls().pop().expect("call");
         assert_eq!(last["messages"].as_array().map(Vec::len), Some(1));
         assert!(!last.to_string().contains("Secret"), "{trigger:?}");
+    }
+}
+
+/// The same triggers drop every proposal, for good.
+#[tokio::test]
+async fn n10_proposal_dropped_on_mode_change() {
+    for trigger in Trigger::ALL {
+        let json = serde_json::json!({
+            "orders": [{ "instrument_id": APPLE, "side": "SELL", "quantity": "5" }],
+            "explanation": "Why."
+        });
+        let app = CoachApp::new(fake([Reply::json(json)]), Money::Real).await;
+        let id = app
+            .service
+            .rebalance()
+            .await
+            .expect("proposal")
+            .id()
+            .to_owned();
+        let now = crate::testing::fake_reads::now();
+        assert!(app.service.chats.proposed_orders(&id, now).is_ok());
+        trigger.fire(&app).await;
+        let dropped = || {
+            let err = app.service.chats.proposed_orders(&id, now);
+            let err = err.expect_err("dropped");
+            assert_eq!(
+                err.message,
+                crate::coach::proposals::MSG_EXPIRED,
+                "{trigger:?}"
+            );
+        };
+        dropped();
+        trigger.undo(&app).await;
+        dropped();
     }
 }
 

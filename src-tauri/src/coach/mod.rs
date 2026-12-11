@@ -35,6 +35,7 @@ pub mod gate;
 pub mod key;
 mod names;
 pub mod prompts;
+pub mod proposals;
 pub mod route;
 pub mod routes;
 pub mod run;

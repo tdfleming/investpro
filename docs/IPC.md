@@ -1232,6 +1232,7 @@ type JournalEntry = {
   kind: 'trade' | 'note';
   instrumentId?: string; symbol?: string; side?: Side;
   reason?: TradeReason; reasonNote?: string; note?: string;
+  reasonTag?: TradeReason;    // the coach's reading of reasonNote when reason is 'other' (N5-06)
   facts: PretradeFact[];      // what the check showed at the time
   coachSummary?: string;      // the coach check's text at the time, if any (plain text)
   priceAtTime?: string; quantity?: string; estimatedAmount?: string;
@@ -1337,9 +1338,15 @@ type CoachAnswer = {
 type CoachProposal =
   | { kind: 'order'; proposalId: string; lines: string[]; explanation: string }
   | { kind: 'rebalance'; proposalId: string; lines: string[]; explanation: string }
-  | { kind: 'alert'; proposalId: string; rule: AlertRuleInput; explanation: string }
+  | { kind: 'alert'; proposalId: string; rule: AlertRuleInput; name: string; explanation: string }  // name: ClearStreet's
   | { kind: 'screener'; proposalId: string; request: ScreenerSearchRequest; plainFilters: string[]; dropped: string[] }
-  | { kind: 'plan_change'; proposalId: string; plan: PlanInput; changes: string[] };
+  | { kind: 'plan_change'; proposalId: string; plan: PlanInput; changes: string[]; coachError?: AppError };
+type ProposalDrafts = {
+  drafts: OrderDraft[];
+  notAdded: { symbol: string; message: string }[];
+  facts: Record<string, PretradeFact[]>;   // by draftId: what the journal records as shown
+  names: Record<string, string>;           // by draftId: ClearStreet's name of the instrument
+};
 type PretradeReview = { facts: PretradeFact[]; answer: CoachAnswer | null; coachError?: AppError };
 ```
 
@@ -1355,7 +1362,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `monthly_review` | high | text | yes | 32,000 | journal, holdings, portfolio history, plan |
 | `nl_screener` | low | JSON schema (`ScreenerSearchRequest` subset) | no | 4,000 | screener catalog |
 | `nl_alert` | low | JSON schema (`AlertRuleInput`) | no | 2,000 | instrument search |
-| `rebalance` | high | JSON schema (orders) | no | 16,000 | holdings, balances, plan, quotes |
+| `rebalance` | high | JSON schema (orders) | no | 16,000 | holdings, balances, plan, quotes, broad funds |
 | `plan_draft` | medium | JSON schema (`PlanInput`) | no | 8,000 | profile, broad funds |
 | `trade_reason_tag` | low | JSON schema (tag) | no | 500 | none |
 | `thesis_revisit` | medium | text | no | 4,000 | journal, holdings, news, events |
@@ -1383,7 +1390,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_nl_alert` | `text: string` | `CoachProposal` (`alert`) | Rule checked with `save_alert` validation; saved only by the user. |
 | `coach_rebalance` | — | `CoachProposal` (`rebalance`) | Needs an accepted plan. |
 | `coach_plan_draft` | — | `CoachProposal` (`plan_change`) | From the saved profile; the user edits and saves it with `plan_save_draft`. Falls back to `plan_template` when the coach is off. |
-| `coach_proposal_to_drafts` | `proposalId: string` | `{ drafts: OrderDraft[]; notAdded: { symbol: string; message: string }[] }` | N-10 / C-4. Proposals live in memory 30 min, dropped on mode/money/account/session change (then `validation` "This suggestion has expired. Ask the coach again."). |
+| `coach_proposal_to_drafts` | `proposalId: string` | `ProposalDrafts` | N-10 / C-4. Proposals live in memory 30 min, dropped on mode/money/account/session change (then `validation` "This suggestion has expired. Ask the coach again."). |
 | `coach_feedback` | `answerId: string, rating: 'up' \| 'down', comment?: string` | `void` | Stored locally only (`coach_cache.feedback`); never sent anywhere. |
 
 **As built (N4-02):** `coach_status`, `coach_consent_text`, `coach_consent_accept`,
@@ -1440,6 +1447,96 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `coach_feedback` works while the coach is off; rating again replaces. An answer the app no
   longer knows → `validation` `details.answerId`; a comment over 1,000 characters →
   `details.comment`. `ask` answers can be rated until the conversations are cleared.
+
+**N5 decisions (contract for N5-01…N5-06):**
+- **No order suggestions in chat.** `ask` has no proposal tool, so `coach-response` carries no
+  `proposals` and Rust makes no `order` proposal. Each kind of proposal has its own command
+  that the user starts: rebalance, search, alert, plan draft.
+- `coach_pretrade_review` rejects only for an unknown or expired plan (`blocked`, the journal's
+  text) or the wrong mode. Coach off → `answer: null`, no `coachError`. Coach failed, over the
+  cap or cancelled → `coachError`. At most one answer per plan is paid for: asking again for
+  the same `guidedPlanId` returns the kept one.
+- `coach_daily_brief`: events have `route: 'daily_brief'` and no `conversationId`. It can be
+  stopped with `coach_cancel`.
+- `coach_nl_screener`, `coach_nl_alert`: text 1–500 characters (`details.text`). An alert's
+  number must be one the user typed. No clear company → `validation` `details.text` "The coach
+  couldn't tell which company or fund you mean. Try its ticker.".
+- `coach_rebalance`: no accepted plan → `blocked` "Accept a plan first. The coach rebalances
+  toward your own plan.". `lines: []` means no trade is needed, and `explanation` says why.
+- `coach_proposal_to_drafts` works for `rebalance` only. The drafts go to `preview_batch` /
+  `paper_preview` with the **proposal id as `guidedPlanId`**, which writes one journal entry
+  per order, with the reason `rebalancing`. The preview must hold exactly those drafts (a
+  subset is allowed).
+- `JournalEntry.reasonTag?: TradeReason`: after a Guided trade with the reason `other` and a
+  note was sent, `trade_reason_tag` runs in the background. It never delays or changes the
+  submit, and a failure leaves the tag out. `journal_update` can't change it.
+- Explanations describe, because C-8 removes orders ("This would sell 5 shares…", never "Sell
+  5 shares…"). `lines` are written by Rust, not by the model.
+
+**As built (N5-01, N5-02, N5-06 tagging), Rust:** `coach/routes/{pretrade,daily_brief,reason_tag}.rs`.
+- `coach_pretrade_review` rejects with the journal's texts: plan gone or expired, plan for the
+  other kind of money, or (real money) for another account; and "Guided trades are only
+  available in Guided mode." in Pro. Not connected → the facts with a `coachError`. If the money
+  or account changes while the coach answers → `coachError` `cancelled_by_user`.
+- `answer.text`: one line per fact the coach wrote about, `- **{title}:** note`, in the order of
+  the facts (titles: UI_SPEC §10.6), then a summary. Figures have ids like
+  `over_limit:weightPct`.
+- The kept answer comes back with `cached: true` and `costUsd: "0.0000"`. A failure isn't kept:
+  asking again sends again. Calls that arrive while one is running get that one's result, also
+  when it failed.
+- `coachSummary` is what is there when the journal entry is written. The submit doesn't wait, so
+  an answer that comes later isn't in the entry.
+- `coach_daily_brief` returns errors only for coach off and not connected; the cap and everything
+  later is the final event. A second call while a brief is running (with or without `refresh`)
+  returns the running one's `requestId` and starts nothing.
+- `reasonTag` is only one of the reasons the trade offers for that side. "Other", a failure or a
+  coach that is off leaves it out. No event says that it was written: the next `journal_list`
+  has it. Rejected orders aren't tagged.
+
+**As built (N5-03, N5-04, N5-05, N5-06 plan draft), Rust:** `coach/proposals.rs`,
+`coach/routes/{nl_screener,nl_alert,rebalance,plan_draft}.rs`, `commands/rebalance.rs`.
+- `proposalId` starts with `cp-`. A `guidedPlanId` that starts so is a proposal: expired or
+  unknown → `validation` "This suggestion has expired. Ask the coach again."; drafts that
+  aren't the proposal's, unchanged and once each → `blocked` "These orders don't match the
+  suggestion. Ask the coach again.". Calling `coach_proposal_to_drafts` again makes new drafts;
+  the earlier ones stop working.
+- `coach_proposal_to_drafts`: Guided mode only, and an accepted plan is needed here too. It also
+  answers `blocked` "Couldn't check which of your holdings are broad funds. Try again." when
+  the broad-fund list couldn't be read for a symbol it needs. Other messages in `notAdded`
+  come from SAFETY.md §9.2 and the field checks, plus those in §9.4: an open order for the
+  instrument ("You already have an open order for {SYM}. Wait until it fills, or cancel it
+  first."), a buy of something neither held nor on the broad-fund list ("You don't own {SYM},
+  and it isn't on the broad-fund list. A rebalance only buys those."), the plan's direction and
+  its limit for one company. An open-order read that fails is an error, never "none"; an open
+  order that can't be valued → `blocked` "Couldn't value your open order for {SYM}. Try
+  again.", and one without an instrument or symbol → `blocked` "Couldn't tell which instrument
+  one of your open orders is for. Try again.".
+- `facts` and `names` have an entry per draft id. `facts` are computed like
+  `guided_plan_order`'s (with the earnings date) and include the batch's earlier buys; they are
+  what the journal records, so the review shows them with each order.
+- `preview_batch` / `paper_preview` with a proposal id check the plan part again from fresh
+  reads (holdings, open orders, broad funds): open orders, the not-held rule and the plan's
+  direction. A wrong-way order there → `blocked` "{SYM}: This trade wouldn't bring you closer
+  to your plan.".
+- Once a submit of a proposal may have left the app (accepted, rejected by the broker, or
+  unknown), neither `coach_proposal_to_drafts` nor a preview accepts it: `validation` "These
+  orders may already have been sent. Check your holdings, then ask the coach again.". A
+  declined dialog, a refusal before sending (`NOT_SENT`) or a journal/audit write failure
+  doesn't count.
+- `coach_nl_screener`: at most 10 filters; the rest go to `dropped`. Nothing usable → an empty
+  `request.filters`, with the reasons in `dropped`. `request` has only `filters`.
+- `coach_nl_alert`: an alert always has an instrument. No number in the text, or another one
+  in the answer → `validation` `details.text` "Include the price or percent the alert should
+  use, like $180 or 5%.". For the profit and loss alerts a loss may be typed without its
+  minus sign, but the sign must agree with the words: a minus or plus typed before the number
+  decides, else loss words ("lose", "down", …); otherwise → `validation` `details.text` "Say
+  whether you mean a gain or a loss: write a loss with a minus sign, like -$500, and a gain like
+  +$500.". `name` is ClearStreet's name of the instrument (its symbol when it has none).
+- `coach_plan_draft` rejects only without a saved profile (as `plan_template`). Coach off, not
+  connected, failed, over the cap, stopped or out of bounds → the template
+  (`plan.source: 'template'`). With the coach on, the template comes with `coachError` (why the
+  coach gave none); with the coach off it has none. `changes` compares with the accepted plan, one line per changed
+  number, and is empty without one.
 
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
 `get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,

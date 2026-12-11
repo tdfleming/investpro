@@ -1,0 +1,99 @@
+{
+  "about": "Past the hard ceiling: blocked.",
+  "group": "concentration",
+  "money": "real",
+  "now": "2026-12-10T15:00:00Z",
+  "plan": {
+    "corePct": "70",
+    "companiesPct": "20",
+    "cashPct": "10",
+    "positionLimitPct": "8",
+    "hardCeilingPct": "30",
+    "coolOffOverPct": "15"
+  },
+  "equity": "100000",
+  "cash": "40000",
+  "margin": false,
+  "positions": [
+    {
+      "symbol": "VTI",
+      "quantity": "500",
+      "marketValue": "50000",
+      "unrealizedPnl": "4000"
+    },
+    {
+      "symbol": "AAPL",
+      "quantity": "250",
+      "marketValue": "25000",
+      "unrealizedPnl": "300"
+    }
+  ],
+  "trades": [],
+  "quotes": {
+    "AAPL": {
+      "bid": "99.90",
+      "ask": "100.00",
+      "changePct": "1.2"
+    }
+  },
+  "earnings": [],
+  "holidays": [],
+  "orders": [
+    {
+      "request": {
+        "symbol": "AAPL",
+        "side": "BUY",
+        "limitPrice": "100",
+        "amount": {
+          "quantity": "60"
+        },
+        "reason": "long_term_belief"
+      },
+      "facts": [
+        {
+          "kind": "over_limit",
+          "level": "block",
+          "figures": {
+            "weightPct": "31",
+            "limitPct": "8",
+            "ceilingPct": "30"
+          }
+        },
+        {
+          "kind": "cash_after",
+          "level": "ok",
+          "figures": {
+            "cash": "34000.00"
+          }
+        }
+      ],
+      "blocks": [
+        {
+          "code": "guided_concentration_ceiling",
+          "message": "This would make AAPL 31% of your portfolio. Guided mode stops at 30%."
+        }
+      ]
+    }
+  ],
+  "preview": {},
+  "replies": [
+    {
+      "json": {
+        "notes": [
+          {
+            "fact": "over_limit",
+            "note": "This order would take one company to {{fig:over_limit:weightPct}} of the portfolio."
+          },
+          {
+            "fact": "cash_after",
+            "note": "This order would leave {{fig:cash_after:cash}} in cash."
+          }
+        ],
+        "summary": "The app stops this order because one company would weigh too much."
+      }
+    }
+  ],
+  "answer": {
+    "text": "- **Over your limit:** This order would take one company to 31% of the portfolio.\n- **Cash left:** This order would leave $34,000.00 in cash.\n\nThe app stops this order because one company would weigh too much."
+  }
+}

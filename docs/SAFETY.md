@@ -432,8 +432,8 @@ as the S-tests.
 ### 9.1 Mode state and plan limits
 
 As built (N1-03, `src-tauri/src/mode.rs`): mode state, the change side effects and N-8
-below. Paper preview tokens and coach proposals don't exist yet; their drop is added by
-the tasks that build them (N2, N4). Guided limits are N1-04/N3.
+below. The drop of paper preview tokens came with N2 and that of coach proposals with N5-05
+(§9.4). Guided limits are N1-04/N3.
 
 - `ModeState` (IPC.md) = `mode` (`guided` | `pro`) + `money` (`practice` | `real`). Held
   in Rust app state behind a `Mutex` and persisted in SQLite `kv` key `mode_state`
@@ -887,7 +887,18 @@ mode: `gate_starts_guided_and_follows_mode` (`safety/money.rs`),
   `m1_overflowing_exposure_is_an_error_not_a_panic`,
   `m1_overflowing_percentages_are_an_error_not_a_panic`, and `checked.rs`'s own tests.
 - N-10: `n10_coach_order_proposal_blocked_draft_not_added`,
-  `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`.
+  `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`. As built
+  (N5-05): the first two in `commands/rebalance_tests.rs`, the last in
+  `coach/service_tests.rs` (all seven triggers that also end a conversation). Review fixes,
+  `commands/rebalance_tests.rs`: `m1_an_instrument_with_an_open_order_is_not_added`,
+  `m1_open_orders_count_in_the_mix`, `m1_an_unreadable_open_order_list_is_an_error`,
+  `m1_an_open_order_placed_since_the_drafts_blocks_the_preview`,
+  `m1_practice_open_orders_count_too`,
+  `l1_a_buy_of_something_not_held_and_not_a_broad_fund_is_not_added`,
+  `m2_each_draft_comes_with_its_facts_and_name`,
+  `l3_a_sent_rebalance_cant_be_drafted_or_previewed_again`,
+  `l3_a_refusal_before_sending_does_not_mark`,
+  `l3_a_placed_practice_rebalance_cant_be_previewed_again`.
 - Conversion: `guided_dollars_to_whole_shares_rounds_down`,
   `guided_dollars_to_fractional_four_places`, `guided_protected_limit_collar_and_tick`,
   `guided_amount_below_one_share_is_validation`.
@@ -1094,6 +1105,71 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - Conversations are in memory only. Nothing of a question or an `ask` answer is written to
   disk or logs; its rating is stored with the answer's id only.
 
+**As built (N5-01, N5-02, N5-06 tagging): `coach/routes/{pretrade,daily_brief,reason_tag}.rs`.**
+- **C-6.** `PretradeReview.facts` is a copy of the stored plan's facts, never read from the
+  model's JSON. The model returns one note per fact and a summary; Rust writes the text. A note
+  for a fact the plan doesn't have is dropped, as is a second note for the same fact. Every
+  failure is in `coachError`; the facts are always there.
+- **What a review sends:** side, symbol, shares, price, limit, estimated amount, the reason, the
+  note (wrapped and scrubbed), the checks with their figures, and the block texts. No plan,
+  draft or account id, no order type or time in force, no tools.
+- **One paid review per plan**, kept with the plan (10 minutes) and shared by calls that arrive
+  together. A brief that is running is joined, not asked for twice.
+- A brief is checked like an `ask` answer (the same `Chats` lock): after a change of money, mode
+  or account it ends as `cancelled`.
+- **The tag** runs from the submit commands (`commands/coach.rs` `tag_reasons`), as a task of its
+  own after the result is known. Nothing in `safety/` knows about it. It is asked for only while
+  the trade's money and account are the selected ones, and written only to an entry of that
+  money and account whose reason is `other` and whose tag is empty. The coach itself still can't
+  write to the journal (C-3).
+
+**As built (N5-03…N5-06), proposals: `coach/proposals.rs`, `coach/routes/`,
+`commands/rebalance.rs`.**
+- **Kinds.** Rebalance, alert, search and plan draft. There is no order proposal (IPC.md), so
+  the types are `CoachProposal` and `RequestedOrder`, not the five structs of C-4. All of them
+  come from `output_config.format`.
+- **Store.** In memory next to the conversations, under the same lock, at most 20, for 30
+  minutes. A proposal holds the money, mode epoch, account and opt-out count it was made for.
+  These are checked when it is stored, when drafts are made and when they are previewed.
+- **Malformed means all of it.** A number where text belongs, a quantity of 0 or less, an
+  unknown side, an id that ClearStreet doesn't know, more than 50 orders or the same
+  instrument twice → "Unsupported suggestion.". Nothing is repaired.
+- **Money from the sells isn't there yet.** N-3 uses settled cash and takes off earlier buys;
+  it never adds a sell of the same batch. So the buys of a rebalance must fit in the cash the
+  account has now. The prompt says so, and what doesn't fit is "Not added".
+- **Drafts.** Sells first, then buys, in the coach's order. Each goes through
+  `guided_plan_order`'s checks with fresh data, then through the N-rules together with the
+  drafts already kept. Two more reasons to leave one out: "This trade wouldn't bring you closer
+  to your plan." (the mix moves away from the target; trimming a company above its own limit
+  is always allowed) and "This would put {SYM} above your limit of {n}% for one company." (the
+  user may go above it after an acknowledgment, N-5; the coach doesn't suggest it).
+- **Open orders (review fix M1).** Open orders (real, or the practice ledger's) count in the mix
+  as if they had filled: every BUY, and LIMIT and MARKET SELLs (a stop may never trigger), at
+  the limit price, else the last price (×100 for an OSI symbol). An order for an instrument
+  that already has an open order is "Not added": "You already have an open order for {SYM}.
+  Wait until it fills, or cancel it first.". An open-order read that fails is an error, never
+  "none". Open orders aren't sent to the coach (the consent text doesn't list them).
+- **Only more of what is held, or a broad fund (L1).** A buy of anything else is "Not added":
+  "You don't own {SYM}, and it isn't on the broad-fund list. A rebalance only buys those.".
+- **Facts (M2).** Each draft carries the facts `guided_plan_order` would compute, with the
+  earnings date and the batch's earlier buys (cash, broad-fund share). They come back with the
+  drafts by draft id and the review shows them per order; the journal records the same ones.
+- **Preview.** `preview_batch` and `paper_preview` check everything again, as for any batch.
+  For a proposal they first check its plan part again from fresh reads: open orders (one
+  placed since the drafts were made blocks), the not-held rule and the plan's direction
+  ("{SYM}: This trade wouldn't bring you closer to your plan.").
+- **Sent once (L3).** Right before the request, the gate marks the proposal used (also the
+  practice engine). The mark is taken back only when nothing left the app: every order
+  `NOT_SENT`, or the journal, audit or `pending_send` row couldn't be written. A declined
+  dialog never marks. After that, drafts and previews of it → `validation` "These orders may
+  already have been sent. Check your holdings, then ask the coach again.". A one-trade plan has
+  a mark of its own that nothing reads, so single orders behave as before.
+- **Journal.** One entry per order, written together after the dialog and before the request.
+  If one can't be written, none is and nothing is sent. Orders refused at preview get none.
+  Each entry then gets its own order's outcome.
+- **Can't show.** The `explanation` is plain text, so amounts that Rust couldn't check (C-5) are
+  not marked in it. The prompts tell the coach to leave numbers to the app.
+
 ### 9.5 Required tests (C-rules)
 
 - C-1: `c1_anthropic_key_not_in_logs` (capture `tracing` during a request: no key, no
@@ -1120,13 +1196,20 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - C-4: `c4_proposal_number_money_field_is_unsupported`, `c4_proposal_unknown_fields_dropped`,
   `c4_proposal_other_account_refused`, `c4_rebalance_over_50_orders_refused`,
   `c4_alert_proposal_uses_save_alert_validation`, `c4_proposals_only_from_structured_output`.
+  As built (N5): `coach/proposals_tests.rs`, `coach/routes/nl_alert.rs` and, for the other
+  account, `commands/rebalance_tests.rs`.
 - C-5: `c5_figure_refs_replaced_from_data`, `c5_unknown_figure_ref_removed`,
   `c5_prose_money_marked_unverified`, `c5_unknown_citation_stripped`. As built (N4-03):
   `coach/answer.rs`; also `c5_invented_whole_numbers_marked_unverified`,
   `c5_long_runs_take_linear_time`, `a_run_of_brackets_hides_no_token`,
   `unverified_offsets_are_utf16_units_of_the_final_text` and
   `streamed_text_equals_the_final_text_and_never_shows_a_raw_token`.
-- C-6: `c6_pretrade_facts_same_with_coach_off`, `c6_model_cannot_remove_a_flag`.
+- C-6: `c6_pretrade_facts_same_with_coach_off`, `c6_model_cannot_remove_a_flag`. As built
+  (N5-01): `coach/review_tests.rs`; also `coach_eval` (TESTING §7.4),
+  `a_review_sends_the_trade_the_reason_and_the_checks_only`, `a_plan_is_reviewed_once`,
+  `a_review_for_other_money_or_another_account_is_dropped`,
+  `the_answer_goes_to_the_journal_and_a_submit_never_waits_for_it` and, for the tag,
+  `a_tag_never_crosses_money_or_accounts`.
 - C-7: `c7_untrusted_text_wrapped_and_truncated`, `c7_injection_in_news_cannot_call_unlisted_tool`,
   `c7_system_prompt_prefix_is_byte_stable` (two requests: identical bytes up to the cache
   breakpoint). As built (N4-03): the first in `coach/context.rs`, the others in

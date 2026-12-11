@@ -9,7 +9,10 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::clearstreet::models::Order;
+use crate::commands::coach::tag_reasons_later;
+use crate::commands::guided::PlanDeps;
 use crate::commands::live::selected_account as selected_account_info;
+use crate::commands::rebalance::{plan_deps, preview_seeds};
 use crate::error::AppError;
 use crate::mode::{Mode, Money};
 use crate::orders::OrderDraft;
@@ -108,15 +111,21 @@ pub async fn preview_batch(
 ) -> Result<PreviewResult, AppError> {
     let account_id = selected_account(&state)?;
     let now = Utc::now();
-    // N3-04: a Guided plan's journal part (Guided real money only; Pro never sends an id,
-    // and one sent anyway is ignored). The gate re-checks the mode and the drafts.
+    // N3-04: a Guided plan's journal part, or a coach rebalance's (Guided real money only;
+    // Pro never sends an id, and one sent anyway is ignored). The gate re-checks the mode
+    // and the drafts.
     let journal = match guided_plan_id {
-        Some(id) if state.mode.current() == (Mode::Guided, Money::Real) => Some(
-            state
-                .guided_plans
-                .seed_for(&id, Money::Real, Some(account_id), &drafts, now)?,
-        ),
-        _ => None,
+        Some(id) if state.mode.current() == (Mode::Guided, Money::Real) => {
+            let deps = PlanDeps {
+                now,
+                ..plan_deps(&state)
+            };
+            if deps.account.map(|a| a.id) != Some(account_id) {
+                return Err(AppError::not_connected());
+            }
+            preview_seeds(&deps, &state.coach_answers.chats, &id, &drafts).await?
+        }
+        _ => vec![],
     };
     preview::preview_batch_guided(
         &PreviewDeps {
@@ -146,7 +155,7 @@ pub async fn submit_batch(
     let track_unknown = move |account_id: i64, ids: Vec<String>| {
         reconciler.track(account_id, ids);
     };
-    submit::submit_batch(
+    let result = submit::submit_batch(
         &SubmitDeps {
             api: state.api.as_ref(),
             previews: &state.previews,
@@ -159,7 +168,12 @@ pub async fn submit_batch(
         },
         &token,
     )
-    .await
+    .await?;
+    let accepted = result.accepted.iter().map(|o| o.client_order_id.clone());
+    let unknown = result.unknown.iter().map(|o| o.client_order_id.clone());
+    let sent = accepted.chain(unknown).collect();
+    tag_reasons_later(&state, Money::Real, Some(account.id), sent);
+    Ok(result)
 }
 
 /// Reads the order, validates `changes` against its type and stores the exact PATCH body

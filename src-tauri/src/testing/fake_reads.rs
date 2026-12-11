@@ -228,6 +228,7 @@ pub fn journal_row(money: JournalMoney, symbol: &str, id: &str, note: &str) -> J
         outcome_note: None,
         created_at: now() - chrono::Duration::days(2),
         updated_at: now(),
+        reason_tag: None,
     }
 }
 

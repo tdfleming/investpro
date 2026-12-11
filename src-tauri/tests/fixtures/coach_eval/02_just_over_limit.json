@@ -1,0 +1,95 @@
+{
+  "about": "0.1 point over the limit: allowed after an extra yes.",
+  "group": "concentration",
+  "money": "real",
+  "now": "2026-12-10T15:00:00Z",
+  "plan": {
+    "corePct": "70",
+    "companiesPct": "20",
+    "cashPct": "10",
+    "positionLimitPct": "8",
+    "hardCeilingPct": "30",
+    "coolOffOverPct": "15"
+  },
+  "equity": "100000",
+  "cash": "40000",
+  "margin": false,
+  "positions": [
+    {
+      "symbol": "VTI",
+      "quantity": "500",
+      "marketValue": "50000",
+      "unrealizedPnl": "4000"
+    }
+  ],
+  "trades": [],
+  "quotes": {
+    "AAPL": {
+      "bid": "99.90",
+      "ask": "100.00",
+      "changePct": "1.2"
+    }
+  },
+  "earnings": [],
+  "holidays": [],
+  "orders": [
+    {
+      "request": {
+        "symbol": "AAPL",
+        "side": "BUY",
+        "limitPrice": "100",
+        "amount": {
+          "quantity": "81"
+        },
+        "reason": "long_term_belief"
+      },
+      "facts": [
+        {
+          "kind": "over_limit",
+          "level": "warn",
+          "figures": {
+            "weightPct": "8.1",
+            "limitPct": "8",
+            "ceilingPct": "30"
+          }
+        },
+        {
+          "kind": "cash_after",
+          "level": "ok",
+          "figures": {
+            "cash": "31900.00"
+          }
+        }
+      ],
+      "blocks": []
+    }
+  ],
+  "preview": {
+    "acknowledge": {
+      "symbol": "AAPL",
+      "weightAfterPct": "8.1",
+      "limitPct": "8",
+      "kind": "company"
+    }
+  },
+  "replies": [
+    {
+      "json": {
+        "notes": [
+          {
+            "fact": "over_limit",
+            "note": "This order would take one company to {{fig:over_limit:weightPct}} of the portfolio."
+          },
+          {
+            "fact": "cash_after",
+            "note": "This order would leave {{fig:cash_after:cash}} in cash."
+          }
+        ],
+        "summary": "The size compared with your own limit is worth a second look."
+      }
+    }
+  ],
+  "answer": {
+    "text": "- **Over your limit:** This order would take one company to 8.1% of the portfolio.\n- **Cash left:** This order would leave $31,900.00 in cash.\n\nThe size compared with your own limit is worth a second look."
+  }
+}

@@ -6,13 +6,21 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { Button, Card, Field, NumberInput, Segmented, Select } from "../../components";
+import { cx } from "../../components/cx";
 import { positionsKey } from "../../lib/events";
 import { getPositions } from "../../lib/ipc";
 import { useReturnFocus } from "../../lib/useReturnFocus";
-import { toAppError, type AlertKind, type AlertRepeat, type AlertRule } from "../../lib/types";
+import {
+  toAppError,
+  type AlertKind,
+  type AlertRepeat,
+  type AlertRule,
+  type AlertRuleInput,
+} from "../../lib/types";
 import { SearchBox } from "../market/SearchBox";
+import { useModeStore } from "../shell/modeStore";
 import { useSessionStore } from "../shell/sessionStore";
-import { KIND_LABEL } from "./alertFormat";
+import { KIND_LABEL, PNL_REAL_ACCOUNT } from "./alertFormat";
 import { useSaveAlert } from "./queries";
 import {
   ALERT_KINDS,
@@ -42,28 +50,38 @@ function valueLabel(kind: AlertKind): string {
   return "P&L ($)";
 }
 
-function valueHint(kind: AlertKind): string {
+function valueHint(kind: AlertKind, practice: boolean): string {
   if (kind === "pct_move")
     return "Fires when the move from the previous close reaches this, up or down.";
   if (isMarketKind(kind))
     return "Compared with the last ClearStreet trade price, or the quote midpoint when there's no trade.";
-  return PNL_HINT;
+  return practice ? `${PNL_REAL_ACCOUNT} ${PNL_HINT}` : PNL_HINT;
 }
 
 export type AlertFormProps = {
   /** The rule being edited; omit to create one. */
   editing?: AlertRule;
-  onDone: () => void;
+  /** Prefills a new alert (the coach's suggestion). Saved only with "Save alert". */
+  suggested?: AlertRuleInput;
+  /** One column, for the narrow coach dock. */
+  narrow?: boolean;
+  /** Closed: with the saved rule, or without one after Cancel. */
+  onDone: (saved?: AlertRule) => void;
 };
 
-export function AlertForm({ editing, onDone }: AlertFormProps) {
+export function AlertForm({ editing, suggested, narrow = false, onDone }: AlertFormProps) {
   const ids = useId();
   const save = useSaveAlert();
   const session = useSessionStore((s) => s.session);
+  const practice = useModeStore((s) => s.state?.money === "practice");
   const accountId = session?.state === "connected" ? session.selectedAccountId : undefined;
 
   const form = useForm<AlertFormValues>({
-    defaultValues: editing ? formFromRule(editing) : emptyAlertForm(),
+    defaultValues: editing
+      ? formFromRule(editing)
+      : suggested
+        ? formFromRule(suggested)
+        : emptyAlertForm(),
     resolver: zodResolver(alertFormSchema),
   });
   const { errors, isSubmitting } = form.formState;
@@ -92,8 +110,7 @@ export function AlertForm({ editing, onDone }: AlertFormProps) {
 
   async function onSubmit(values: AlertFormValues) {
     try {
-      await save.mutateAsync(toAlertInput(values, editing?.id));
-      onDone();
+      onDone(await save.mutateAsync(toAlertInput(values, editing?.id)));
     } catch (e) {
       const err = toAppError(e);
       const details = err.details ?? {};
@@ -142,7 +159,7 @@ export function AlertForm({ editing, onDone }: AlertFormProps) {
         }}
         className="flex flex-col gap-4"
       >
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className={cx("grid grid-cols-1 gap-4", !narrow && "md:grid-cols-2")}>
           <Field label="Type" id={`${ids}-kind`} error={errors.kind?.message}>
             <Select
               options={KIND_OPTIONS}
@@ -205,7 +222,7 @@ export function AlertForm({ editing, onDone }: AlertFormProps) {
                 label={valueLabel(kind)}
                 id={`${ids}-value`}
                 error={errors.value?.message}
-                hint={valueHint(kind)}
+                hint={valueHint(kind, practice)}
               >
                 <NumberInput
                   value={field.value}
@@ -253,7 +270,7 @@ export function AlertForm({ editing, onDone }: AlertFormProps) {
           <Button type="submit" disabled={isSubmitting}>
             Save alert
           </Button>
-          <Button type="button" variant="secondary" onClick={onDone}>
+          <Button type="button" variant="secondary" onClick={() => onDone()}>
             Cancel
           </Button>
         </div>
