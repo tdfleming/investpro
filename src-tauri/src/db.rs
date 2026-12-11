@@ -28,6 +28,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (5, include_str!("../migrations/0005_journal.sql")),
     (6, include_str!("../migrations/0006_coach.sql")),
     (7, include_str!("../migrations/0007_reason_tag.sql")),
+    (8, include_str!("../migrations/0008_lessons.sql")),
 ];
 
 /// Unknown-order rows in these final states are pruned after this many days.
@@ -1929,6 +1930,104 @@ fn journal_order_found(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------
+// Lessons and the graduation checklist (0008_lessons.sql, N6)
+// ---------------------------------------------------------------------------------------
+
+/// Ids of the lessons marked done (any id, shipped or not).
+pub fn lessons_done(db: &Db) -> Result<Vec<String>, AppError> {
+    let conn = db.conn()?;
+    let mut stmt = conn.prepare("SELECT lesson_id FROM lesson_progress WHERE done = 1")?;
+    let ids = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ids)
+}
+
+/// Records a quiz attempt: `quiz_json` becomes these answers. A lesson once done stays done
+/// (a later wrong attempt doesn't undo it), and `completed_at` keeps the first time.
+pub fn save_lesson_attempt(
+    db: &Db,
+    lesson_id: &str,
+    passed: bool,
+    quiz_json: &str,
+    now: DateTime<Utc>,
+) -> Result<(), AppError> {
+    let conn = db.conn()?;
+    conn.execute(
+        "INSERT INTO lesson_progress (lesson_id, done, quiz_json, completed_at, updated_at)
+         VALUES (?1, ?2, ?3, CASE WHEN ?2 = 1 THEN ?4 END, ?4)
+         ON CONFLICT(lesson_id) DO UPDATE SET
+           done = MAX(done, excluded.done),
+           quiz_json = excluded.quiz_json,
+           completed_at = COALESCE(completed_at, excluded.completed_at),
+           updated_at = excluded.updated_at",
+        params![lesson_id, passed, quiz_json, ts(now)],
+    )?;
+    Ok(())
+}
+
+/// A lesson's stored answers (tests).
+#[cfg(test)]
+pub fn lesson_quiz_json(db: &Db, lesson_id: &str) -> Option<String> {
+    db.conn()
+        .expect("conn")
+        .query_row(
+            "SELECT quiz_json FROM lesson_progress WHERE lesson_id = ?1",
+            [lesson_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .expect("query")
+        .flatten()
+}
+
+/// What the graduation checklist reads from the plan, practice and journal tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraduationFacts {
+    /// A plan is accepted now.
+    pub plan_accepted: bool,
+    /// Filled practice orders: the ledger's, plus those a practice journal entry recorded as
+    /// filled (journal entries survive a practice reset). Each order counts once.
+    pub practice_fills: u32,
+    /// A practice trade with the reason `rebalancing` that filled.
+    pub practice_rebalance: bool,
+}
+
+pub fn graduation_facts(db: &Db) -> Result<GraduationFacts, AppError> {
+    let conn = db.conn()?;
+    let plan_accepted: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM plan_versions WHERE status = 'accepted')",
+        [],
+        |r| r.get(0),
+    )?;
+    let practice_fills: u32 = conn.query_row(
+        "SELECT COUNT(*) FROM (
+           SELECT id FROM paper_orders WHERE status = 'filled'
+           UNION
+           SELECT j.value FROM journal_entries, json_each(journal_entries.client_order_ids) j
+            WHERE money = 'practice' AND kind = 'trade' AND outcome = 'filled')",
+        [],
+        |r| r.get(0),
+    )?;
+    let practice_rebalance: bool = conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM journal_entries
+            WHERE money = 'practice' AND kind = 'trade' AND reason = 'rebalancing'
+              AND (outcome = 'filled'
+                   OR EXISTS (SELECT 1 FROM json_each(journal_entries.client_order_ids) j
+                               JOIN paper_orders o ON o.id = j.value
+                              WHERE o.status = 'filled')))",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(GraduationFacts {
+        plan_accepted,
+        practice_fills,
+        practice_rebalance,
+    })
+}
+
 /// `(action, outcome)` of every audit row, oldest first (tests).
 #[cfg(test)]
 pub fn audit_rows(db: &Db) -> Vec<(String, Option<String>)> {
@@ -2003,7 +2102,7 @@ mod tests {
         }
     }
 
-    const LATEST: i32 = 7;
+    const LATEST: i32 = 8;
 
     fn user_version(db: &Db) -> i32 {
         db.conn()
@@ -3195,5 +3294,194 @@ mod tests {
     #[test]
     fn timestamps_have_one_sortable_format() {
         assert_eq!(ts(t(3)), "2026-11-03T14:00:00.000Z");
+    }
+
+    /// N6-01: v7 → v8 keeps every v7 row and adds empty lesson progress.
+    #[test]
+    fn migration_8_keeps_v7_rows_and_adds_lesson_progress() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        for (_, sql) in &MIGRATIONS[..7] {
+            conn.execute_batch(sql).expect("v1..v7");
+        }
+        conn.pragma_update(None, "user_version", 7).expect("v7");
+        let db = Db(Mutex::new(conn));
+        kv_set(&db, "mode", "guided").expect("kv");
+        db.execute_batch_for_test(
+            "INSERT INTO journal_entries (id, money, kind, reason, reason_tag,
+               client_order_ids, created_at, updated_at)
+             VALUES ('j1', 'practice', 'trade', 'other', 'income', '[\"pp-1\"]',
+               '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')",
+        )
+        .expect("v7 rows");
+        assert!(
+            db.execute_batch_for_test("SELECT 1 FROM lesson_progress")
+                .is_err(),
+            "v7 has no lesson progress"
+        );
+
+        migrate(&mut db.conn().expect("conn")).expect("migrate");
+        assert_eq!(user_version(&db), LATEST);
+        assert_eq!(
+            get_journal_entry(&db, "j1")
+                .expect("get")
+                .expect("row")
+                .reason_tag
+                .as_deref(),
+            Some("income")
+        );
+        assert_eq!(kv_get(&db, "mode").expect("kv"), Some("guided".into()));
+        assert!(lessons_done(&db).expect("done").is_empty());
+        assert!(
+            db.execute_batch_for_test(
+                "INSERT INTO lesson_progress (lesson_id, done, updated_at) VALUES ('x', 2, 'a')"
+            )
+            .is_err(),
+            "done is 0 or 1"
+        );
+        migrate(&mut db.conn().expect("conn")).expect("rerun is a no-op");
+        assert_eq!(user_version(&db), LATEST);
+    }
+
+    fn lesson_row(db: &Db, id: &str) -> (i64, Option<String>, Option<String>, String) {
+        db.conn()
+            .expect("conn")
+            .query_row(
+                "SELECT done, quiz_json, completed_at, updated_at FROM lesson_progress
+                  WHERE lesson_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .expect("row")
+    }
+
+    #[test]
+    fn a_done_lesson_stays_done_and_keeps_its_first_completion() {
+        let db = Db::open_in_memory().expect("open");
+        save_lesson_attempt(&db, "index-funds", false, r#"{"q1":"a"}"#, t(1)).expect("save");
+        assert!(lessons_done(&db).expect("done").is_empty());
+        let (done, quiz, completed, _) = lesson_row(&db, "index-funds");
+        assert_eq!(
+            (done, quiz.as_deref(), completed),
+            (0, Some(r#"{"q1":"a"}"#), None)
+        );
+
+        save_lesson_attempt(&db, "index-funds", true, r#"{"q1":"b"}"#, t(2)).expect("save");
+        assert_eq!(lessons_done(&db).expect("done"), ["index-funds"]);
+        let (_, _, completed, _) = lesson_row(&db, "index-funds");
+        assert_eq!(completed, Some(ts(t(2))));
+
+        // A later wrong attempt records its answers but doesn't undo "done".
+        save_lesson_attempt(&db, "index-funds", false, r#"{"q1":"c"}"#, t(3)).expect("save");
+        save_lesson_attempt(&db, "index-funds", true, r#"{"q1":"b"}"#, t(4)).expect("save");
+        save_lesson_attempt(&db, "index-funds", false, r#"{"q1":"c"}"#, t(5)).expect("save");
+        let (done, quiz, completed, updated) = lesson_row(&db, "index-funds");
+        assert_eq!(done, 1);
+        assert_eq!(quiz.as_deref(), Some(r#"{"q1":"c"}"#));
+        assert_eq!(completed, Some(ts(t(2))), "the first completion is kept");
+        assert_eq!(updated, ts(t(5)));
+        assert_eq!(lessons_done(&db).expect("done"), ["index-funds"]);
+    }
+
+    fn paper_order(db: &Db, id: &str, status: &str) {
+        db.execute_batch_for_test(&format!(
+            "INSERT OR IGNORE INTO paper_accounts (id, starting_cash, cash, created_at, updated_at)
+               VALUES ('acc', '10000', '10000', 'a', 'a');
+             INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
+                 quantity, order_type, time_in_force, status, created_at, updated_at)
+               VALUES ('{id}', 'acc', '{{}}', 'vti', 'VTI', 'BUY', '1', 'MARKET', 'DAY',
+                 '{status}', 'a', 'a');"
+        ))
+        .expect("paper order");
+    }
+
+    fn journal_trade(db: &Db, id: &str, money: &str, reason: &str, outcome: &str, orders: &str) {
+        db.execute_batch_for_test(&format!(
+            "INSERT INTO journal_entries (id, money, kind, reason, outcome, client_order_ids,
+               created_at, updated_at)
+             VALUES ('{id}', '{money}', 'trade', '{reason}', '{outcome}', '{orders}',
+               '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')"
+        ))
+        .expect("journal trade");
+    }
+
+    #[test]
+    fn graduation_facts_start_empty() {
+        let db = Db::open_in_memory().expect("open");
+        assert_eq!(
+            graduation_facts(&db).expect("facts"),
+            GraduationFacts {
+                plan_accepted: false,
+                practice_fills: 0,
+                practice_rebalance: false,
+            }
+        );
+    }
+
+    #[test]
+    fn graduation_needs_an_accepted_plan_not_a_draft() {
+        let db = Db::open_in_memory().expect("open");
+        let draft =
+            save_plan_draft(&db, r#"{"title":"A"}"#, PlanSource::Template, t(1)).expect("draft");
+        assert!(!graduation_facts(&db).expect("facts").plan_accepted);
+        accept_plan_version(&db, draft.version, draft.created_at, t(2)).expect("accept");
+        assert!(graduation_facts(&db).expect("facts").plan_accepted);
+        // A new draft on top keeps the accepted plan.
+        save_plan_draft(&db, r#"{"title":"B"}"#, PlanSource::User, t(3)).expect("draft");
+        assert!(graduation_facts(&db).expect("facts").plan_accepted);
+    }
+
+    #[test]
+    fn graduation_counts_each_filled_practice_order_once() {
+        let db = Db::open_in_memory().expect("open");
+        paper_order(&db, "pp-1", "filled");
+        paper_order(&db, "pp-2", "open");
+        paper_order(&db, "pp-3", "cancelled");
+        paper_order(&db, "pp-4", "rejected");
+        assert_eq!(graduation_facts(&db).expect("facts").practice_fills, 1);
+        // The journal knows pp-1 too (counted once) and pp-9, from before a practice reset.
+        journal_trade(&db, "j1", "practice", "plan", "filled", r#"["pp-1"]"#);
+        journal_trade(&db, "j2", "practice", "plan", "filled", r#"["pp-9"]"#);
+        // Not filled, real money, or a note: not counted.
+        journal_trade(&db, "j3", "practice", "plan", "submitted", r#"["pp-8"]"#);
+        journal_trade(&db, "j4", "real", "plan", "filled", r#"["ip-1"]"#);
+        assert_eq!(graduation_facts(&db).expect("facts").practice_fills, 2);
+        paper_order(&db, "pp-5", "filled");
+        assert_eq!(graduation_facts(&db).expect("facts").practice_fills, 3);
+    }
+
+    #[test]
+    fn graduation_rebalance_needs_a_filled_practice_rebalancing_trade() {
+        let db = Db::open_in_memory().expect("open");
+        let rebalance = |db: &Db| graduation_facts(db).expect("facts").practice_rebalance;
+        paper_order(&db, "pp-1", "filled");
+        journal_trade(&db, "j1", "practice", "plan", "filled", r#"["pp-1"]"#);
+        journal_trade(&db, "j2", "real", "rebalancing", "filled", r#"["ip-1"]"#);
+        paper_order(&db, "pp-2", "open");
+        journal_trade(
+            &db,
+            "j3",
+            "practice",
+            "rebalancing",
+            "submitted",
+            r#"["pp-2"]"#,
+        );
+        assert!(!rebalance(&db), "wrong reason, real money, or not filled");
+        // The ledger filled it before the journal caught up.
+        db.execute_batch_for_test("UPDATE paper_orders SET status = 'filled' WHERE id = 'pp-2'")
+            .expect("fill");
+        assert!(rebalance(&db));
+
+        let db = Db::open_in_memory().expect("open");
+        // After a practice reset the ledger is empty, but the journal kept the fill.
+        journal_trade(
+            &db,
+            "j1",
+            "practice",
+            "rebalancing",
+            "filled",
+            r#"["pp-1","pp-2"]"#,
+        );
+        assert!(rebalance(&db));
     }
 }

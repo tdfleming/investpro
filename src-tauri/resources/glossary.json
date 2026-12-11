@@ -4,30 +4,35 @@
   "terms": [
     {
       "id": "stock",
+      "lessonId": "what-is-a-stock",
       "term": "Stock",
       "short": "A small piece of ownership in one company. Its price moves up and down as people buy and sell it.",
       "long": "When you buy a stock (also called a share), you own a small part of that company. If the company does well, the price may go up. If it does badly, the price may go down, sometimes a lot. Owning one company's stock ties your money to how that one company does."
     },
     {
       "id": "fund",
+      "lessonId": "index-funds",
       "term": "Fund",
       "short": "A basket that holds many investments at once. Buying one share of the fund gives you a slice of all of them.",
       "long": "A fund pools money from many people and buys a group of investments, like stocks or bonds. Each share of the fund owns a little of everything inside. A fund charges a yearly fee, taken out of the fund's value. Some funds follow an index; others are run by managers who pick investments."
     },
     {
       "id": "index-fund",
+      "lessonId": "index-funds",
       "term": "Index fund",
       "short": "A fund that follows a market index, such as the S&P 500, by holding the same companies as the index.",
       "long": "An index is a list that tracks part of the market, like the 500 large US companies in the S&P 500. An index fund simply holds what is on that list. Nobody picks favorites, so fees are usually low. Its value goes up and down with that whole part of the market."
     },
     {
       "id": "etf",
+      "lessonId": "index-funds",
       "term": "ETF",
       "short": "Exchange-traded fund: a fund you buy and sell during the day, like a stock.",
       "long": "An ETF is a fund that trades on a stock exchange. You buy and sell its shares at the market price during the trading day, just like a stock. Many ETFs are index funds. In this app, ClearStreet's data doesn't say which symbols are ETFs, so InvestPro keeps its own short list of broad funds."
     },
     {
       "id": "diversification",
+      "lessonId": "diversification",
       "term": "Diversification",
       "short": "Spreading your money across many investments, so one bad result hurts less.",
       "long": "If all your money is in one company and it has a bad year, your whole portfolio feels it. Owning many different investments spreads that risk out. A broad index fund is one simple way to diversify. Diversification lowers the damage from any one investment, but it can't stop the whole market from falling."
@@ -40,30 +45,35 @@
     },
     {
       "id": "limit-order",
+      "lessonId": "limit-vs-market-orders",
       "term": "Limit order",
       "short": "An order to buy or sell only at your price or better. It may not fill if the price never gets there.",
       "long": "With a buy limit order, you set the highest price you are willing to pay. With a sell limit order, you set the lowest price you will accept. You never pay more (or get less) than your limit. The trade-off is that the order may wait, or never fill, if the market price doesn't reach your limit."
     },
     {
       "id": "market-order",
+      "lessonId": "limit-vs-market-orders",
       "term": "Market order",
       "short": "An order to buy or sell right away at the best price available. The exact price isn't known in advance.",
       "long": "A market order usually fills almost at once. But you don't choose the price. If the price is moving fast, or few people are trading, you may pay more (or get less) than the last price you saw. A limit order gives you control over the price instead."
     },
     {
       "id": "bid",
+      "lessonId": "limit-vs-market-orders",
       "term": "Bid",
       "short": "The highest price a buyer is offering right now. It is roughly what you would get if you sold at once.",
       "long": "At any moment, buyers post the prices they are willing to pay. The highest of these is the bid. If you sell with a market order, you usually get a price close to the bid. The bid changes all day as people trade."
     },
     {
       "id": "ask",
+      "lessonId": "limit-vs-market-orders",
       "term": "Ask",
       "short": "The lowest price a seller will accept right now. It is roughly what you would pay if you bought at once.",
       "long": "Sellers post the prices they want. The lowest of these is the ask (also called the offer). If you buy with a market order, you usually pay a price close to the ask. The ask is almost always a little higher than the bid."
     },
     {
       "id": "spread",
+      "lessonId": "limit-vs-market-orders",
       "term": "Spread",
       "short": "The gap between the bid and the ask. A wide spread means buying and selling costs you more.",
       "long": "If the bid is $10.00 and the ask is $10.05, the spread is 5 cents. Buying at the ask and selling at the bid right away would lose that gap. Popular stocks and large funds usually have small spreads. Thinly traded ones can have wide spreads, and a limit order helps you control what you pay."
@@ -76,6 +86,7 @@
     },
     {
       "id": "earnings",
+      "lessonId": "earnings-day",
       "term": "Earnings",
       "short": "A company's profit over a period. Companies report it every three months, and prices often move on the news.",
       "long": "Earnings are what a company made after its costs. US public companies report results every quarter, on a date called the earnings date. The stock price can jump or drop sharply on that day, depending on how results compare with what people expected. Some investors avoid buying just before earnings because of that."
@@ -100,6 +111,7 @@
     },
     {
       "id": "unrealized",
+      "lessonId": "short-vs-long-term-gains",
       "term": "Unrealized",
       "short": "A gain or loss on paper. It becomes realized only when you sell.",
       "long": "While you still hold an investment, its gain or loss is unrealized: it can grow, shrink or flip as the price moves. When you sell, the gain or loss becomes realized and is locked in. Realized gains may be taxed; check with a tax professional about your situation."
@@ -136,18 +148,21 @@
     },
     {
       "id": "wash-sale",
+      "lessonId": "wash-sale",
       "term": "Wash sale",
       "short": "Selling at a loss and buying the same investment back within 30 days. The tax loss may not count.",
       "long": "US tax rules say that if you sell at a loss and buy the same or a very similar investment within 30 days before or after, you may not be able to claim that loss right away. The loss is added to the cost of the new shares instead. This is a tax topic; check with a tax professional about your situation."
     },
     {
       "id": "volatility",
+      "lessonId": "price-drops",
       "term": "Volatility",
       "short": "How much and how quickly a price swings up and down. Higher volatility means bigger swings both ways.",
       "long": "A volatile investment can rise or fall a lot in a short time. Single companies are usually more volatile than broad funds that hold hundreds of them. Volatility isn't good or bad by itself, but it can be hard to live with. Nobody knows where prices go next."
     },
     {
       "id": "rebalancing",
+      "lessonId": "diversification",
       "term": "Rebalancing",
       "short": "Buying or selling to bring your portfolio back to the mix your plan sets.",
       "long": "Over time, some holdings grow faster than others, so your mix drifts away from your plan. Rebalancing means trimming what has grown too big or adding to what has shrunk. Some investors check a few times a year, or when the mix drifts past a set amount. Selling can create taxable gains; check with a tax professional about your situation."
