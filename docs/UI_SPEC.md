@@ -1520,7 +1520,8 @@ the list has "Review" (`aria-label` "Review: {sentence}") → `/instrument/:id`
 `/settings` (key_expiring); `unknown_order` has none (Orders is a Pro screen).
 "Rebalance…" (as built N5-05, next to "Review", `aria-label` "Rebalance… {sentence}") is on
 the drift and cash reasons and opens `/holdings#rebalance`; it asks the coach nothing by
-itself. "Open lesson" (N6) isn't built. The mix bar has a "Now" row and a
+itself. "Open lesson" (as built N6-01, `aria-label` "Open lesson: {lesson title}") shows on a
+reason whose idea has a lesson (§10.15 as built). The mix bar has a "Now" row and a
 "Your plan" row (only with an accepted plan), each a labelled `role="img"` bar plus visible
 percent text. Holdings: CASH rows hidden; SHARE OF PORTFOLIO = `market_value / equity`
 (one decimal); "over limit" for a `COMMON_STOCK` that isn't a core fund above the plan's
@@ -1869,12 +1870,28 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   `startingCash`) + "Reset" (secondary) / "Don't reset" (ghost). The dialog's safe button
   (`cancelled_by_user`) leaves the form open with nothing shown; success closes it and
   shows "Practice account reset." (`role="status"`).
-- Not built: the "Graduate to real money" card (`learn_graduation` is a later task). No
-  order ticket here: practice orders are placed from the Guided trade flow (§10.6, N3).
+- No order ticket here: practice orders are placed from the Guided trade flow (§10.6, N3).
+  The "Graduate to real money" card is built (N6-03, below).
 - Invented copy (not above): the create-state sentence and "Start practising", the amount
   hint and error, "Started with {x}", the two card titles and empty lines, the reset lead,
   "Don't reset", "Practice account reset.", the order summary format, the Cancel label and
   the fill announcement text after "Practice order filled:".
+
+**As built (N6-03, UI):** `src/features/practice/GraduationCard.tsx` (copy in
+`src/features/learn/copy.ts` `GRADUATION_COPY`), between the tiles and the open orders, shown
+whenever the practice account exists. Reads `learn_graduation` (`['learn','graduation']`,
+read again on every `paper-update` and after a lesson is marked done). Each item: a tick when
+done (an empty circle when not), the label, a hidden "(Done)" / "(Not yet)" for screen
+readers, and Rust's `detail` under it in `--muted`. Then the note and "Switch to real money…"
+(secondary) → `mode_set_money('real')`, which raises Rust's "Use real money?" dialog; the
+safe button (`cancelled_by_user`) shows nothing, other errors show under the card, success
+stores the new mode (the `/practice` route then goes to Today). The button never waits on the
+list: it works while the list loads, after an error, and with items left (a suggestion, never
+a gate). States: skeleton rows; `ErrorState` + Retry inside the card.
+- The second item reads "Make 3 practice trades with a reason": the spec above says 5, but
+  Rust counts 3 filled practice orders (IPC.md N6 decisions), so the label follows Rust.
+- Invented copy: the lead "Some things to try with pretend money first." and the hidden
+  "Done" / "Not yet".
 
 ### 10.8 Journal (`/journal`)
 
@@ -2314,6 +2331,55 @@ section per shared version). A failed item blocks sharing.
 - Lessons are linked where the idea comes up (glossary chips, facts in step 5, health
   reasons).
 
+**As built (N6-01, UI):** `src/features/learn/` (`LearnPage`, `LessonPage`, `LessonLink`,
+`FromLesson`, `lessonTerms.ts`, `queries.ts`, `copy.ts`), replacing the two `/learn`
+placeholders (`GuidedPlaceholder` is gone; every Guided route is a real screen now). Local
+reads only (`learn_lessons`, `learn_lesson`, `learn_mark_done`); nothing here calls the coach
+by itself.
+- `/learn`: h1 "Learn", a lead, then one `Card` per topic that has lessons, in the order
+  Basics, Placing orders, Risk, Taxes basics. A row: the title (a link to the lesson), "{n} min
+  read" under it, and a "Done" badge (`gain`, check icon plus the word) when done. States:
+  skeletons; `ErrorState` + Retry; empty "No lessons yet.".
+- `/learn/:lessonId`: "All lessons" (link back), h1 = the title with the "Done" badge when
+  done, "{n} min read", the body in `RichText` (§10.12; no figures or chips), then the quiz:
+  "Check what you learned" (h2, only with questions) and one `fieldset` per question (legend
+  "{n}. {text}", native radios, so arrow keys move within a group). "Mark as done" (primary)
+  → `learn_mark_done(id, answers)` with whatever is chosen (an unanswered question is wrong,
+  Rust lists it). Wrong: the questions in `wrong` get a `--loss` border, `aria-invalid` and
+  "Needs another look." (their description), and a callout "{n} answer(s) need(s) another
+  look."; the answers stay so the user can change them. Right: callout "Lesson done.", the
+  badge, and the lesson list, the lesson and the graduation checklist are read again. A
+  failed call shows Rust's message (`role="alert"`). Loading: skeletons. Error (an unknown
+  id too; see the report on `not_found`): h1 "Learn", `ErrorState` + Retry, and the way back.
+- "Ask the coach about this lesson" (secondary, next to "Mark as done") shows only while the
+  coach is enabled in Guided mode. It opens the dock at the question box (as "Ask the coach
+  about this" does, `openCoachDock`) and asks nothing: the dock's questions carry
+  `lessonId` because `coachContext` reads it from `/learn/:lessonId`, and the dock suggests
+  "Explain this in simpler words." there. The dock's footer has the §10.13 disclaimer; the
+  lesson page itself is not a coach surface.
+- "From the lesson: {title}": under every coach answer (`Answer`, so the dock, the brief, the
+  trade note), one line per distinct `lesson` citation, using the citation's `label` (Rust's
+  `get_lesson` labels it with the lesson title). It links to the lesson when a lesson in
+  `learn_lessons` has that exact title, else it is plain text. Lessons are read only when an
+  answer has a lesson citation.
+- Lesson links ("Open lesson", `aria-label` "Open lesson: {title}", → `/learn/:id`): the
+  lesson is always the glossary's (`GlossaryTerm.lessonId`), so no lesson id is written in the
+  UI and nothing shows until a term links a lesson that is in the app. Reasons and facts map
+  to a glossary term in `lessonTerms.ts`: health reasons drift → rebalancing,
+  position_over_limit → diversification, big_move → volatility, earnings_soon → earnings
+  (Today's "Needs your attention", §10.3); facts over_limit / core_over_target →
+  diversification, earnings_soon → earnings, chasing / panic_sell → volatility,
+  wash_sale_may → wash-sale, day_trade → day-trade, shown next to the journal's "facts shown
+  at the time" (§10.8; `FactList lessonLinks`). **Not on step 5 of the trade flow**: the
+  trade's state is local to the page, so leaving it for a lesson would lose the trade.
+- Glossary chips: the Shell provides `TermLessonContext` in Guided mode, so every `Term` whose
+  entry has a `lessonId` shows "Read more" → `/learn/:lessonId` (a caller's `onReadMore`
+  still wins). Pro has no `/learn`, so no "Read more" there.
+- Invented copy: the lead "Short lessons, 3 to 5 minutes each.", "No lessons yet.", "Done",
+  "All lessons", "Check what you learned", "Checking…" (while marking), "Lesson done.",
+  "Needs another look.", "{n} answers need another look." / "1 answer needs another look."
+  (as the Pro check), "Open lesson: {title}" (the accessible name).
+
 ### 10.16 Glossary chips
 
 `Term` component: the term text with a 1 px dotted underline (`--muted`), focusable
@@ -2336,7 +2402,8 @@ the term). The `short` text sits in a `role="tooltip"` element that the term ref
 with `aria-describedby` at all times, so screen readers read the definition as the term's
 description even while it is hidden. "Read more" shows only when the entry has a
 `lessonId` and the caller passes `onReadMore`; "Ask the coach about this" only when the
-caller passes `onAskCoach` (pass it only while the coach is enabled). An id that isn't in
+caller passes `onAskCoach` (pass it only while the coach is enabled). As built (N6-01):
+`onReadMore` defaults to `TermLessonContext`, which the Shell provides in Guided mode. An id that isn't in
 the glossary, or a glossary that hasn't loaded, renders the text plainly (no tab stop).
 The 25 terms are in `src-tauri/resources/glossary.json` (draft, awaiting the user's
 review like lessons, D-N7).

@@ -1,11 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { Outlet, useNavigate } from "react-router-dom";
-import {
-  DensityContext,
-  LiveRegion,
-  TermCoachContext,
-  TermLessonContext,
-} from "../../components";
+import { DensityContext, LiveRegion, TermCoachContext, TermLessonContext } from "../../components";
 import {
   useMarketDataUpdates,
   usePaperUpdates,

@@ -11,7 +11,8 @@ import { LEARN_COPY } from "./copy";
 import { DoneMark } from "./LearnPage";
 import { useLesson, useMarkDone } from "./queries";
 
-const BACK_LINK = "inline-flex items-center text-[13px] font-medium text-accent-text hover:underline";
+const BACK_LINK =
+  "inline-flex items-center text-[13px] font-medium text-accent-text hover:underline";
 
 export function LessonPage() {
   const { lessonId = "" } = useParams();

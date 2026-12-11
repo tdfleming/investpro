@@ -159,6 +159,8 @@ describe("PracticePage", () => {
     expect(within(row).getByText("210.14")).toBeInTheDocument();
     expect(within(row).getByText("4")).toBeInTheDocument();
     expect(screen.getByText(PRACTICE_COPY.settle)).toBeInTheDocument();
+    // N6-03: the graduation card (its own tests: GraduationCard.test.tsx).
+    expect(card("Graduate to real money")).toBeInTheDocument();
     expect(unnamedControls()).toEqual([]);
   });
 
