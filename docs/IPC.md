@@ -1517,6 +1517,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
   the start and end of the month (read when the request starts; left out if ClearStreet has no
   day of it). A day is down or up from the stored `panic_sell`/`chasing` check, else from
   `priceAtTime` against the last recorded close before that New York day; otherwise unknown.
+  A close more than 5 calendar days before the day counts as unknown too (N6 review).
   Tools: `get_journal`, `get_holdings`, `get_portfolio_history`, `get_plan`.
 - `coach_thesis_revisit`: a "journal buy" is any entry with `kind: 'trade'` and side BUY for the
   instrument in the current money (real money: this account or none), whatever its outcome. The

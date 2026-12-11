@@ -37,6 +37,9 @@ pub const MSG_BEFORE_JOURNAL: &str = "There's nothing in your journal from that 
 pub const MAX_ENTRIES: usize = 60;
 /// A finished month doesn't change, but the plan, the model or a refresh can replace it.
 const KEEP_DAYS: i64 = 365;
+/// A recorded close older than this many calendar days before a trade's day says nothing
+/// about that day's move (a long weekend plus a holiday is 4).
+const CLOSE_MAX_AGE_DAYS: i64 = 5;
 
 /// The reasons in the order the trade flow offers them.
 const REASONS: [TradeReason; 8] = [
@@ -141,7 +144,7 @@ fn facts_of(row: &JournalRow) -> Vec<PretradeFact> {
 
 /// Whether the price was below (`Less`) or above (`Greater`) the last close before the trade's
 /// day. The app's own day-move checks come first; then the price at the time against the
-/// recorded closes. `None` when neither says.
+/// recorded closes. `None` when neither says, or the last close is too old to tell.
 fn day_move(
     row: &JournalRow,
     facts: &[PretradeFact],
@@ -160,7 +163,8 @@ fn day_move(
         .iter()
         .filter(|c| c.date < day)
         .max_by_key(|c| c.date)?;
-    (last.close > Decimal::ZERO).then(|| price.cmp(&last.close))
+    let recent = day - last.date <= Duration::days(CLOSE_MAX_AGE_DAYS);
+    (recent && last.close > Decimal::ZERO).then(|| price.cmp(&last.close))
 }
 
 /// Counts the habits of `rows` (one month, one kind of money).
@@ -586,5 +590,31 @@ mod tests {
         );
         assert_eq!(habits(&[], &closes), Habits::default());
         assert_eq!(traded_instruments(&rows).len(), 2);
+    }
+
+    #[test]
+    fn a_close_more_than_5_days_old_leaves_the_days_move_unknown() {
+        let closes = BTreeMap::from([(APPLE.to_owned(), vec![close("2026-11-02", 100)])]);
+        let sell = |at: &str| trade("SELL", "need_cash", at, "90", "[]");
+        let move_on = |at: &str| day_move(&sell(at), &[], &closes);
+        // 5 days after the close: still known.
+        assert_eq!(move_on("2026-11-07T15:00:00Z"), Some(Ordering::Less));
+        // 6 days after: unknown, and not counted as a down day.
+        assert_eq!(move_on("2026-11-08T15:00:00Z"), None);
+        let h = habits(&[sell("2026-11-20T15:00:00Z")], &closes);
+        assert_eq!(
+            (h.sells, h.sells_day_known, h.sells_on_down_days),
+            (1, 0, 0)
+        );
+        // The app's own check doesn't need a close.
+        let panic = [PretradeFact {
+            kind: FactKind::PanicSell,
+            level: FactLevel::Warn,
+            figures: BTreeMap::new(),
+        }];
+        assert_eq!(
+            day_move(&sell("2026-11-20T15:00:00Z"), &panic, &closes),
+            Some(Ordering::Less)
+        );
     }
 }
