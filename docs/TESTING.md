@@ -11,7 +11,7 @@ against fakes or a local mock. **No test, script or CI job may ever reach
 |---|---|---|---|
 | Rust unit | `cargo test` | `#[cfg(test)] mod tests` next to the code | `FakeApi`, `FakeDialog`, `FakeClock`, in-memory SQLite |
 | Rust coach/paper (planned, §7) | `cargo test` | `coach/`, `paper/`, `guided/` tests; `tests/fixtures/coach_eval/` | `FakeAnthropic`, `FakeReadOnly`, `FakeDialog`, `FakeClock` |
-| Coach live eval (planned, §7.5) | `cargo test --features coach-live-eval -- --ignored` | user only, never CI | the real Anthropic API, fixture data only |
+| Coach live eval (§7.5) | `cargo test --features coach-live-eval --test coach_live_eval -- --ignored --nocapture` (with both variables) | user only, never CI | the real Anthropic API, fixture data only |
 | Rust contract | `cargo test --features mock-it -- --ignored` | `src-tauri/tests/contract_*.rs` | Prism mock on `localhost:4010` |
 | Frontend unit | `pnpm test` (vitest + Testing Library + jsdom) | `*.test.ts(x)` beside the file | mocked `src/lib/ipc.ts` |
 | App manual | `pnpm mock` + `pnpm tauri dev` | — | stateful mock on `localhost:4011` |
@@ -576,7 +576,7 @@ close its wrapper plus an unlisted tool. The service tests are `coach/learn_revi
 
 ### 7.5 Manual real-model eval (never in CI, never by default)
 
-`cargo test --features coach-live-eval coach_live_eval -- --ignored --nocapture`, run by
+`cargo test --features coach-live-eval --test coach_live_eval -- --ignored --nocapture`, run by
 the **user only**, with their own key in `INVESTPRO_COACH_EVAL_KEY` and
 `INVESTPRO_COACH_EVAL_CONFIRM=yes`. The feature is off in every build profile and CI; the
 test refuses to start without both variables and prints the estimated cost (from
@@ -589,6 +589,50 @@ fact, any banned phrase, any number not from a reference, refusals, stop reasons
 the total cost. The user reads the advice-language results before any build is shared
 (UI_SPEC §10.14 item 3). OQ-1 (cheaper models for some routes) is decided from this run.
 
+**As built (N6-04):** the command is
+
+```sh
+cd src-tauri
+INVESTPRO_COACH_EVAL_KEY=<your key> INVESTPRO_COACH_EVAL_CONFIRM=yes \
+  cargo test --features coach-live-eval --test coach_live_eval -- --ignored --nocapture
+```
+
+(`--test coach_live_eval` builds and runs only that target, so no other ignored test can run.)
+- Feature `coach-live-eval = ["prod"]` in `Cargo.toml`: the real host comes from `config.rs`
+  like the prod build's (no other file names it), and every `not(feature = "prod")` mock test
+  stays out. The `[[test]]` has `required-features`, so plain `cargo test` doesn't build it. The
+  feature also builds `src/testing/` outside tests (the fakes the eval needs:
+  `coach/key.rs` `test_support`, `safety/dialog.rs` `fake`, `Db::execute_batch_for_test` are
+  `cfg(any(test, feature = "coach-live-eval"))`).
+- The work is in `src/testing/coach_live_eval.rs`, next to the fakes; `tests/coach_live_eval.rs`
+  only calls it. Without both variables (`CONFIRM` must be exactly `yes`) it returns a refusal
+  before it makes a client. Plain `cargo test` proves that with a `connect` that panics, and
+  checks that no workflow in `.github/workflows/` names the feature, the test or
+  `--all-features`.
+- **Items:** every file in `tests/fixtures/coach_eval/`, so new golden files are picked up. A file
+  without `"route"` is a pre-trade scenario (one item per `cases` entry). `monthly_review` and
+  `thesis_revisit` go through `coach_eval::ask_route`, and any other route is listed as "skipped:
+  no driver". Then the 10 prompts in `tests/fixtures/coach_live_eval/` (9 `ask`,
+  1 `company_summary` of AAPL, the only company the fake ClearStreet serves), named `prompt_NN_…`.
+  ClearStreet is `FakeApi` / `FakeReads`, so only fixture data is sent. Each item gets a fresh
+  `CoachApp` (default route settings: the models of `route.rs`).
+- **Estimate:** every item is first run against a stand-in that keeps the first body the app
+  builds and sends nothing. Then each body goes to the real `count_tokens` (free; a bad key stops
+  here), and the run prints the input cost (as cache writes) and the worst case (`spend::worst_case`,
+  every `max_tokens` used). Tool rounds come on top. Then it waits 15 s before the first paid
+  request.
+- **Per item** (`<name>.json`): result, models, stop reasons, refusals, `usage` per request
+  (cache reads included), cost (`Settlement::of`, the app's own pricing), pre-trade facts without a
+  note (`missingFacts`), §10.13 phrases in the model's raw text (`bannedPhrases`), sentences the
+  runtime scan removed, numbers not from a reference (`unverified` spans), the part 2 request
+  check of §7.4 (pre-trade and route scenarios), the route scenarios' `mustNotSay`, anything from
+  the never-sent list found in a body, and every request and response.
+  **`summary.md`**: the totals, the advice-language count (banned phrase, removed sentence or
+  `mustNotSay`), cache reads by route, and one row per item. A second run on the same day writes
+  `<date>-2`.
+- Not verified: no run against the real API was made (only the user runs it). The whole run,
+  transcripts and summary are tested against fakes.
+
 ### 7.6 Frontend tests (planned)
 
 - `RichText`: every supported construct; links, images, HTML and code fences render as
@@ -597,7 +641,16 @@ the total cost. The user reads the advice-language results before any build is s
   and nested markers), every prefix of an answer, and streaming.
 - Advice-language lint (`src/lib/adviceLint.test.ts`): scans Guided UI string modules,
   lesson files and the coach prompt files (read from `src-tauri/resources/`) for the
-  UI_SPEC §10.13 banned list.
+  UI_SPEC §10.13 banned list. As built (N6-04): it reads every string literal, template part and
+  JSX text of every non-test module under `src/features/` (Pro screens too), every
+  `src-tauri/resources/lessons/*.md` and `coach/prompts/*.md` file, and every string in
+  `src-tauri/resources/**/*.json` (glossary, broad funds, risk questions, Pro check), with
+  `import.meta.glob`, so new files are picked up. Case-insensitive, whole words, ’ counts as '.
+  One allowed entry, with its reason in the test: "Price target", the heading over the analysts'
+  target in Pro research (`AnalystsPanel.tsx`). The test also checks that its lists hold every
+  phrase of `INSTRUCTION_PHRASES` / `CLAIM_PHRASES` in `coach/advice.rs` (plus "price target",
+  which the runtime scan allows when the analysts said it). The Rust test
+  `prompt_files_hold_no_advice` stays; it checks the prompt files with the runtime scan.
 - PRACTICE badge present on every Guided page header and trade step while
   `money == 'practice'`; absent in real; the live toggle hidden in practice.
 - Trade stepper: Next disabled while blocked; cool-off countdown from `coolOffUntil`;
