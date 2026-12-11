@@ -9,8 +9,9 @@ import { DiscoverPage } from "./features/discover/DiscoverPage";
 import { HoldingsPage } from "./features/holdings/HoldingsPage";
 import { JournalPage } from "./features/journal/JournalPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
+import { LearnPage } from "./features/learn/LearnPage";
+import { LessonPage } from "./features/learn/LessonPage";
 import { MarketsPage } from "./features/markets/MarketsPage";
-import { GuidedPlaceholder } from "./features/shell/GuidedPlaceholder";
 import { useGuidedPractice, useMode } from "./features/shell/modeStore";
 import { Shell } from "./features/shell/Shell";
 import { ChainPage } from "./features/options/ChainPage";
@@ -35,7 +36,7 @@ const ComponentGallery = import.meta.env.DEV
 
 /**
  * Guided routes (UI_SPEC §10.3). Pro-only paths are not declared, so they fall through to
- * `/today`. Placeholders stand in for the screens later N-tasks build.
+ * `/today`.
  */
 function guidedShellRoutes(practice: boolean) {
   return (
@@ -47,8 +48,8 @@ function guidedShellRoutes(practice: boolean) {
       <Route path="/trade" element={<TradePage />} />
       <Route path="/trade/:instrumentId" element={<TradePage />} />
       <Route path="/journal" element={<JournalPage />} />
-      <Route path="/learn" element={<GuidedPlaceholder title="Learn" />} />
-      <Route path="/learn/:lessonId" element={<GuidedPlaceholder title="Learn" />} />
+      <Route path="/learn" element={<LearnPage />} />
+      <Route path="/learn/:lessonId" element={<LessonPage />} />
       <Route
         path="/practice"
         element={practice ? <PracticePage /> : <Navigate to="/today" replace />}

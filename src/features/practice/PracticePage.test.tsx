@@ -21,6 +21,8 @@ vi.mock("../../lib/ipc", () => ({
   paperCreateAccount: vi.fn(),
   paperResetAccount: vi.fn(),
   paperCancelOrder: vi.fn(),
+  learnGraduation: vi.fn(),
+  modeSetMoney: vi.fn(),
 }));
 
 const ACCOUNT: PaperAccount = {
@@ -83,6 +85,7 @@ function happy() {
     Promise.resolve(f.status === "open" ? [OPEN] : [OPEN, FILLED]),
   );
   vi.mocked(ipc.paperListFills).mockResolvedValue({ items: [FILL] });
+  vi.mocked(ipc.learnGraduation).mockResolvedValue({ items: [] });
 }
 
 function renderPage() {
