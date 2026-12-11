@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AlertsPage } from "./features/alerts/AlertsPage";
+import { ConsentPage } from "./features/coach/ConsentPage";
 import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
@@ -52,7 +53,7 @@ function guidedShellRoutes(practice: boolean) {
       />
       <Route path="/plan" element={<PlanPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
-      <Route path="/coach/consent" element={<GuidedPlaceholder title="Coach" />} />
+      <Route path="/coach/consent" element={<ConsentPage />} />
       <Route path="/settings/pro-check" element={<ProCheck />} />
       <Route path="/instrument/:id" element={<InstrumentPage />} />
       <Route path="/settings" element={<SettingsPage />} />

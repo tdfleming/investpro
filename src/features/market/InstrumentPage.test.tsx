@@ -20,6 +20,10 @@ vi.mock("../../lib/ipc", () => ({
   getResearch: vi.fn(() => Promise.resolve({ kind: "fundamentals", data: null })),
   getNews: vi.fn(() => Promise.resolve({ items: [] })),
   openNewsLink: vi.fn(() => Promise.resolve()),
+  // The Guided cards (their own tests: guided/*.test.tsx). Nothing here may ask the coach.
+  guidedBroadFunds: vi.fn(() => Promise.resolve([])),
+  guidedInstrumentFit: vi.fn(() => new Promise(() => {})),
+  coachStatus: vi.fn(() => Promise.reject(new Error("off"))),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({

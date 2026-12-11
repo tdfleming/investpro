@@ -1,9 +1,20 @@
-import { Fragment, memo, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { fmtMoney, fmtPct, fmtPctRaw, fmtPrice, fmtQty, fmtSignedMoney } from "../lib/format";
+import type { Citation, CitationSource, Figure } from "../lib/types";
 import { cx } from "./cx";
 import { parseRichText, type RichInline, type RichSpan } from "./richTextParser";
 
-const SOURCE_LABEL = {
+const SOURCE_LABEL: Record<CitationSource, string> = {
   positions: "Your holdings",
   balances: "Your balances",
   plan: "Your plan",
@@ -19,30 +30,12 @@ const SOURCE_LABEL = {
   glossary: "Glossary",
   portfolio_history: "Your portfolio history",
   paper: "Your practice account",
-} as const;
-
-/** IPC `CitationSource`. */
-export type RichTextSource = keyof typeof SOURCE_LABEL;
-
-/** IPC `Figure`: a value Rust took from data, never from the model's text (C-5). */
-export type RichTextFigure = {
-  value: string;
-  format: "money" | "signedMoney" | "price" | "qty" | "pct" | "pctRaw" | "date" | "text";
-  label: string;
-  source: RichTextSource;
-  asOf: string;
 };
 
-/** IPC `Citation`. */
-export type RichTextCitation = {
-  id: string;
-  source: RichTextSource;
-  label: string;
-  asOf: string;
-  instrumentId?: string;
-  /** Shown as plain text only, never a link (C-7). */
-  newsUrl?: string;
-};
+/** The IPC types (IPC.md `commands/coach.rs`), under the component's own names. */
+export type RichTextSource = CitationSource;
+export type RichTextFigure = Figure;
+export type RichTextCitation = Citation;
 
 export type RichTextProps = {
   /** Restricted markdown (UI_SPEC §10.12). Untrusted: anything else in it is literal text. */
@@ -99,6 +92,18 @@ function figureText({ value, format }: RichTextFigure): string {
   }
 }
 
+const EDGE_PX = 8;
+
+/** The right edge (px) of what can be seen around `el`: its nearest scroll box or the window. */
+function visibleRight(el: HTMLElement): number {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (getComputedStyle(p).overflowX !== "visible") {
+      return Math.min(p.getBoundingClientRect().left + p.clientWidth, window.innerWidth);
+    }
+  }
+  return window.innerWidth;
+}
+
 type TipProps = {
   tip: string;
   kind: "figure" | "citation" | "unverified";
@@ -113,6 +118,17 @@ function Tip({ tip, kind, className, children }: TipProps) {
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const open = (hovered || focused) && !dismissed;
+  const tipRef = useRef<HTMLSpanElement>(null);
+
+  // Near the right edge (the dock is narrow), move the tooltip left so it isn't cut off.
+  useLayoutEffect(() => {
+    const el = tipRef.current;
+    if (!el) return;
+    el.style.translate = "";
+    if (!open) return;
+    const over = el.getBoundingClientRect().right - (visibleRight(el) - EDGE_PX);
+    if (over > 0) el.style.translate = `-${Math.ceil(over)}px 0`;
+  }, [open, tip]);
 
   useEffect(() => {
     if (!open) return;
@@ -143,6 +159,7 @@ function Tip({ tip, kind, className, children }: TipProps) {
         {children}
       </span>
       <span
+        ref={tipRef}
         hidden={!open}
         role="tooltip"
         id={tipId}
@@ -151,6 +168,20 @@ function Tip({ tip, kind, className, children }: TipProps) {
         {tip}
       </span>
     </span>
+  );
+}
+
+/** A citation chip: "{label} · {date}", with the source in its tooltip (UI_SPEC §10.12). */
+export function CitationChip({ citation: c }: { citation: Citation }) {
+  const source = SOURCE_LABEL[c.source];
+  return (
+    <Tip
+      kind="citation"
+      tip={c.newsUrl ? `${source} · ${c.newsUrl}` : source}
+      className="cursor-help rounded-pill bg-s2 box-decoration-clone px-1.5 py-0.5 text-[11px] font-normal text-muted not-italic"
+    >
+      {`${c.label} · ${dateText(c.asOf)}`}
+    </Tip>
   );
 }
 
@@ -194,17 +225,7 @@ function renderNode(n: RichInline, key: number, refs: Refs): ReactNode {
     case "citation": {
       const c = refs.citations.get(n.id);
       if (!c) return null;
-      const source = SOURCE_LABEL[c.source];
-      return (
-        <Tip
-          key={key}
-          kind="citation"
-          tip={c.newsUrl ? `${source} · ${c.newsUrl}` : source}
-          className="cursor-help rounded-pill bg-s2 box-decoration-clone px-1.5 py-0.5 text-[11px] font-normal text-muted not-italic"
-        >
-          {`${c.label} · ${dateText(c.asOf)}`}
-        </Tip>
-      );
+      return <CitationChip key={key} citation={c} />;
     }
     case "bold":
     case "italic": {

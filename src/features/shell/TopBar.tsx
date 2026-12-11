@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import logoUrl from "../../assets/logo.svg";
+import { COACH_DOCK_ID } from "../coach/CoachDock";
+import { COACH_COPY } from "../coach/copy";
 import { SearchBox } from "../market/SearchBox";
 import { useOmniStore } from "../omni/omniStore";
 import { CancelAllButton } from "../orders/CancelAllButton";
@@ -7,30 +9,42 @@ import { AccountPicker } from "./AccountPicker";
 import { LiveToggle } from "./LiveToggle";
 import { MarketStatus } from "./MarketStatus";
 import { ModeChip, PracticeChip, RealMoneyChip } from "./ModeChips";
-import { useGuidedPractice } from "./modeStore";
+import { useGuidedPractice, useMode } from "./modeStore";
 
-/** "✦" icon button; focus comes back here when the dock closes. */
-function OmniToggle() {
+const OMNI = { dockId: "omni-dock", label: "Open Omni AI", title: "Omni AI (⌘J / Ctrl+J)" };
+const COACH = {
+  dockId: COACH_DOCK_ID,
+  label: COACH_COPY.open,
+  title: `${COACH_COPY.title} (⌘J / Ctrl+J)`,
+};
+
+/**
+ * "✦" icon button: Omni in Pro, the coach in Guided (UI_SPEC §10.9). Focus comes back here
+ * when the dock closes.
+ */
+function DockToggle() {
+  const guided = useMode() === "guided";
+  const { dockId, label, title } = guided ? COACH : OMNI;
   const open = useOmniStore((s) => s.open);
   const toggle = useOmniStore((s) => s.toggle);
   const ref = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(open);
   useEffect(() => {
-    const dock = document.getElementById("omni-dock");
+    const dock = document.getElementById(dockId);
     if (wasOpen.current && !open && (!dock || !dock.isConnected)) {
       const active = document.activeElement;
       if (active === null || active === document.body) ref.current?.focus();
     }
     wasOpen.current = open;
-  }, [open]);
+  }, [open, dockId]);
   return (
     <button
       ref={ref}
       type="button"
-      aria-label="Open Omni AI"
+      aria-label={label}
       aria-expanded={open}
-      aria-controls="omni-dock"
-      title="Omni AI (⌘J / Ctrl+J)"
+      aria-controls={dockId}
+      title={title}
       onClick={toggle}
       className={
         open
@@ -38,7 +52,9 @@ function OmniToggle() {
           : "flex h-8 w-8 items-center justify-center rounded-sm border border-line bg-s2 text-[14px] text-accent-text hover:bg-s3"
       }
     >
-      <span aria-hidden="true">✦</span>
+      <span aria-hidden="true" className={guided ? "text-coach" : undefined}>
+        ✦
+      </span>
     </button>
   );
 }
@@ -82,8 +98,8 @@ export function TopBar() {
         {/* Cancel all kill switch with the open-order count (UI_SPEC §4; Rust raises the native dialog) */}
         <CancelAllButton />
 
-        {/* Omni AI dock toggle (UI_SPEC §4, §5.8; ⌘J / Ctrl+J) */}
-        <OmniToggle />
+        {/* Omni or coach dock toggle (UI_SPEC §4, §5.8, §10.9; ⌘J / Ctrl+J) */}
+        <DockToggle />
       </div>
     </header>
   );

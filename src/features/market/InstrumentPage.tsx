@@ -12,6 +12,8 @@ import { guidedUnavailable } from "../trade/availability";
 import { InstrumentTabs } from "../research/InstrumentTabs";
 import { researchPath } from "../research/paths";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
+import { PlainEnglishCard } from "./guided/PlainEnglishCard";
+import { PlanFitCard } from "./guided/PlanFitCard";
 import { borrowLine, instrumentBadges, showsBorrowLine } from "./instrument";
 import { OpenChartButton } from "./OpenChartButton";
 import { QuoteBlock } from "./QuoteBlock";
@@ -54,11 +56,24 @@ export function InstrumentPage() {
                 symbol, but snapshots are keyed by instrument_id. */}
             <QuoteBlock instrumentId={instrument.data.id} />
           </Card>
+          <GuidedCards inst={instrument.data} />
           <Actions inst={instrument.data} />
           <InstrumentTabs instrumentId={instrument.data.id} />
         </>
       )}
     </section>
+  );
+}
+
+/** Guided mode, for what it can trade: the plain-English and plan-fit cards (UI_SPEC §10.5). */
+function GuidedCards({ inst }: { inst: Instrument }) {
+  const guided = useMode() === "guided";
+  if (!guided || guidedUnavailable(inst) !== null) return null;
+  return (
+    <>
+      <PlainEnglishCard inst={inst} />
+      <PlanFitCard instrumentId={inst.id} />
+    </>
   );
 }
 

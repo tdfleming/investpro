@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useState, type FocusEvent, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useState,
+  type FocusEvent,
+  type ReactNode,
+} from "react";
 import { learnGlossary } from "../lib/ipc";
 import { cx } from "./cx";
 
@@ -15,6 +23,15 @@ export function useGlossary() {
   });
 }
 
+/** Asks the coach about a glossary term; `term` is its display name. */
+export type AskCoachAboutTerm = (termId: string, term: string) => void;
+
+/**
+ * "Ask the coach about this" for every `Term` on screen. The Shell provides it only while the
+ * coach is enabled in Guided mode (N4-05); `null` hides the button.
+ */
+export const TermCoachContext = createContext<AskCoachAboutTerm | null>(null);
+
 export type TermProps = {
   /** Glossary id, e.g. "pe-ratio". */
   termId: string;
@@ -22,8 +39,8 @@ export type TermProps = {
   children?: ReactNode;
   /** "Read more": shown only when the term links a lesson and this is given (N6). */
   onReadMore?: (lessonId: string) => void;
-  /** "Ask the coach about this": pass only while the coach is enabled (N4). */
-  onAskCoach?: (termId: string) => void;
+  /** "Ask the coach about this": overrides `TermCoachContext`; pass only while it's enabled. */
+  onAskCoach?: AskCoachAboutTerm;
   className?: string;
 };
 
@@ -35,7 +52,15 @@ export type TermProps = {
  * nothing. An id that isn't in the glossary (or a glossary that hasn't loaded) renders the
  * text plainly.
  */
-export function Term({ termId, children, onReadMore, onAskCoach, className }: TermProps) {
+export function Term({
+  termId,
+  children,
+  onReadMore,
+  onAskCoach: onAskCoachProp,
+  className,
+}: TermProps) {
+  const shellAskCoach = useContext(TermCoachContext);
+  const onAskCoach = onAskCoachProp ?? shellAskCoach;
   const { data } = useGlossary();
   const entry = data?.find((t) => t.id === termId);
   const tipId = useId();
@@ -109,7 +134,10 @@ export function Term({ termId, children, onReadMore, onAskCoach, className }: Te
               <button
                 type="button"
                 className="text-[13px] font-medium text-accent-text hover:underline"
-                onClick={() => onAskCoach(termId)}
+                onClick={() => {
+                  setDismissed(true);
+                  onAskCoach(termId, entry.term);
+                }}
               >
                 Ask the coach about this
               </button>

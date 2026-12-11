@@ -152,7 +152,7 @@ describe("Term", () => {
     await user.click(readMore);
     expect(onReadMore).toHaveBeenCalledWith("what-is-a-fund");
     await user.click(screen.getByRole("button", { name: "Ask the coach about this" }));
-    expect(onAskCoach).toHaveBeenCalledWith("index-fund");
+    expect(onAskCoach).toHaveBeenCalledWith("index-fund", "Index fund");
   });
 
   it("has no actions when the term has no lesson and the coach is off", async () => {

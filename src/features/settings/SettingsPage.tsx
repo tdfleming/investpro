@@ -15,6 +15,7 @@ import { ABOUT_CARD_TITLE, AboutSettings } from "./AboutSettings";
 import { ACCOUNT_CARD_TITLE, AccountSettings } from "./AccountSettings";
 import { useModeStore } from "../shell/modeStore";
 import { availableUpdateKey, useAvailableUpdate } from "./availableUpdate";
+import { COACH_ANCHOR, COACH_CARD_TITLE, CoachCardBody } from "./CoachCard";
 import { MODE_ANCHOR, MODE_CARD_TITLE, ModeCardBody } from "./ModeCard";
 import { NotificationSettings } from "./NotificationSettings";
 import { POLLING_CARD_TITLE, PollingSettings } from "./PollingSettings";
@@ -35,10 +36,10 @@ export function SettingsPage() {
   );
 
   // The status-bar "Update available" notice links to /settings#updates; the top-bar mode
-  // chip to /settings#mode.
+  // chip to /settings#mode, the coach dock to /settings#coach.
   useEffect(() => {
     const anchor = location.hash.slice(1);
-    if (anchor !== UPDATES_ANCHOR && anchor !== MODE_ANCHOR) return;
+    if (![UPDATES_ANCHOR, MODE_ANCHOR, COACH_ANCHOR].includes(anchor)) return;
     const card = document.getElementById(anchor);
     card?.scrollIntoView?.({ block: "start" });
     card?.focus();
@@ -68,6 +69,11 @@ export function SettingsPage() {
       <Card title="Omni">
         <OmniAccessSetting />
       </Card>
+      {mode === "guided" && (
+        <Card title={COACH_CARD_TITLE} id={COACH_ANCHOR} tabIndex={-1}>
+          <CoachCardBody />
+        </Card>
+      )}
       <Card title={UPDATES_CARD_TITLE} id={UPDATES_ANCHOR} tabIndex={-1}>
         <UpdateSettings
           offered={offered}
