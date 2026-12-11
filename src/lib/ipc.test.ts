@@ -60,6 +60,18 @@ describe("static content wrappers (N1-05)", () => {
     await ipc.guidedBroadFunds();
     expect(invoke.mock.calls).toEqual([["learn_glossary"], ["guided_broad_funds"]]);
   });
+
+  it("guidedPlanOrder passes the request as `req` (N3-03)", async () => {
+    invoke.mockResolvedValue(null);
+    const req = {
+      instrumentId: "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
+      side: "BUY" as const,
+      amount: { dollars: "1000" },
+      reason: "core_plan" as const,
+    };
+    await ipc.guidedPlanOrder(req);
+    expect(invoke.mock.calls).toEqual([["guided_plan_order", { req }]]);
+  });
 });
 
 describe("profile and plan wrappers (N1-04)", () => {

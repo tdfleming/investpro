@@ -1046,6 +1046,40 @@ so the next call tries again. As changed by review fix M2: a run that leaves any
 file can't be parsed (unit tests parse it). The file also carries `status`/`reviewedOn` and a
 per-fund `reviewNote` for the reviewer; neither is sent to the UI.
 
+**As built (N3-03):** `guided_plan_order` (TS `guidedPlanOrder(req)`, types
+`GuidedOrderRequest`, `GuidedOrderPlan`, `PretradeFact`, `TradeReason` in `types.ts`).
+Rust: `commands/guided.rs` (`plan_order` service, pure `build_plan`, `GuidedPlanner` in
+`AppState.guided_plans`), `guided/convert.rs`, `guided/facts.rs`.
+- Outside Guided mode → `blocked` "Guided trades are only available in Guided mode." (no
+  request made). Bad input → `validation` with `details` keyed `instrumentId`, `side`,
+  `amount`, `orderType`, `timeInForce`, `limitPrice`, `reason`, `reasonNote` ("Use 280
+  characters or fewer."). `{ all: true }` on a SELL with nothing held → `validation` with
+  the N-2 text "Guided mode can't sell more than you own. You own 0 of {SYM}.".
+- Reads, all `GET`: real money → balances, positions, open orders (all required; a failure
+  is the error) and the last 30 days of executions (optional); practice → the paper account
+  (none → `blocked` "Create a practice account first."), its positions valued at a fresh
+  snapshot, open paper orders and the last 30 days of practice fills. Then the instrument, a
+  snapshot (the instrument plus any open MARKET BUY's instrument), the accepted plan
+  (defaults without one), the broad-fund list, instrument `events` (optional) and, only
+  when needed, the market-hours calendar (weekdays if it can't be read).
+- Conversion per SAFETY.md §9.2. A user `limitPrice` (LIMIT) replaces the protected
+  limit. MARKET converts and estimates at N-3's prices (BUY ask × 1.01, SELL bid) and the
+  draft carries no limit; `limitPrice` still reports the protected limit. `quantity` /
+  `{ all }` are used as given (V-4 and the N-rules check them at preview).
+- `estimatedAmount` = quantity × that price (2 dp). `cashAfter` = N-3 `cash_left` (settled
+  cash or practice cash − open BUYs at limit, or last price × 1.01 for MARKET) − cost, or +
+  proceeds for a SELL. `weightBeforePct` / `weightAfterPct` (1 dp) are **omitted** when the
+  portfolio value is unknown (≤ 0, or a practice holding has no price); the TS type marks
+  them optional.
+- `draft`: new `draftId` (uuid v7), exact symbol, `instrumentId`, `SOR`, `extendedHours:
+  false`, `source: 'ticket'`.
+- **`blocks` is always empty for now**: `guided::rules::check` (N-1…N-7) is built
+  separately and is wired in at N3 integration; until then `preview_batch` /
+  `paper_preview` are the only place the N-rules apply. `GuidedBlock.code` is a string in
+  Rust.
+- Stored in memory for 10 minutes keyed by `planId` with the money, `reason` and
+  `reasonNote` (for the journal and `guidedPlanId`); at most 200 plans (oldest dropped).
+
 The flow after `guided_plan_order`: real money → `preview_batch([plan.draft])` →
 `submit_batch(token)`; practice → `paper_preview([plan.draft])` → `paper_submit(token)`.
 The journal entry is written by Rust at submit (from `reason`, `reasonNote` and the

@@ -563,6 +563,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         mode,
         plan_health,
         paper,
+        guided_plans: Arc::new(commands::guided::GuidedPlanner::new()),
         uses_key_file,
     });
     Ok(())
@@ -717,6 +718,7 @@ pub fn run() {
             commands::updates::get_available_update,
             commands::learn::learn_glossary,
             commands::guided::guided_broad_funds,
+            commands::guided::guided_plan_order,
             commands::mode::mode_get,
             commands::mode::mode_set_pro,
             commands::mode::mode_set_guided,

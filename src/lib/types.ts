@@ -1266,6 +1266,96 @@ export type BroadFund = {
   whatItIs: string;
 };
 
+// --- Novice redesign: Guided order plan (IPC.md `commands/guided.rs`, N3-03) ---
+
+export type TradeReason =
+  | "core_plan"
+  | "long_term_belief"
+  | "rebalancing"
+  | "recommended"
+  | "going_up_fast"
+  | "need_cash"
+  | "thesis_changed"
+  | "other";
+
+/** IPC.md `GuidedOrderRequest`. Money and quantities are decimal strings. */
+export type GuidedOrderRequest = {
+  /** UUID */
+  instrumentId: string;
+  side: Side;
+  /** `all`: SELL only (the position's available quantity). */
+  amount: { dollars: string } | { quantity: string } | { all: true };
+  /** Default "LIMIT" (the protected limit). */
+  orderType?: "LIMIT" | "MARKET";
+  /** Only when the user changed "how". */
+  limitPrice?: string;
+  /** Default "DAY". */
+  timeInForce?: "DAY" | "GOOD_TILL_CANCEL";
+  reason: TradeReason;
+  /** At most 280 characters. */
+  reasonNote?: string;
+};
+
+export type PretradeFactKind =
+  | "fits_plan"
+  | "over_limit"
+  | "core_over_target"
+  | "cash_after"
+  | "earnings_soon"
+  | "chasing"
+  | "panic_sell"
+  | "wash_sale_may"
+  | "recent_trade"
+  | "day_trade"
+  | "cool_off";
+
+/** IPC.md `PretradeFact` (SAFETY.md §9.2, computed in Rust). */
+export type PretradeFact = {
+  kind: PretradeFactKind;
+  level: "ok" | "warn" | "block";
+  figures: Record<string, string>;
+};
+
+export type GuidedBlockReason =
+  | "guided_instrument"
+  | "guided_otc"
+  | "guided_order_type"
+  | "guided_market_closed"
+  | "guided_tif"
+  | "guided_strategy"
+  | "guided_extended_hours"
+  | "guided_replace"
+  | "guided_no_short"
+  | "guided_margin"
+  | "guided_cash_unknown"
+  | "guided_option"
+  | "guided_concentration_ceiling"
+  | "guided_portfolio_unknown"
+  | "guided_day_trade_limit"
+  | "guided_day_trades_unknown";
+
+/** IPC.md `GuidedOrderPlan`. */
+export type GuidedOrderPlan = {
+  /** uuid v7, kept in Rust memory for 10 minutes. */
+  planId: string;
+  /** Ready for `previewBatch` / `paperPreview` (source "ticket"). */
+  draft: OrderDraft;
+  /** The ask (BUY) or bid (SELL) used. */
+  price: string;
+  /** The protected limit (or the user's own limit). */
+  limitPrice: string;
+  quantity: string;
+  /** Cost (BUY) or proceeds (SELL). */
+  estimatedAmount: string;
+  /** Absent when the portfolio value is unknown (as built, N3-03). */
+  weightBeforePct?: string;
+  weightAfterPct?: string;
+  cashAfter: string;
+  facts: PretradeFact[];
+  /** Empty = previewable. */
+  blocks: { code: GuidedBlockReason; message: string }[];
+};
+
 // --- Novice redesign: mode (IPC.md § Novice redesign, commands/mode.rs; N1-03) ---
 
 export type Mode = "guided" | "pro";

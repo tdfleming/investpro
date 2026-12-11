@@ -60,6 +60,8 @@ import type {
   ResearchPage,
   BroadFund,
   GlossaryTerm,
+  GuidedOrderPlan,
+  GuidedOrderRequest,
 } from "./types";
 import type { ModeState, Money, ProCheckQuestions, ProCheckResult } from "./types";
 import type {
@@ -368,9 +370,16 @@ export const getAvailableUpdate = () => invoke<UpdateCheck | null>("get_availabl
 // commands/learn.rs (N1: glossary; static, shipped with the app, no API call)
 export const learnGlossary = () => invoke<GlossaryTerm[]>("learn_glossary");
 
-// commands/guided.rs (N1-05: broad funds only). Read-only.
+// commands/guided.rs (N1-05 broad funds, N3-03 order plan). Read-only.
 /** The shipped broad-fund list; Rust resolves instrument ids once per run (null = unknown). */
 export const guidedBroadFunds = () => invoke<BroadFund[]>("guided_broad_funds");
+/**
+ * Guided mode only (else `blocked`). Rust converts dollars to a quantity and the protected
+ * limit (SAFETY.md §9.2) and computes the pre-trade facts from fresh data. Sends nothing
+ * and previews nothing; the plan is kept in Rust for 10 minutes by `planId`.
+ */
+export const guidedPlanOrder = (req: GuidedOrderRequest) =>
+  invoke<GuidedOrderPlan>("guided_plan_order", { req });
 // commands/mode.rs (N1-03; SAFETY.md §9.1, N-8)
 /** Current Guided/Pro mode and Practice/Real money. */
 export const modeGet = () => invoke<ModeState>("mode_get");
