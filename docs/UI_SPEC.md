@@ -71,7 +71,8 @@ Create `src/styles/tokens.css` with exactly these variables, and import it once 
 
 Novice redesign tokens, defined in §10.1: `--practice*` (as built, N2-03: in `tokens.css`
 and the `@theme`, `bg-practice-soft` / `text-practice` / `border-practice-line` …) and
-`--coach*` (planned, N4).
+`--coach*` (as built, N4-04: the same way, `bg-coach-soft` / `text-coach` /
+`border-coach-line` …).
 
 Fonts: bundled from the `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
 packages (variable fonts, all weights), imported once in `src/main.tsx`. Vite copies the woff2
@@ -88,7 +89,7 @@ default palette anywhere (`bg-blue-500` etc. is a review failure).
 - Amber (`--live*`) is only for: live trading on, an order that opens a short, unknown
   order outcome, stale data, key expiring soon.
 - Red `--danger` is only the **Cancel all** button. Errors use `--loss*`.
-- Violet (`--practice*`, §10.1) only means **practice money**; teal (`--coach*`, planned)
+- Violet (`--practice*`, §10.1) only means **practice money**; teal (`--coach*`, §10.1)
   only marks **coach** content. Neither is used for gain/loss, live trading or errors.
 - Gain/loss is never colour alone: always a sign (`+`/`−`, use U+2212 minus) and, in
   tables and tiles, an arrow (▲/▼ or the triangle icons).
@@ -1283,7 +1284,9 @@ live trading or errors. Amber stays reserved (§1).
   (left of the live toggle). The mode chip opens `/settings#mode` (the Mode card gets
   focus). Both render nothing until `mode_get` has answered, so the Pro top bar is 0.1.2
   plus the "Pro" chip.
-- **As built (N2-03, shell part)**: the `--practice*` tokens (`--coach*` not yet; N4) with
+- **As built (N4-04, tokens)**: the `--coach*` tokens, their `@theme` colours and the
+  contrast rows and ratios above in `contrast.test.ts`. No screen uses them yet.
+- **As built (N2-03, shell part)**: the `--practice*` tokens with
   the contrast rows above in `src/styles/contrast.test.ts` (which also checks the listed
   ratios). `src/components/PracticeBadge.tsx` (`role="img"` with the `aria-label`, so screen
   readers hear the label, not "PRACTICE"; 24 px tall like the REAL MONEY chip). In the top
@@ -1516,7 +1519,7 @@ Rust's practice plan health; a holding with no quote yet is valued at cost, like
 PORTFOLIO against `paper_get_account` `equity`, names from the paper engine until the
 instrument lookups answer, age "Holdings · …" against the paper refresh (30 s). No
 practice account yet → the empty state. The brief card shows only the "Set up the coach" state and the disclaimer (neutral
-colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" uses
+colours, built before the `--coach*` tokens). "Finish your plan" uses
 `plan_get` and links to `/plan`.
 
 ### 10.4 Discover (`/discover`)
@@ -1977,6 +1980,29 @@ Input is plain text; it supports only:
 Everything else is literal text: no links (URLs are plain text), no images, no HTML, no
 code blocks, no tables. React escaping only; never `dangerouslySetInnerHTML`. While
 streaming, text is shown raw (no parsing) and re-rendered once on `done`.
+
+**As built (N4-04):** `RichText` (props `text`, `figures?`, `citations?`, `unverified?`,
+`streaming?`, `className?`; the shapes of `CoachAnswer`) over our own linear-time parser
+`src/components/richTextParser.ts`. Not used by a screen yet: the plan summary only appears
+in its edit textarea on `/plan` (§10.2), and the coach and lesson screens come later.
+- Emphasis: italic inside bold or bold inside italic, no deeper. Markers must hug their text
+  and sit at a word edge, so "2*3*4" and "5 * 3" stay as typed; runs of four or more
+  asterisks and markers without a partner are literal. Emphasis may cross a line break but
+  not a paragraph.
+- Lists: items separated only by blank lines are one list; a numbered list starts at its
+  first number; an indented item is literal. `### ` is an `<h3>`.
+- Ids are at most 128 characters; a longer or unfinished token is literal. A block left empty
+  by unknown ids isn't rendered.
+- `unverified` spans are read as UTF-16 code units (JavaScript string indexes) of `text`;
+  out-of-range spans are clamped or ignored.
+- Figures, chips and unverified spans are all focusable; the tooltip opens on hover and focus
+  and closes on Esc, like §10.16. Figures keep §2's sign rules (`pct` / `pctRaw` always show
+  a sign). A chip's tooltip is the source, plus " · {newsUrl}" as plain text for news. Dates
+  are "YYYY-MM-DD"; a figure's `asOf` timestamp adds the local "HH:MM".
+- Invented copy, the {source} names: "Your holdings", "Your balances", "Your plan", "Your
+  About you answers", "Market quote", "Company data", "News", "Earnings call transcript",
+  "Analyst ratings", "Company events", "Your journal", "Lesson", "Glossary", "Your portfolio
+  history", "Your practice account".
 
 ### 10.13 Advice-language rules (D-N2: the user and family/friends)
 
