@@ -463,7 +463,12 @@ As built (N4-02):
   app stopped: `reserved` rows become this at startup). `none`: usage but no stop reason.
 - Token counts are totals over `usage.iterations`. `request_id` stays NULL for now (the
   client doesn't return the header).
-- `coach_cache` is created empty; N4-03 fills it.
+- `coach_cache` (as built, N4-03; `coach/cache.rs`): `as_of_date` is left out of the key of
+  an answer that isn't about a day (`explain_term`, kept 30 days); the column then holds the
+  New York day it was written. For all other answers `input_hash` also covers the kind of
+  money, the account and the accepted plan version, so an answer is never served for
+  another one. `feedback` is not part of the answer: replacing a row clears it. A row that
+  can't be parsed counts as missing.
 - Migration test `migration_6_keeps_v5_rows_and_adds_the_coach_tables`.
 
 ### `0007_lessons.sql` (N6)
@@ -558,4 +563,8 @@ pub fn upsert_daily_closes(db: &Db, rows: &[DailyClose]) -> Result<usize, AppErr
 pub fn get_daily_closes(db: &Db, instrument_id: &str, from: NaiveDate,
                         to: NaiveDate) -> Result<Vec<DailyClose>, AppError>; // inclusive, oldest first
 pub fn prune_daily_closes(db: &Db, today: NaiveDate) -> Result<usize, AppError>;
+
+// 0006 (N4-03). CacheRow is in coach/cache.rs.
+pub fn get_coach_answer(db: &Db, cache_key: &str, now: DateTime<Utc>) -> Result<Option<CacheRow>, AppError>; // None once expired
+pub fn put_coach_answer(db: &Db, row: &CacheRow) -> Result<(), AppError>; // replaces, clears feedback
 ```

@@ -1380,6 +1380,35 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 `get_glossary_term`, `get_broad_funds`. Each returns a citation id and an `as_of`.
 In practice mode, `get_holdings`/`get_balances_summary` read the paper account.
 
+As built (N4-03); a route gets only the tools in its row of the route table:
+
+| Tool | Sent to Claude | `toolLabel` |
+|---|---|---|
+| `get_plan` | real or practice, version, accepted date, review period, won't-do list, target mix, limits, plan health with reasons and current mix, title and summary | your plan |
+| `get_profile_summary` | goals, time frame, experience, reaction to a drop, emergency fund, debt, risk score | your About you answers |
+| `get_holdings` | portfolio value; up to 60 holdings: symbol, instrument id, kind, shares, value, average cost, share of the portfolio, change since the last close, fund name | your holdings |
+| `get_balances_summary` | portfolio value, cash, cash share | your cash |
+| `get_quote` | symbol, name, price, previous close, day's high and low, change | the price |
+| `get_instrument` | id, symbol, name, type, broad-fund flag, tradable, fractional, country | the company |
+| `search_instruments` | up to 10: id, symbol, name, type, broad-fund flag | that name |
+| `get_fundamentals` | sector, industry, list date, market value, EPS, P/E, beta, dividend yield, 52-week range, description | company facts |
+| `get_news` | up to 8 articles: headline, publisher, text, date, symbol (not the link) | recent news |
+| `get_events` | earnings, dividends, splits | company events |
+| `get_analyst_consensus` | rating, counts, price targets | analyst ratings |
+| `get_transcript_excerpt` | up to 8,000 characters of the latest call | the earnings call |
+| `get_screener_catalog` | fields, periods, operators | the search fields |
+| `run_screener` | up to 20 matches | matching companies |
+| `get_journal` | up to 20 entries: date, symbol, bought/sold/note, reason, outcome, the user's notes | your journal |
+| `get_portfolio_history` | real money only: up to 12 end-of-day values | your portfolio history |
+| `get_daily_closes` | up to 12 closes and the change | past prices |
+| `get_lesson` | "no lessons yet" until N6 | the lesson |
+| `get_glossary_term` | the app's definition | the glossary |
+| `get_broad_funds` | the broad-fund list | broad funds |
+
+Every request also has the New York date and weekday, real or practice, the screen and its
+instrument, term or lesson id, the question as typed and up to 10 earlier turns.
+Broad funds and screener results are cited with source `fundamentals`.
+
 ### `commands/learn.rs` (N1 glossary, N6 lessons)
 | Command | Args | Returns | Notes |
 |---|---|---|---|
@@ -1419,7 +1448,7 @@ never the reverse.
 | `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
 | `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept`, and after every committed mode change (after `mode-changed`; payload `money` is the new money; as built N1 integration) | `setQueryData(['plan','health'])`. As built N1-09: `usePlanHealthUpdates` in `src/lib/events.ts` (mounted in the Shell; key `planHealthKey`), which drops a payload whose `money` isn't the mode store's current money (review fix L2; the poll path also re-checks money and account in Rust before it emits, and runs one at a time), which also invalidates `['plan','health']` on `mode-changed`; Today refetches `plan_health` once a minute for fresh figures. |
 | `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). As built N2-02: main window only; `recentFills` newest first, up to 20; the paper engine also emits `plan-health` (practice) after a fill or reset that changed it. TS: `usePaperUpdates` in `src/lib/events.ts` (keys `paperKeys`), mounted in the Shell (N2-03): also invalidates `['plan','health']` (the mix moves with every fill even when `plan-health` is not emitted) and announces each fill it has not seen that is within 60 s of `at` ("Practice order filled: Bought 4 AAPL at 210.14."), only while the current money is `practice` (with real money the caches still refresh, and those fills count as seen so they are not announced later). |
-| `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
+| `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (as built N4-03: whole sentences that passed the C-5/C-8 processing, with figures written out; shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 
 ---
 

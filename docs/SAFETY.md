@@ -914,7 +914,7 @@ The coach engine is Claude (Anthropic Messages API, user decision D-N1), in
 |---|---|
 | C-1 | **The Anthropic API key never leaves Rust** (CLAUDE.md rule 2 and S-15, extended to it). Stored in the OS keychain (service `com.investpro.app`, user `anthropic-api-key`; Linux fallback OQ-7). No command returns it or any part of it, no event carries it, it is never logged, never written to SQLite, never in a panic message. `x-api-key` is redacted in every `tracing` span (add `x-api-key` to `logging.rs`'s sensitive names; it already redacts names containing `key`) and any `sk-ant-` substring in a log line becomes `[redacted]`. `coach_set_key` validates with `GET /v1/models?limit=1` (free) and never echoes the key. |
 | C-2 | **Fixed endpoint.** Base URL fixed per build profile, never user-editable (like CLAUDE.md rule 7): prod `https://api.anthropic.com`; mock build `http://localhost:4011/coach` (TESTING.md §7). `POST /v1/messages` with headers `x-api-key`, `anthropic-version: 2026-10-21`, `content-type: application/json`, and `anthropic-beta: server-side-fallback-2026-07-01` with body `fallbacks: "default"` (on by default for Opus routes; Haiku routes send neither, since Haiku 5.5 has no server-side refusal fallback). No `temperature`/`top_p`/`top_k`, no `thinking` field, no assistant prefill, `tool_choice` omitted or `auto` (the others are a 400 on Opus 5.5). No test, script or CI job calls the real API (TESTING.md §7). |
-| C-3 | **Read-only tools only.** Coach tools take a `&dyn ReadOnlyApi` (a narrow trait exposing only `get_json` and the screener search `POST /v1/screener`, which reads), never `ClearStreetApi`. (The trait is as built in N2-01: `clearstreet/read_only.rs`, implemented by `ReadOnlyClient`, which wraps a full client privately; the coach parts of C-3 are still planned.) No tool can send, cancel, replace, instruct, change settings, change mode, or write anything except the coach's own cache and usage rows. The `coach` module can't construct a `TradingGuard` (S-1 already makes that structural). The registry is a fixed allow-list (`coach/tools.rs` `TOOL_ALLOWLIST`, IPC.md § coach tools); the tool-use loop is ours (manual), at most 6 rounds per request; an unknown tool name gets an `is_error` result. |
+| C-3 | **Read-only tools only.** Coach tools take a `&dyn ReadOnlyApi` (a narrow trait exposing only `get_json` and the screener search `POST /v1/screener`, which reads), never `ClearStreetApi`. (The trait is as built in N2-01: `clearstreet/read_only.rs`, implemented by `ReadOnlyClient`, which wraps a full client privately; the coach's tools are as built in N4-03.) No tool can send, cancel, replace, instruct, change settings, change mode, or write anything except the coach's own cache and usage rows. The `coach` module can't construct a `TradingGuard` (S-1 already makes that structural). The registry is a fixed allow-list (`coach/tools.rs` `TOOL_ALLOWLIST`, IPC.md § coach tools); the tool-use loop is ours (manual), at most 6 rounds per request; an unknown tool name gets an `is_error` result. |
 | C-4 | **Proposals are validated like Omni drafts** (`omni_action_to_drafts` pattern). The model returns proposals only through structured output (`output_config.format` JSON schema) or `strict: true` tools, never parsed from prose. Rust deserialises into typed structs (`OrderProposal`, `RebalanceProposal`, `AlertProposal`, `ScreenerProposal`, `PlanChangeProposal`): money and quantities must be JSON strings → `Decimal` (a JSON number → "Unsupported suggestion."), unknown fields dropped, instruments resolved by id, the selected account only, at most 50 orders (S-14). Then N-10. Malformed → "Unsupported suggestion." Alerts go through `save_alert` validation, screeners through `run_screener` validation, plan changes through `plan_save_draft` bounds. Nothing is applied until the user presses the card's button; orders still need preview and the native dialog. |
 | C-5 | **Numbers come from data, not model text.** Account and market figures appear only as references the model writes as `{{fig:<id>}}`, where `<id>` is a figure Rust put in the request (e.g. `weight_after:AAPL`) or a tool result returned. Rust replaces each with the value from data (`CoachAnswer.figures`); an unknown id is removed. A `$` amount or `%` in prose that isn't a reference is kept but marked (`CoachAnswer.unverified` spans) and shown in the "Not checked against your data" style (UI_SPEC §10.12). Citations use `[[c:<id>]]` with ids from this request's tool results; unknown ids are stripped. |
 | C-6 | **Facts first.** The pre-trade facts (§9.2), plan health (`plan_health`) and the "Needs your attention" list are computed in Rust and work with the coach off. The model receives them and explains them; it can't add or remove a flag. |
@@ -992,6 +992,45 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - A `coach_usage` cost that can't be read refuses requests; a saved cap that can't be read
   becomes the lowest one ($1.00).
 
+**As built (N4-03): `src-tauri/src/coach/{tools,context,prompts,answer,cache,run}.rs`.**
+- **One way in.** `run::run` takes every route from question to checked answer: cache →
+  model request → tools → model request … → answer processing → cache. It sends only
+  through the `CoachSend` trait, implemented for `Arc<CoachGate>`, so consent, key and cap
+  are checked before each request of the tool loop and each one is settled. A refusal in
+  the middle ends the run. A cached answer needs no check (nothing is sent); the command
+  decides whether to show one while the coach is off.
+- C-3: a route's request defines only its own tools (IPC.md route table), and only those
+  run. Input is checked in Rust against the tool's schema before anything is read. An
+  unknown tool, bad input or a failed read gives an `is_error` result without the API's
+  text. After the 6th round of tools the model is told to answer; another tool call ends
+  the run as "Coach unavailable". At most 20 calls run per round, and a result over 60,000
+  characters is an error. The assistant's content goes back unchanged, thinking included.
+- **One kind of money.** With practice money, holdings, cash, plan health and journal come
+  from the practice account only; with real money from the selected account only. The
+  portfolio history exists for real money only.
+- **What is sent** is limited to the consent text's list (UI_SPEC §10.10). Profit and loss
+  of a holding, and the quantity, price, amount and order ids of a journal entry, aren't on
+  it and are left out. `Scope.never_send` (account numbers and holder names, filled by the
+  caller) and the account id are cut out of notes, plan text and outside text. The question
+  itself is sent as typed.
+- C-5: an unknown reference is removed. `$` amounts, percentages and bare decimals typed by
+  the model are marked in `unverified` (UTF-16 offsets into the final text). An id keeps the
+  value the model saw when a later read returns a newer one.
+- C-7: limits per text: news 2,000 characters, transcript 8,000, company description 2,000,
+  journal note 600, plan text 1,000. `<`, `>`, `{`, `}`, `[` and `]` become round brackets
+  inside the wrapper and invisible characters are dropped, so the text can neither close
+  the wrapper nor fake a reference. Facts a route puts in the user message itself are
+  wrapped the same way (C-7 names tool results only). A news link isn't sent; it is only in
+  the citation.
+- C-8: sentences are checked as the user would read them (figures written out, emphasis,
+  hyphens, apostrophe style and invisible characters ignored). "Price target" passes only in
+  a sentence that says it is the analysts' or cites them.
+- **Streaming.** Text is held back until a sentence is complete, then processed, then
+  shown. So no raw `{{fig:…}}` / `[[c:…]]` and no banned sentence is ever on screen. Text
+  written before a tool call is streamed but isn't part of the final answer.
+- C-9: only a finished, processed answer is cached. A refused, cut-off, failed or stopped
+  one never is.
+
 ### 9.5 Required tests (C-rules)
 
 - C-1: `c1_anthropic_key_not_in_logs` (capture `tracing` during a request: no key, no
@@ -1008,21 +1047,30 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - C-3: `c3_tool_registry_is_read_only_allowlist` (registry names == `TOOL_ALLOWLIST`; each
   tool runs against a fake whose `send_json` panics), `c3_coach_never_references_trading_guard`
   (source scan of `src/coach/**/*.rs`; as built N4-01), `c3_unknown_tool_name_gets_error_result`,
-  `c3_tool_loop_stops_after_6_rounds`.
+  `c3_tool_loop_stops_after_6_rounds`. As built (N4-03): `coach/tools_tests.rs`,
+  `coach/run_tests.rs`; also `c3_coach_reads_never_write_locally` (source scan,
+  `coach/context.rs`), `practice_and_real_money_never_mix`,
+  `holdings_send_what_the_consent_screen_lists`, `the_journal_leaves_out_order_details` and
+  `no_request_ever_holds_an_identifier`.
 - C-4: `c4_proposal_number_money_field_is_unsupported`, `c4_proposal_unknown_fields_dropped`,
   `c4_proposal_other_account_refused`, `c4_rebalance_over_50_orders_refused`,
   `c4_alert_proposal_uses_save_alert_validation`, `c4_proposals_only_from_structured_output`.
 - C-5: `c5_figure_refs_replaced_from_data`, `c5_unknown_figure_ref_removed`,
-  `c5_prose_money_marked_unverified`, `c5_unknown_citation_stripped`.
+  `c5_prose_money_marked_unverified`, `c5_unknown_citation_stripped`. As built (N4-03):
+  `coach/answer.rs`; also `unverified_offsets_are_utf16_units_of_the_final_text` and
+  `streamed_text_equals_the_final_text_and_never_shows_a_raw_token`.
 - C-6: `c6_pretrade_facts_same_with_coach_off`, `c6_model_cannot_remove_a_flag`.
 - C-7: `c7_untrusted_text_wrapped_and_truncated`, `c7_injection_in_news_cannot_call_unlisted_tool`,
   `c7_system_prompt_prefix_is_byte_stable` (two requests: identical bytes up to the cache
-  breakpoint).
-- C-8: `c8_banned_phrase_sentence_replaced`, `c8_every_route_prompt_includes_guardrails`.
+  breakpoint). As built (N4-03): the first in `coach/context.rs`, the others in
+  `coach/run_tests.rs`; also `injected_text_stays_in_its_wrapper` (`coach/tools_tests.rs`)
+  and `prompt_version_pins_the_prompts_and_tools` (`coach/prompts.rs`).
+- C-8: `c8_banned_phrase_sentence_replaced`, `c8_every_route_prompt_includes_guardrails`. As
+  built (N4-03): `coach/answer.rs`, `coach/prompts.rs`; also
+  `c8_price_target_only_when_it_is_the_analysts`.
 - C-9: `c9_max_tokens_not_cached_and_message_shown`, `c9_refusal_logs_category_only`,
-  `c9_tool_use_runs_loop`, `c9_fallback_answer_labelled`. As built (N4-01, `coach/api.rs`)
-  except `c9_tool_use_runs_loop`, which needs N4-03's loop; N4-03 also adds the cache check
-  to the first one (so far: a cut-off response gives an error without any text).
+  `c9_tool_use_runs_loop`, `c9_fallback_answer_labelled`. As built: the
+  first and third in `coach/run_tests.rs` (N4-03), the others in `coach/api.rs` (N4-01).
 - C-10: `c10_no_request_before_consent`, `c10_reconsent_after_version_change`,
   `c10_cap_blocks_before_sending`, `c10_cost_from_usage_including_cache_tokens`,
   `c10_cost_uses_iterations_when_present`, `c10_opt_out_stops_requests`,
@@ -1031,7 +1079,8 @@ a connection error before that is retried at most twice (honouring `retry-after`
   `c10_parallel_requests_cannot_pass_the_cap`,
   `c10_usage_is_recorded_for_every_kind_of_result`,
   `c10_dropped_and_interrupted_requests_keep_their_reservation`,
-  `c10_large_bodies_are_counted_by_the_api_first`, `c10_the_cap_is_per_local_month` and
+  `c10_large_bodies_are_counted_by_the_api_first`, `c10_the_cap_is_per_local_month`,
+  `c10_the_cap_is_checked_before_every_request_of_the_loop` (N4-03, `coach/run_tests.rs`) and
   `c1_a_key_removed_while_being_checked_is_not_saved`.
 - Golden-set evals (TESTING.md §7.4): all 40 pre-trade scenarios pass against the fake.
 - vitest: `advice-language lint` (UI strings, lessons and prompt files contain no banned

@@ -937,6 +937,11 @@ rule 8; TESTING.md §7).
   {type:"ephemeral"}` and volatile data last; untrusted text wrapped/truncated; figure
   refs, citations, unverified spans and banned-phrase replacement post-processing; cache
   keyed as DB_SCHEMA says; C-3…C-8 tests pass.
+- **As built**: SAFETY §9.4 "As built (N4-03)" and §9.5, IPC coach tools table, DB_SCHEMA
+  `0006`, TESTING §7.1. Also `coach/run.rs` (`run`, the entry point for every route, and the
+  `CoachSend` trait), `coach/{run,tools}_tests.rs`, `testing/fake_reads.rs`. The C-4 tests
+  come with the proposals (N5) and the C-6 tests with the pre-trade review (N5). No
+  commands or screens.
 
 #### N4-04 Coach UI: consent, settings, dock, renderer
 - **Depends on**: N4-02, N4-03

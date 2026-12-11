@@ -330,8 +330,16 @@ timeout (`SCREENER_SEARCH_PATH`, `SCREENER_SEARCH_TIMEOUT`); the path is fixed. 
   `bad`. The client tests use a local socket server. `coach_mock_smoke` (ignored) runs the
   client against `pnpm mock:state`. `FakeAnthropic::requests()` counts every request, the
   free ones included (N4-02). Log tests use `logging::test_support::capture`.
-- Prompt-prefix test helper (N4-03): `assert_prefix_stable(req_a, req_b)` compares the serialised
-  `tools` + `system` bytes (C-7 `c7_system_prompt_prefix_is_byte_stable`).
+- Prompt-prefix test helper (as built N4-03, `coach/run_tests.rs`):
+  `assert_prefix_stable(req_a, req_b)` compares the serialised `tools` + `system` bytes (C-7
+  `c7_system_prompt_prefix_is_byte_stable`).
+- **As built (N4-03):** `testing/fake_reads.rs` has `FakeReads`, a `ReadOnlyApi` that answers
+  the tools' reads from fixtures and panics on anything else, and `local_db()` with a plan,
+  practice account and journal. Its `SECRETS` (account number, holder, ids) must never be in
+  a request. `Reply::content` scripts raw content blocks. The run tests use a real
+  `CoachGate` over `FakeAnthropic`. `prompt_version_pins_the_prompts_and_tools` fails when
+  a prompt or tool definition changes: raise `PROMPT_VERSION`, then update the hash.
+  `coach_run_mock_smoke` (ignored) does a whole run against `pnpm mock:state`.
 - `cache_read_input_tokens` check: a FakeAnthropic test sends two requests with the same
   prefix and asserts the spend calculation uses the cache-read price for the scripted
   cache tokens; the manual eval (§7.5) prints real `usage.cache_read_input_tokens` to
