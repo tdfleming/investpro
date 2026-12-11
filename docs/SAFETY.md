@@ -419,7 +419,8 @@ two such orders. Simulated timeout against the stateful mock.
 **Status: planned (N-phases).** Nothing in this section is built yet except the §9.1
 plan bounds and broad-fund matching used by plan health (as built in N1-04, noted below)
 and the pure N-rules function `guided::rules::check` (as built in N3-01, noted in §9.2; not
-yet called by the gate or the paper engine, which is N3-02); tasks are in
+yet called by the gate or the paper engine, which is N3-02), and the Guided trade conversion
+and pre-trade facts (as built in N3-03, noted below); tasks are in
 `TASKS.md` § Novice redesign and the rationale in `NOVICE_REDESIGN.md`. When built, it is
 enforced in Rust like §1–§8. **Every S-rule still applies to every real-money order in
 every mode**: Guided mode adds blocks and pauses on top of the existing gate; it never
@@ -575,6 +576,26 @@ down 5 % or more ("panic"), wash-sale "may" notes (a SELL at a loss of something
 the last 30 days; a BUY of something sold in the last 30 days, from executions and the
 journal), and day trades (N-7). The model only explains these facts.
 
+As built (N3-03): conversion in `guided/convert.rs` (`reference_price`, `protected_limit`,
+`tick_size`, `quantity_for_dollars`; every step through `crate::checked`, an overflow is
+`validation` "That amount is too large."). A tick-rule band covers `[start, end)` and is
+looked up at the unrounded collared price; a SELL that would fall below 0.01 is 0.01 on
+its band's tick. A MARKET order converts at N-3's estimate price (ask × 1.01 / bid), so
+its estimate stays within the dollars. Facts in `guided/facts.rs` (`compute`, pure), kinds
+and levels: `fits_plan` (ok), `over_limit` (warn above `positionLimitPct`, `block` above
+`hardCeilingPct`, BUY of a company), `core_over_target` (warn, BUY of a core fund past
+`corePct + 10`; never without an accepted plan), `cash_after` (ok; `block` when a BUY
+would leave it below zero), `cool_off` (warn, order > `coolOffOverPct` of the portfolio),
+`earnings_soon` (warn, an earnings date from today to the 3rd trading day after, market
+calendar with a weekday fallback), `chasing` (warn, BUY, `change_percent` ≥ 10; computed
+from `previous_close` when the snapshot has none), `panic_sell` (warn, SELL at a loss,
+`change_percent` ≤ −5), `wash_sale_may` (warn), `recent_trade` (ok, last trade of the
+instrument in 30 days), `day_trade` (warn; `block` when N-7 applies, i.e. a real margin
+account under 25,000, and 3 or more day trades are already in the last 5 trading days).
+A day trade is counted once per instrument and New York day with both a buy and a sell.
+The journal doesn't exist yet (N3-04), so the 30-day notes use executions (real) or
+practice fills only. Facts are informational; `blocks` comes from the N-rules.
+
 ### 9.3 Required tests (N-rules)
 
 Rust unit tests (`guided/rules.rs`, `safety/preview.rs`, `paper/`, `mode.rs`; FakeApi,
@@ -684,6 +705,17 @@ paper engine are N3-02's: `n1_guided_refuses_preview_replace`,
   `guided_amount_below_one_share_is_validation`.
 - Facts: `facts_chasing_flag_at_10_percent`, `facts_panic_flag_loss_on_down_5_day`,
   `facts_earnings_within_3_trading_days`, `facts_wash_sale_may_note_both_directions`.
+  As built (N3-03): the conversion tests are in `guided/convert.rs` (plus
+  `guided_reference_price_needs_a_live_quote`, `guided_conversion_overflow_is_an_error_not_a_panic`),
+  the facts tests in `guided/facts.rs` (plus `facts_plan_fit_over_limit_and_core`,
+  `facts_cash_after_and_cool_off`, `facts_day_trade_warns_and_blocks_like_n7`,
+  `facts_serialize_as_ipc`, `facts_overflow_is_an_error_not_a_panic`), and the command's in
+  `commands/guided/tests.rs`: `guided_plan_buy_dollars_is_a_protected_limit_day_sor_draft`,
+  `guided_plan_fractional_market_buy_and_user_limit`, `guided_plan_sell_everything_and_validation`,
+  `guided_plan_cash_after_counts_open_buys_and_unknown_equity_has_no_weights`,
+  `guided_plans_are_kept_ten_minutes`, `guided_plan_order_reads_only_and_sends_nothing`
+  (FakeApi records only GETs: no preview, submit or mutation),
+  `guided_plan_order_is_guided_only_and_practice_needs_an_account`.
 
 ### 9.4 Coach rules (C-rules)
 
