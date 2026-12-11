@@ -593,9 +593,14 @@ the total cost. The user reads the advice-language results before any build is s
 
 ```sh
 cd src-tauri
-INVESTPRO_COACH_EVAL_KEY=<your key> INVESTPRO_COACH_EVAL_CONFIRM=yes \
+read -s INVESTPRO_COACH_EVAL_KEY && export INVESTPRO_COACH_EVAL_KEY   # paste the key, press Enter
+INVESTPRO_COACH_EVAL_CONFIRM=yes \
   cargo test --features coach-live-eval --test coach_live_eval -- --ignored --nocapture
+unset INVESTPRO_COACH_EVAL_KEY
 ```
+
+`read -s` keeps the key off the screen and out of the shell history; never type it on the
+command line itself.
 
 (`--test coach_live_eval` builds and runs only that target, so no other ignored test can run.)
 - Feature `coach-live-eval = ["prod"]` in `Cargo.toml`: the real host comes from `config.rs`

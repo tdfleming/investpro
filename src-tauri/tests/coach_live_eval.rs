@@ -3,9 +3,13 @@
 //!
 //! ```text
 //! cd src-tauri
-//! INVESTPRO_COACH_EVAL_KEY=<your key> INVESTPRO_COACH_EVAL_CONFIRM=yes \
+//! read -s INVESTPRO_COACH_EVAL_KEY && export INVESTPRO_COACH_EVAL_KEY
+//! INVESTPRO_COACH_EVAL_CONFIRM=yes \
 //!   cargo test --features coach-live-eval --test coach_live_eval -- --ignored --nocapture
+//! unset INVESTPRO_COACH_EVAL_KEY
 //! ```
+//!
+//! `read -s` keeps the key out of the shell history; never type it on the command line.
 //!
 //! Without both variables it stops before it builds a client, and sends nothing. The work
 //! happens in `src/testing/coach_live_eval.rs`, next to the fakes.

@@ -17,9 +17,14 @@ already shared.
 
    ```sh
    cd src-tauri
-   INVESTPRO_COACH_EVAL_KEY=<your Anthropic key> INVESTPRO_COACH_EVAL_CONFIRM=yes \
+   read -s INVESTPRO_COACH_EVAL_KEY && export INVESTPRO_COACH_EVAL_KEY   # paste your Anthropic key, press Enter
+   INVESTPRO_COACH_EVAL_CONFIRM=yes \
      cargo test --features coach-live-eval --test coach_live_eval -- --ignored --nocapture
+   unset INVESTPRO_COACH_EVAL_KEY
    ```
+
+   `read -s` keeps the key off the screen and out of the shell history; never type it on the
+   command line itself.
 
    It prints the estimated cost first and waits 15 s (Ctrl-C stops it, and nothing has been
    paid yet). Then it writes `docs/notes/coach-eval/<date>/` (gitignored): `summary.md` and one
