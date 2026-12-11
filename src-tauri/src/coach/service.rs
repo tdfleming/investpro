@@ -391,22 +391,27 @@ impl CoachService {
         })
         .await
         .map_err(AppError::from)??;
-        let of = |plan| CoachProposal::PlanChange {
+        let of = |plan, coach_error| CoachProposal::PlanChange {
             proposal_id: proposals::new_id(),
             changes: plan_draft::changes(accepted.as_ref(), &plan),
             plan,
+            coach_error,
         };
+        if let Err(e) = self.gate.ensure_on().await {
+            // Off is no failure: the template is the plan without the coach.
+            let off = e.message == MSG_COACH_OFF;
+            return Ok(of(template, (!off).then_some(e)));
+        }
         let drafted = async {
-            self.gate.ensure_on().await?;
             let settings = self.gate.route_settings(CoachRoute::PlanDraft);
             let (ticket, summary, json) = self.once_json(plan_draft::request(settings)).await?;
-            self.propose(ticket, of(plan_draft::plan(&json, &summary)?), None)
+            self.propose(ticket, of(plan_draft::plan(&json, &summary)?, None), None)
         };
         match drafted.await {
             Ok(proposal) => Ok(proposal),
             Err(e) => {
                 tracing::info!(kind = ?e.kind, "no plan from the coach; using the template");
-                Ok(of(template))
+                Ok(of(template, Some(e)))
             }
         }
     }

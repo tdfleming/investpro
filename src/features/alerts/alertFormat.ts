@@ -11,6 +11,14 @@ export const KIND_LABEL: Record<AlertKind, string> = {
   position_pnl_below: "Position P&L below",
 };
 
+/** Invented: P&L alerts read the real account's positions, even while trading practice money. */
+export const PNL_REAL_ACCOUNT =
+  "P&L alerts watch your real account's holdings, not your practice money.";
+
+export function isPnlKind(kind: AlertKind): boolean {
+  return kind === "position_pnl_above" || kind === "position_pnl_below";
+}
+
 /** The SYMBOL column: the exact symbol, or "Portfolio" for a portfolio-wide P&L rule. */
 export function subjectText(rule: Pick<AlertRule, "symbol" | "instrumentId">): string {
   return rule.symbol ?? rule.instrumentId ?? "Portfolio";

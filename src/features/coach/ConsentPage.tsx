@@ -208,6 +208,14 @@ function TurnOnForm({
             <KeyFields form={keyForm} disabled={busy} />
           )}
           <LimitField value={limit} onChange={setLimit} error={limitError} disabled={busy} />
+          <div className="flex flex-col gap-1 text-[13px] text-text-2" data-testid="auto-answers">
+            <p id="auto-answers-title">{COACH_COPY.autoAnswersTitle}</p>
+            <ul aria-labelledby="auto-answers-title" className="list-disc pl-5">
+              {COACH_COPY.autoAnswers.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
           {error && (
             <p role="alert" className="text-[13px] text-loss-text">
               {error}

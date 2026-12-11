@@ -73,10 +73,12 @@ export function usePlanStart(): PlanStart {
   let coachDraft: CoachDraftState | null = null;
   if (draft) coachDraft = { state: "ready", use: () => setChoice("coach") };
   else if (coach.isFetching) coachDraft = { state: "drafting" };
-  else if (coach.isError) {
+  else if (coach.isError || coach.data?.coachError) {
+    // Rust answers with the starter plan and `coachError` when the coach is on but couldn't
+    // draft one (failed, over its limit, or nothing usable); a rejected call is rarer.
     coachDraft = {
       state: "failed",
-      error: toAppError(coach.error),
+      error: coach.data?.coachError ?? toAppError(coach.error),
       retry: () => {
         // The form is open by now: keep it, and offer the draft when it comes.
         setChoice("template");

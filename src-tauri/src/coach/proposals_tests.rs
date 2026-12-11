@@ -25,7 +25,9 @@ fn fake(replies: impl IntoIterator<Item = Reply>) -> Arc<FakeAnthropic> {
 async fn app(anthropic: Arc<FakeAnthropic>, money: Money) -> CoachApp {
     let app = CoachApp::new(anthropic, money).await;
     let path = format!("/v1/instruments/{XLE_ID}");
-    app.reads.set(&path, instrument("XLE", XLE_ID));
+    let mut xle = instrument("XLE", XLE_ID);
+    xle["name"] = json!("Energy Select Sector SPDR Fund");
+    app.reads.set(&path, xle);
     app
 }
 
@@ -58,7 +60,8 @@ async fn a_rebalance_is_shown_in_clearstreets_names_and_our_words() {
         wire,
         json!({
             "kind": "rebalance", "proposalId": proposal.id(),
-            "lines": ["SELL 5 AAPL", "BUY 3.5 XLE"],
+            // L2: ClearStreet's name with the ticker, so a wrong company shows.
+            "lines": ["SELL 5 AAPL · Apple Inc.", "BUY 3.5 XLE · Energy Select Sector SPDR Fund"],
             "explanation": "This would sell some of $8,404.80."
         })
     );
@@ -300,7 +303,8 @@ async fn an_alert_is_proposed_and_not_saved() {
     assert_eq!(
         serde_json::to_value(&proposal).expect("json"),
         json!({
-            "kind": "alert", "proposalId": proposal.id(),
+            // L2: ClearStreet's name, so a wrong company shows.
+            "kind": "alert", "proposalId": proposal.id(), "name": "Apple Inc.",
             "rule": { "instrumentId": APPLE, "symbol": "AAPL", "kind": "price_below",
                 "value": "180", "repeat": "once" },
             "explanation": "This tells you when Apple is below the price you typed."
@@ -402,6 +406,16 @@ fn drafted(p: CoachProposal) -> (PlanInput, Vec<String>) {
     }
 }
 
+/// M3: the template, and why the coach gave none (`None`: the coach is off).
+fn fallback(p: CoachProposal) -> (PlanInput, Option<AppError>) {
+    match p {
+        CoachProposal::PlanChange {
+            plan, coach_error, ..
+        } => (plan, coach_error),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_plan_draft_comes_from_the_coach_and_saves_nothing() {
     let anthropic = fake([
@@ -410,7 +424,10 @@ async fn a_plan_draft_comes_from_the_coach_and_saves_nothing() {
     ]);
     let app = app(anthropic, Money::Practice).await;
     let before = plan::get_plans(&app.db).expect("plans");
-    let (plan, changes) = drafted(app.service.plan_draft().await.expect("draft"));
+    let proposal = app.service.plan_draft().await.expect("draft");
+    let wire = serde_json::to_value(&proposal).expect("json");
+    assert!(wire.get("coachError").is_none(), "{wire}");
+    let (plan, changes) = drafted(proposal);
     assert_eq!(plan.source, PlanInputSource::Coach);
     assert_eq!(plan.title, "A calm plan");
     assert_eq!(plan.target_mix.core_pct, "85");
@@ -438,25 +455,25 @@ async fn a_plan_draft_falls_back_to_the_template() {
     )
     .await;
     let template = plan::template(&app.db).expect("template");
+    // M3: when the coach is on, the user is told it couldn't draft one.
     for _ in 0..5 {
-        let (plan, _) = drafted(app.service.plan_draft().await.expect("a plan"));
+        let (plan, error) = fallback(app.service.plan_draft().await.expect("a plan"));
         assert_eq!(plan, template);
+        assert!(error.is_some(), "the coach failed");
     }
     app.spend_all();
-    assert_eq!(
-        drafted(app.service.plan_draft().await.expect("cap")).0,
-        template
-    );
+    let (plan, error) = fallback(app.service.plan_draft().await.expect("cap"));
+    assert_eq!(plan, template);
+    assert!(error.is_some(), "over the cap");
     app.session.forget().expect("forget");
-    assert_eq!(
-        drafted(app.service.plan_draft().await.expect("no session")).0,
-        template
-    );
+    let (plan, error) = fallback(app.service.plan_draft().await.expect("no session"));
+    assert_eq!(plan, template);
+    assert!(error.is_some(), "not connected");
     app.service.opt_out().await.expect("off");
-    assert_eq!(
-        drafted(app.service.plan_draft().await.expect("off")).0,
-        template
-    );
+    let proposal = app.service.plan_draft().await.expect("off");
+    let wire = serde_json::to_value(&proposal).expect("json");
+    assert!(wire.get("coachError").is_none(), "{wire}");
+    assert_eq!(fallback(proposal), (template, None), "off is no failure");
 
     app.db
         .execute_batch_for_test("DELETE FROM investor_profile")

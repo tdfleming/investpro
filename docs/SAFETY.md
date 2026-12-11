@@ -889,7 +889,16 @@ mode: `gate_starts_guided_and_follows_mode` (`safety/money.rs`),
 - N-10: `n10_coach_order_proposal_blocked_draft_not_added`,
   `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`. As built
   (N5-05): the first two in `commands/rebalance_tests.rs`, the last in
-  `coach/service_tests.rs` (all seven triggers that also end a conversation).
+  `coach/service_tests.rs` (all seven triggers that also end a conversation). Review fixes,
+  `commands/rebalance_tests.rs`: `m1_an_instrument_with_an_open_order_is_not_added`,
+  `m1_open_orders_count_in_the_mix`, `m1_an_unreadable_open_order_list_is_an_error`,
+  `m1_an_open_order_placed_since_the_drafts_blocks_the_preview`,
+  `m1_practice_open_orders_count_too`,
+  `l1_a_buy_of_something_not_held_and_not_a_broad_fund_is_not_added`,
+  `m2_each_draft_comes_with_its_facts_and_name`,
+  `l3_a_sent_rebalance_cant_be_drafted_or_previewed_again`,
+  `l3_a_refusal_before_sending_does_not_mark`,
+  `l3_a_placed_practice_rebalance_cant_be_previewed_again`.
 - Conversion: `guided_dollars_to_whole_shares_rounds_down`,
   `guided_dollars_to_fractional_four_places`, `guided_protected_limit_collar_and_tick`,
   `guided_amount_below_one_share_is_validation`.
@@ -1134,7 +1143,27 @@ a connection error before that is retried at most twice (honouring `retry-after`
   to your plan." (the mix moves away from the target; trimming a company above its own limit
   is always allowed) and "This would put {SYM} above your limit of {n}% for one company." (the
   user may go above it after an acknowledgment, N-5; the coach doesn't suggest it).
+- **Open orders (review fix M1).** Open orders (real, or the practice ledger's) count in the mix
+  as if they had filled: every BUY, and LIMIT and MARKET SELLs (a stop may never trigger), at
+  the limit price, else the last price (×100 for an OSI symbol). An order for an instrument
+  that already has an open order is "Not added": "You already have an open order for {SYM}.
+  Wait until it fills, or cancel it first.". An open-order read that fails is an error, never
+  "none". Open orders aren't sent to the coach (the consent text doesn't list them).
+- **Only more of what is held, or a broad fund (L1).** A buy of anything else is "Not added":
+  "You don't own {SYM}, and it isn't on the broad-fund list. A rebalance only buys those.".
+- **Facts (M2).** Each draft carries the facts `guided_plan_order` would compute, with the
+  earnings date and the batch's earlier buys (cash, broad-fund share). They come back with the
+  drafts by draft id and the review shows them per order; the journal records the same ones.
 - **Preview.** `preview_batch` and `paper_preview` check everything again, as for any batch.
+  For a proposal they first check its plan part again from fresh reads: open orders (one
+  placed since the drafts were made blocks), the not-held rule and the plan's direction
+  ("{SYM}: This trade wouldn't bring you closer to your plan.").
+- **Sent once (L3).** Right before the request, the gate marks the proposal used (also the
+  practice engine). The mark is taken back only when nothing left the app: every order
+  `NOT_SENT`, or the journal, audit or `pending_send` row couldn't be written. A declined
+  dialog never marks. After that, drafts and previews of it → `validation` "These orders may
+  already have been sent. Check your holdings, then ask the coach again.". A one-trade plan has
+  a mark of its own that nothing reads, so single orders behave as before.
 - **Journal.** One entry per order, written together after the dialog and before the request.
   If one can't be written, none is and nothing is sent. Orders refused at preview get none.
   Each entry then gets its own order's outcome.

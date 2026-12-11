@@ -18,8 +18,9 @@ import {
   type AlertRuleInput,
 } from "../../lib/types";
 import { SearchBox } from "../market/SearchBox";
+import { useModeStore } from "../shell/modeStore";
 import { useSessionStore } from "../shell/sessionStore";
-import { KIND_LABEL } from "./alertFormat";
+import { KIND_LABEL, PNL_REAL_ACCOUNT } from "./alertFormat";
 import { useSaveAlert } from "./queries";
 import {
   ALERT_KINDS,
@@ -49,12 +50,12 @@ function valueLabel(kind: AlertKind): string {
   return "P&L ($)";
 }
 
-function valueHint(kind: AlertKind): string {
+function valueHint(kind: AlertKind, practice: boolean): string {
   if (kind === "pct_move")
     return "Fires when the move from the previous close reaches this, up or down.";
   if (isMarketKind(kind))
     return "Compared with the last ClearStreet trade price, or the quote midpoint when there's no trade.";
-  return PNL_HINT;
+  return practice ? `${PNL_REAL_ACCOUNT} ${PNL_HINT}` : PNL_HINT;
 }
 
 export type AlertFormProps = {
@@ -72,6 +73,7 @@ export function AlertForm({ editing, suggested, narrow = false, onDone }: AlertF
   const ids = useId();
   const save = useSaveAlert();
   const session = useSessionStore((s) => s.session);
+  const practice = useModeStore((s) => s.state?.money === "practice");
   const accountId = session?.state === "connected" ? session.selectedAccountId : undefined;
 
   const form = useForm<AlertFormValues>({
@@ -220,7 +222,7 @@ export function AlertForm({ editing, suggested, narrow = false, onDone }: AlertF
                 label={valueLabel(kind)}
                 id={`${ids}-value`}
                 error={errors.value?.message}
-                hint={valueHint(kind)}
+                hint={valueHint(kind, practice)}
               >
                 <NumberInput
                   value={field.value}

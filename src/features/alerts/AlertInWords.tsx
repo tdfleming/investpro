@@ -13,7 +13,8 @@ import { COACH_COPY } from "../coach/copy";
 import { createSuggestion } from "../coach/suggestion";
 import { SuggestionCard } from "../coach/SuggestionCard";
 import { AlertForm } from "./AlertForm";
-import { conditionText, repeatText, subjectText } from "./alertFormat";
+import { useModeStore } from "../shell/modeStore";
+import { conditionText, isPnlKind, PNL_REAL_ACCOUNT, repeatText, subjectText } from "./alertFormat";
 import { YourAlerts } from "./YourAlerts";
 
 export const ALERT_COPY = {
@@ -36,6 +37,7 @@ export function AlertInWords() {
   const { asking, proposal, error } = alertSuggestion.useStore();
   const [reviewing, setReviewing] = useState<string | null>(null);
   const [saved, setSaved] = useState<AlertRule | null>(null);
+  const practice = useModeStore((s) => s.state?.money === "practice");
 
   const box = useRef<HTMLDivElement>(null);
 
@@ -93,7 +95,16 @@ export function AlertInWords() {
             <p className="font-num text-[13px] whitespace-pre-wrap text-text">
               {ruleText(proposal.rule)}
             </p>
+            {/* ClearStreet's name, so a wrong company is easy to notice. */}
+            {proposal.name !== proposal.rule.symbol && (
+              <p className="text-[13px] text-text-2" data-testid="instrument-name">
+                {proposal.name}
+              </p>
+            )}
             <p className="text-[14px] text-text-2">{proposal.explanation}</p>
+            {practice && isPnlKind(proposal.rule.kind) && (
+              <p className="text-[13px] text-live">{PNL_REAL_ACCOUNT}</p>
+            )}
           </SuggestionCard>
         )
       )}

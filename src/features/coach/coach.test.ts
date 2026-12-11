@@ -62,7 +62,11 @@ describe("advice-language rules (UI_SPEC §10.13)", () => {
   it("no coach string uses a banned phrase or an emoji", () => {
     const text = [COACH_COPY, FIT_COPY, DISCOVER_COPY, HOLDINGS_COPY, ALERT_COPY].flatMap((copy) =>
       Object.values(copy).map((v) =>
-        typeof v === "string" ? v : String((v as (...a: unknown[]) => unknown)("1", "x")),
+        typeof v === "string"
+          ? v
+          : Array.isArray(v)
+            ? v.join(" ")
+            : String((v as (...a: unknown[]) => unknown)("1", "x")),
       ),
     );
     text.push(...Object.values(SUGGESTED).flat(), ...ROUTES.map((r) => r.label));

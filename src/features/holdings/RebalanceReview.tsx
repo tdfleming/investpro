@@ -3,7 +3,8 @@
 // the proposal id, and the native dialogs, the cool-off and the N-rules are Rust's.
 import { useEffect, useRef } from "react";
 import { Badge, Button, Callout, Card, PracticeBadge } from "../../components";
-import type { OrderDraft, PreviewEntry, PreviewResult } from "../../lib/types";
+import type { OrderDraft, PretradeFact, PreviewEntry, PreviewResult } from "../../lib/types";
+import { FactList } from "../trade/FactList";
 import { TRADE_COPY } from "../trade/copy";
 import { ReviewControls } from "../trade/ReviewControls";
 import {
@@ -16,7 +17,24 @@ import {
 import { HOLDINGS_COPY } from "./copy";
 import { useRebalanceStore, type Review } from "./rebalanceStore";
 
-function Row({ entry, draft }: { entry: PreviewEntry; draft: OrderDraft | undefined }) {
+/** "Apple Inc. (AAPL)" for the fact sentences; the ticker alone when there is no name. */
+function factName(symbol: string, name: string | undefined): string {
+  return name && name !== symbol ? `${name} (${symbol})` : symbol;
+}
+
+function Row({
+  entry,
+  draft,
+  name,
+  facts,
+}: {
+  entry: PreviewEntry;
+  draft: OrderDraft | undefined;
+  /** ClearStreet's name, so a wrong company is easy to notice (L2). */
+  name: string | undefined;
+  /** What the journal will record as shown (M2). */
+  facts: readonly PretradeFact[] | undefined;
+}) {
   return (
     <li className="flex items-start gap-3 py-2" data-testid="preview-row">
       {entry.ok ? <Badge tone="gain">READY</Badge> : <Badge tone="loss">REJECTED</Badge>}
@@ -25,6 +43,11 @@ function Row({ entry, draft }: { entry: PreviewEntry; draft: OrderDraft | undefi
         <span className="font-num text-[13px] whitespace-pre text-text tabular-nums">
           {entry.summary}
         </span>
+        {name && name !== draft?.symbol && (
+          <span className="text-[12px] text-text-2" data-testid="instrument-name">
+            {name}
+          </span>
+        )}
         {entry.ok ? (
           <>
             {draft && (
@@ -37,6 +60,15 @@ function Row({ entry, draft }: { entry: PreviewEntry; draft: OrderDraft | undefi
                 {w.description}
               </span>
             ))}
+            {draft && facts && facts.length > 0 && (
+              <div className="pt-1">
+                <FactList
+                  facts={facts}
+                  name={factName(draft.symbol, name)}
+                  label={HOLDINGS_COPY.factsFor(draft.symbol)}
+                />
+              </div>
+            )}
           </>
         ) : (
           <span className="text-[12px] text-loss-text">{entry.errorMessage}</span>
@@ -46,9 +78,22 @@ function Row({ entry, draft }: { entry: PreviewEntry; draft: OrderDraft | undefi
   );
 }
 
-function OrderBatch({ drafts, proposalId, money }: Review) {
+function OrderBatch({ drafts, proposalId, money, facts, names }: Review) {
   const onSend = useRebalanceStore((s) => s.onSend);
-  const review = useOrderReview({ drafts, planId: proposalId, money, onSend });
+  // L4: a refusal that arrives after the user left the review is kept for their return.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const review = useOrderReview({
+    drafts,
+    planId: proposalId,
+    money,
+    onSend: (next) => onSend(next, mounted.current),
+  });
   const entries = review.preview?.entries ?? [];
   const market = drafts.some((d) => d.orderType === "MARKET");
   return (
@@ -64,6 +109,8 @@ function OrderBatch({ drafts, proposalId, money }: Review) {
                 key={e.clientOrderId}
                 entry={e}
                 draft={drafts.find((d) => d.draftId === e.draftId)}
+                name={names[e.draftId]}
+                facts={facts[e.draftId]}
               />
             ))}
           </ul>
@@ -149,8 +196,26 @@ export function RebalanceResults() {
   const send = useRebalanceStore((s) => s.send);
   const reviewing = useRebalanceStore((s) => s.review !== null);
   const clearSend = useRebalanceStore((s) => s.clearSend);
-  // An open review shows its own progress and errors.
+  // An open review shows its own progress and errors. A refusal kept after the user left
+  // the page (L4) shows here: leaving closes the review.
   if (!send || reviewing) return null;
+  if (send.state === "refused") {
+    return (
+      <Card title={HOLDINGS_COPY.resultsTitle} data-testid="rebalance-results">
+        <div className="flex flex-col items-start gap-4">
+          <div role="alert" className="w-full">
+            <Callout tone="loss">
+              <span>{send.error.message}</span>
+              <span>{HOLDINGS_COPY.notSent}</span>
+            </Callout>
+          </div>
+          <Button variant="primary" onClick={clearSend}>
+            {HOLDINGS_COPY.done}
+          </Button>
+        </div>
+      </Card>
+    );
+  }
   if (send.state === "sending") {
     return (
       <p role="status" className="text-[13px] text-muted">

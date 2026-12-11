@@ -15,6 +15,7 @@ import type {
   OrderDraft,
   PreviewEntry,
   PreviewResult,
+  ProposalDrafts,
   SubmitResult,
 } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
@@ -81,6 +82,17 @@ const draft = (n: number, symbol: string, side: "BUY" | "SELL"): OrderDraft => (
   source: "ticket",
 });
 const DRAFTS = [draft(1, "VTI", "BUY"), draft(2, "AAPL", "SELL"), draft(3, "BND", "BUY")];
+/** As Rust sends them: the facts the journal records, and ClearStreet's names, by draft id. */
+const DRAFTED: ProposalDrafts = {
+  drafts: DRAFTS,
+  notAdded: [],
+  facts: {
+    "d-1": [{ kind: "cash_after", level: "ok", figures: { cash: "4000.00" } }],
+    "d-2": [{ kind: "earnings_soon", level: "warn", figures: { date: "2026-12-14" } }],
+    "d-3": [],
+  },
+  names: { "d-1": "Vanguard Total Stock Market ETF", "d-2": "Apple Inc.", "d-3": "BND" },
+};
 
 const entry = (n: number): PreviewEntry => ({
   clientOrderId: `ip-${n}`,
@@ -162,9 +174,7 @@ describe("HoldingsPage", () => {
     listeners.clear();
     vi.mocked(ipc.coachStatus).mockReset().mockResolvedValue(ON);
     vi.mocked(ipc.coachRebalance).mockReset().mockResolvedValue(PROPOSAL);
-    vi.mocked(ipc.coachProposalToDrafts)
-      .mockReset()
-      .mockResolvedValue({ drafts: DRAFTS, notAdded: [] });
+    vi.mocked(ipc.coachProposalToDrafts).mockReset().mockResolvedValue(DRAFTED);
     vi.mocked(ipc.previewBatch)
       .mockReset()
       .mockImplementation(() => Promise.resolve(preview()));
@@ -331,7 +341,7 @@ describe("HoldingsPage", () => {
 
   it("rejected rows and orders that were not added; the button counts only the ready ones", async () => {
     vi.mocked(ipc.coachProposalToDrafts).mockResolvedValue({
-      drafts: DRAFTS,
+      ...DRAFTED,
       notAdded: [{ symbol: "XYZ", message: "The price isn't known right now." }],
     });
     vi.mocked(ipc.previewBatch).mockResolvedValue(
@@ -378,6 +388,8 @@ describe("HoldingsPage", () => {
     vi.mocked(ipc.coachProposalToDrafts).mockResolvedValue({
       drafts: [],
       notAdded: [{ symbol: "VTI", message: "Trading is halted." }],
+      facts: {},
+      names: {},
     });
     const user = userEvent.setup();
     renderPage();
@@ -423,25 +435,67 @@ describe("HoldingsPage", () => {
   });
 
   it.each(["outcome_unknown", "network", "internal", "api"] as const)(
-    "a %s error after the send drops the preview and the suggestion, and never sends again",
+    "a %s error after the send closes the review and drops the suggestion, and never sends again",
     async (kind) => {
       vi.mocked(ipc.submitBatch).mockRejectedValue({ kind, message: "Something broke." });
       const user = userEvent.setup();
       renderPage();
       await sendAll(user);
-      const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("Something broke.");
-      expect(alert).toHaveTextContent(HOLDINGS_COPY.uncertain);
-      expect(button(HOLDINGS_COPY.send(3))).toBeDisabled();
+      // L3: the orders may have left the app; the review closes and the results say so.
+      const results = await screen.findByTestId("rebalance-results");
+      expect(results).toHaveTextContent("Something broke.");
+      expect(results).toHaveTextContent(HOLDINGS_COPY.uncertain);
+      expect(screen.queryByRole("heading", { name: "Rebalance review" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Send/ })).not.toBeInTheDocument();
       expect(rebalanceSuggestion.useStore.getState().proposal).toBeNull();
-      await user.click(button("Close"));
       expect(screen.queryByRole("region", { name: "SUGGESTED REBALANCE" })).not.toBeInTheDocument();
-      // Still says so after closing.
-      expect(screen.getByTestId("rebalance-results")).toHaveTextContent(HOLDINGS_COPY.uncertain);
       expect(ipc.submitBatch).toHaveBeenCalledTimes(1);
       expect(ipc.previewBatch).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("each order shows ClearStreet's name and the facts the journal records", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openReview(user);
+    await sendButton();
+    const rows = screen.getAllByTestId("preview-row");
+    // L2: the name next to the ticker; none when ClearStreet has only the ticker.
+    expect(within(rows[0]).getByTestId("instrument-name")).toHaveTextContent(
+      "Vanguard Total Stock Market ETF",
+    );
+    expect(within(rows[1]).getByTestId("instrument-name")).toHaveTextContent("Apple Inc.");
+    expect(within(rows[2]).queryByTestId("instrument-name")).not.toBeInTheDocument();
+    // M2: the facts, per order.
+    const apple = within(rows[1]).getByRole("list", { name: HOLDINGS_COPY.factsFor("AAPL") });
+    expect(apple).toHaveTextContent("Apple Inc. (AAPL) reports earnings on");
+    expect(within(rows[0]).getByTestId("fact-list")).toHaveTextContent("cash left");
+    expect(within(rows[2]).queryByTestId("fact-list")).not.toBeInTheDocument();
+  });
+
+  it("a refusal that arrives after the user left is shown when they come back", async () => {
+    const wait = deferred<SubmitResult>();
+    vi.mocked(ipc.submitBatch).mockReturnValue(wait.promise);
+    const user = userEvent.setup();
+    renderPage();
+    await sendAll(user);
+    await user.click(screen.getByRole("link", { name: "go today" }));
+    await act(async () => {
+      wait.reject({ kind: "blocked", message: "Turn on live trading to submit." });
+      await wait.promise.catch(() => undefined);
+    });
+    await user.click(screen.getByRole("link", { name: "go holdings" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Turn on live trading to submit.");
+    expect(alert).toHaveTextContent(HOLDINGS_COPY.notSent);
+    // Nothing left the app: the suggestion can be reviewed again.
+    expect(screen.getByRole("region", { name: "SUGGESTED REBALANCE" })).toBeInTheDocument();
+    await user.click(
+      within(screen.getByTestId("rebalance-results")).getByRole("button", { name: "Done" }),
+    );
+    expect(screen.queryByTestId("rebalance-results")).not.toBeInTheDocument();
+    expect(ipc.submitBatch).toHaveBeenCalledTimes(1);
+  });
 
   it("a declined dialog or a block sends nothing and keeps the preview", async () => {
     vi.mocked(ipc.submitBatch)
@@ -584,7 +638,7 @@ describe("HoldingsPage", () => {
   });
 
   it("orders fetched for the old account never open a review", async () => {
-    const wait = deferred<{ drafts: OrderDraft[]; notAdded: [] }>();
+    const wait = deferred<ProposalDrafts>();
     vi.mocked(ipc.coachProposalToDrafts).mockReturnValue(wait.promise);
     const user = userEvent.setup();
     renderPage();
@@ -592,7 +646,7 @@ describe("HoldingsPage", () => {
     await user.click(await screen.findByRole("button", { name: "Review orders" }));
     act(() => clearCoachConversation());
     await act(async () => {
-      wait.resolve({ drafts: DRAFTS, notAdded: [] });
+      wait.resolve(DRAFTED);
       await wait.promise;
     });
     expect(useRebalanceStore.getState().review).toBeNull();

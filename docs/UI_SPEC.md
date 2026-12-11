@@ -1963,6 +1963,14 @@ don't match the suggestion. Ask the coach again.", "This trade wouldn't bring yo
 your plan.", "This would put {SYM} above your limit of {n}% for one company.", "Couldn't check
 which of your holdings are broad funds. Try again.", "Type what you're looking for.", "Use 500
 characters or fewer.", "Include the price or percent the alert should use, like $180 or 5%.".
+Review fixes: `lines` read "SELL 5 AAPL · Apple Inc." (ClearStreet's name; none when it has only
+the ticker; OSI symbols untouched), and also invented: "You already have an open order for
+{SYM}. Wait until it fills, or cancel it first.", "You don't own {SYM}, and it isn't on the
+broad-fund list. A rebalance only buys those.", "Couldn't value your open order for {SYM}. Try
+again.", "Couldn't tell which instrument one of your open orders is for. Try again.", "{SYM}: This
+trade wouldn't bring you closer to your plan.", "These orders may already have been sent. Check
+your holdings, then ask the coach again.", "Say whether you mean a gain or a loss: write a loss
+with a minus sign, like -$500, and a gain like +$500.".
 
 **As built (N4-04, without proposal cards, N5):** `src/features/coach/` (`CoachDock`,
 `CoachPanel`, `coachStore.ts`, `queries.ts`, `copy.ts`) in `src/features/omni/DockFrame.tsx`,
@@ -1997,6 +2005,10 @@ form (§5.6) prefilled, in one column; only "Save alert" saves. Then "Alert save
   alert shows nothing), then the §5.6 line about alerts running only while the app is open.
   Empty: "No alerts yet. Get notified when a price or P&L crosses a line." A failed read shows
   the error with "Retry" above the last list.
+- The card shows ClearStreet's name under the rule (not when it is only the ticker).
+- P&L alerts are checked against the real account's positions whatever the money. With practice
+  money the card (for a P&L alert), each P&L row of "Your alerts" and the alert form's P&L hint
+  say "P&L alerts watch your real account's holdings, not your practice money." (invented).
 - Alerts run without the coach, so the switch and the list also work with the coach off, over its
   limit or failing; only the field gives way to "Set up the coach", the limit message or the
   error. The list makes no coach call. An alert can't be edited here: delete it and make a new
@@ -2013,10 +2025,15 @@ form (§5.6) prefilled, in one column; only "Save alert" saves. Then "Alert save
   use when it opened. The button counts the READY rows. No drafts: "None of these orders can be
   placed right now." and no preview. A block (N-rules) fails the whole preview, as in §10.6, and
   shows Rust's message; one order can't be taken out.
+- Each READY row shows ClearStreet's name under the order (not when it is only the ticker) and
+  the facts Rust computed for that order with the Guided trade's fact list (label "What to know
+  about {SYM}", invented); they are the facts the journal records.
 - After a send: "Rebalance results", orders grouped by what happened to them, until "Done". An
-  error that may have sent something adds "Some of these orders may have been sent. Check your
-  holdings before you go on.", drops the suggestion and turns "Send" off; only "Preview again"
-  goes on.
+  error that may have sent something closes the review, drops the suggestion and shows the
+  results with "Some of these orders may have been sent. Check your holdings before you go on.";
+  Rust refuses new drafts or previews of that suggestion.
+- A refusal (nothing sent) that arrives after the user left the page is kept: coming back shows
+  it in "Rebalance results" (`role="alert"`) with "Nothing was sent." (invented) and "Done".
 - Leaving the page closes the review and keeps the suggestion. Leaving during a send keeps the
   result ("Your orders are being sent…"); a second rebalance can't start until it is back. A mode,
   money, account or session change drops the suggestion and the review, but never the result of
@@ -2058,6 +2075,10 @@ questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`)
 - "Monthly limit" money input, default "$10.00", allowed $1.00–$100.00 (OQ-3), hint "The coach
   stops for the rest of the month when it reaches this. Choose $1 to $100." Out of range:
   "Enter an amount from $1 to $100."
+- Under it: "Asked for without a button press (each counts toward the limit):" and a list "the
+  note when the trade check opens", "a plan draft when an empty plan form opens", "the summary
+  on a company page", "reading the note of a trade whose reason is "Other"". It is screen text,
+  not part of `coach_consent_text`, so it needs no new consent version.
 - Buttons "Turn on the coach" (primary; `coach_consent_accept` then `coach_set_key`) /
   "Not now". Mock build line: "Mock build: answers come from a fake coach, not Claude."
 

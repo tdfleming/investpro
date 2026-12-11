@@ -24,7 +24,7 @@ use super::context::{is_uuid, label};
 use crate::alerts::AlertRuleInput;
 use crate::clearstreet::models::{Instrument, ScreenerSearchRequest, Side};
 use crate::error::{AppError, ErrorKind};
-use crate::guided::journal::{self, TradeSeed};
+use crate::guided::journal::{self, SentMark, TradeSeed, already_sent};
 use crate::guided::plan::PlanInput;
 use crate::mode::Money;
 use crate::orders::OrderDraft;
@@ -59,6 +59,8 @@ pub enum CoachProposal {
     Alert {
         proposal_id: String,
         rule: AlertRuleInput,
+        /// ClearStreet's name of the instrument, so a wrong company is easy to notice.
+        name: String,
         explanation: String,
     },
     Screener {
@@ -71,6 +73,10 @@ pub enum CoachProposal {
         proposal_id: String,
         plan: PlanInput,
         changes: Vec<String>,
+        /// The coach is on but gave no plan (failed, over its cap, nothing usable): `plan` is
+        /// the template. Absent when the coach is off.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        coach_error: Option<AppError>,
     },
 }
 
@@ -178,8 +184,17 @@ pub struct ProposedOrder {
     pub instrument_id: String,
     /// ClearStreet's, exactly.
     pub symbol: String,
+    /// ClearStreet's name, or the symbol when it has none.
+    pub name: String,
     pub side: Side,
     pub quantity: Decimal,
+}
+
+/// ClearStreet's name of `instrument` on one line, or its symbol.
+pub fn instrument_name(instrument: &Instrument) -> String {
+    let name = instrument.name.as_deref().map(|n| label(n.trim(), 80));
+    name.filter(|n| !n.is_empty())
+        .unwrap_or_else(|| instrument.symbol.clone())
 }
 
 impl ProposedOrder {
@@ -187,18 +202,24 @@ impl ProposedOrder {
         Self {
             instrument_id: instrument.id.clone(),
             symbol: instrument.symbol.clone(),
+            name: instrument_name(instrument),
             side: order.side,
             quantity: order.quantity,
         }
     }
 
-    /// `SELL 5 AAPL`.
+    /// `SELL 5 AAPL · Apple Inc.` (the symbol exactly, OSI spaces kept).
     pub fn line(&self) -> String {
         let side = match self.side {
             Side::Sell => "SELL",
             _ => "BUY",
         };
-        format!("{side} {} {}", fmt_qty(self.quantity), self.symbol)
+        let line = format!("{side} {} {}", fmt_qty(self.quantity), self.symbol);
+        if self.name == self.symbol {
+            line
+        } else {
+            format!("{line} \u{b7} {}", self.name)
+        }
     }
 }
 
@@ -214,6 +235,8 @@ struct Stored {
     orders: Option<Vec<ProposedOrder>>,
     /// The drafts last made from `orders`, as the journal will record them.
     seeds: Vec<TradeSeed>,
+    /// Shared with every seed: set once a submit of them may have left the app.
+    sent: SentMark,
 }
 
 /// The proposals of this session, oldest first. In memory only.
@@ -241,6 +264,7 @@ impl ProposalStore {
             expires_at: now + Duration::minutes(TTL_MINUTES),
             orders,
             seeds: vec![],
+            sent: SentMark::default(),
         });
     }
 
@@ -259,16 +283,27 @@ impl ProposalStore {
         id: &str,
         now: DateTime<Utc>,
     ) -> Result<Vec<ProposedOrder>, AppError> {
-        self.get(id, now)?.orders.clone().ok_or_else(unsupported)
+        let stored = self.get(id, now)?;
+        if stored.sent.is_set() {
+            return Err(already_sent());
+        }
+        stored.orders.clone().ok_or_else(unsupported)
     }
 
     pub(super) fn set_seeds(
         &mut self,
         id: &str,
-        seeds: Vec<TradeSeed>,
+        mut seeds: Vec<TradeSeed>,
         now: DateTime<Utc>,
     ) -> Result<(), AppError> {
-        self.get(id, now)?.seeds = seeds;
+        let stored = self.get(id, now)?;
+        if stored.sent.is_set() {
+            return Err(already_sent());
+        }
+        for seed in &mut seeds {
+            seed.sent = stored.sent.clone();
+        }
+        stored.seeds = seeds;
         Ok(())
     }
 
@@ -285,6 +320,9 @@ impl ProposalStore {
         let stored = self.get(id, now)?;
         if money == Money::Real && account_id != Some(stored.ticket.basis.account_id) {
             return Err(expired());
+        }
+        if stored.sent.is_set() {
+            return Err(already_sent());
         }
         let seeds: Option<Vec<TradeSeed>> = drafts
             .iter()

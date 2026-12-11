@@ -23,6 +23,10 @@ export const HOLDINGS_COPY = {
   nothingToReview: "None of these orders can be placed right now.",
   /** Invented. */
   previewList: "Orders",
+  /** Invented: the label of an order's facts in the review (M2). */
+  factsFor: (symbol: string) => `What to know about ${symbol}`,
+  /** Invented: a refusal kept for the user after they left the review (L4). */
+  notSent: "Nothing was sent.",
   send: (n: number) => `Send ${n} ${n === 1 ? "order" : "orders"}…`,
   /** Invented. */
   close: "Close",

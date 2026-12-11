@@ -198,6 +198,7 @@ impl StoredPlan {
             plan_version: self.plan_version,
             draft: p.draft.clone(),
             coach_summary: self.review.summary(),
+            sent: journal::SentMark::default(),
         }
     }
 }
@@ -430,6 +431,26 @@ impl GuidedPlanner {
         }
     }
 
+    /// The instrument's earnings dates, and the end of the window the earnings fact looks at
+    /// when one of them is near.
+    pub(super) async fn earnings_facts(
+        &self,
+        api: &dyn ClearStreetApi,
+        instrument_id: &str,
+        now: DateTime<Utc>,
+    ) -> (Vec<NaiveDate>, Option<NaiveDate>) {
+        let today = new_york_date(now);
+        let earnings = self.earnings(api, instrument_id, now).await;
+        let horizon = today + Duration::days(EARNINGS_LOOKAHEAD_DAYS);
+        let end = if earnings.iter().any(|d| *d >= today && *d <= horizon) {
+            self.nth_trading_day_after(api, today, facts::EARNINGS_TRADING_DAYS)
+                .await
+        } else {
+            None
+        };
+        (earnings, end)
+    }
+
     /// Plans currently held (tests).
     pub fn len(&self) -> usize {
         self.lock().len()
@@ -633,6 +654,8 @@ pub struct PlanPortfolio {
     pub account: AccountFacts,
     /// The executions of the last 30 days (real; N-7). `None` = unreadable (or practice).
     pub executions: Option<Vec<Execution>>,
+    /// Broad-fund buys earlier in the same batch (a coach rebalance; 0 for one trade).
+    pub batch_core: Decimal,
 }
 
 /// What the N-rules need besides the plan context: the same inputs
@@ -782,6 +805,7 @@ pub fn build_plan(
                     .filter(|p| p.position_type == PositionType::Long && is_core(p, ctx.core_funds))
                     .map(|p| p.market_value),
             )?;
+            let core_now = checked::add(core_now, ctx.portfolio.batch_core)?;
             let core_after = if core && c.side == Side::Buy {
                 Some(facts::pct_of(checked::add(core_now, estimated)?, e)?)
             } else {
@@ -961,6 +985,7 @@ async fn real_portfolio(
             subtype: account.subtype,
         },
         executions,
+        batch_core: Decimal::ZERO,
     })
 }
 
@@ -1064,6 +1089,7 @@ async fn practice(
         open_orders: paper_open_order_facts(&orders),
         account: AccountFacts::default(),
         executions: None,
+        batch_core: Decimal::ZERO,
         trades: Some(
             fills
                 .iter()
@@ -1170,15 +1196,8 @@ pub async fn plan_order(
     };
 
     let today = new_york_date(now);
-    let earnings = deps.planner.earnings(api, &instrument.id, now).await;
-    let horizon = today + Duration::days(EARNINGS_LOOKAHEAD_DAYS);
-    let earnings_window_end = if earnings.iter().any(|d| *d >= today && *d <= horizon) {
-        deps.planner
-            .nth_trading_day_after(api, today, facts::EARNINGS_TRADING_DAYS)
-            .await
-    } else {
-        None
-    };
+    let (earnings, earnings_window_end) =
+        deps.planner.earnings_facts(api, &instrument.id, now).await;
     let day_trade_window = match &portfolio.trades {
         Some(t) if facts::creates_day_trade(checked_req.side, &instrument.id, t, now) => {
             deps.planner.day_trade_window(api, today).await

@@ -74,6 +74,14 @@ export const COACH_COPY = {
   limitLabel: "Monthly limit",
   limitHint: "The coach stops for the rest of the month when it reaches this. Choose $1 to $100.",
   limitRange: "Enter an amount from $1 to $100.",
+  /** UI_SPEC §10.10: the answers asked for without a button press, next to the limit. */
+  autoAnswersTitle: "Asked for without a button press (each counts toward the limit):",
+  autoAnswers: [
+    "the note when the trade check opens",
+    "a plan draft when an empty plan form opens",
+    "the summary on a company page",
+    'reading the note of a trade whose reason is "Other"',
+  ],
   limitNotSaved: (message: string) =>
     `The coach is on, but your monthly limit wasn't saved. ${message}`,
 

@@ -16,6 +16,7 @@
 //! This module never imports the safety module: the paper engine calls it (SAFETY.md N-9).
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
@@ -132,6 +133,68 @@ pub struct TradeSeed {
     /// The coach's note on the plan (N5-01), filled in whenever it arrives. The entry gets
     /// what is there when it is written.
     pub coach_summary: Arc<OnceLock<String>>,
+    /// A coach rebalance's (shared by all its drafts): set once its orders may have left the
+    /// app. A Guided trade's is its own and never stops a send.
+    pub sent: SentMark,
+}
+
+/// IPC.md `coach_proposal_to_drafts`: a rebalance whose orders may have been sent can't be
+/// turned into orders or previewed again.
+pub const MSG_ALREADY_SENT: &str =
+    "These orders may already have been sent. Check your holdings, then ask the coach again.";
+
+/// Whether a suggestion's orders may have left the app. Equal when both say the same.
+#[derive(Debug, Clone, Default)]
+pub struct SentMark(Arc<AtomicBool>);
+
+impl SentMark {
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn release(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl PartialEq for SentMark {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_set() == other.is_set()
+    }
+}
+
+impl Eq for SentMark {}
+
+pub fn already_sent() -> AppError {
+    AppError::new(crate::error::ErrorKind::Validation, MSG_ALREADY_SENT)
+}
+
+/// Marks the batch's suggestion as sent, right before its orders may leave the app. Refused,
+/// with nothing marked, when one of them is marked already (two submits of one suggestion).
+pub fn claim_sent(seeds: &[TradeSeed]) -> Result<SentClaim, AppError> {
+    let mut claimed: Vec<SentMark> = Vec::new();
+    for seed in seeds {
+        if claimed.iter().any(|m| Arc::ptr_eq(&m.0, &seed.sent.0)) {
+            continue;
+        }
+        if seed.sent.0.swap(true, Ordering::SeqCst) {
+            claimed.iter().for_each(SentMark::release);
+            return Err(already_sent());
+        }
+        claimed.push(seed.sent.clone());
+    }
+    Ok(SentClaim(claimed))
+}
+
+/// The marks [`claim_sent`] set. [`SentClaim::release`] takes them back when nothing left the
+/// app after all.
+#[must_use]
+pub struct SentClaim(Vec<SentMark>);
+
+impl SentClaim {
+    pub fn release(self) {
+        self.0.iter().for_each(SentMark::release);
+    }
 }
 
 impl TradeSeed {
@@ -811,6 +874,7 @@ pub fn test_seed(plan_id: &str, money: Money, draft: &OrderDraft) -> TradeSeed {
         plan_version: Some(2),
         draft: draft.clone(),
         coach_summary: Arc::default(),
+        sent: SentMark::default(),
     }
 }
 

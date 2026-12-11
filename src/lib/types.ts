@@ -1782,7 +1782,14 @@ export type CoachProposal =
   | { kind: "order"; proposalId: string; lines: string[]; explanation: string }
   /** `lines` is empty when no trade is needed; `explanation` then says why. */
   | { kind: "rebalance"; proposalId: string; lines: string[]; explanation: string }
-  | { kind: "alert"; proposalId: string; rule: AlertRuleInput; explanation: string }
+  | {
+      kind: "alert";
+      proposalId: string;
+      rule: AlertRuleInput;
+      /** ClearStreet's name of the instrument, shown with the ticker. */
+      name: string;
+      explanation: string;
+    }
   | {
       kind: "screener";
       proposalId: string;
@@ -1792,7 +1799,15 @@ export type CoachProposal =
       /** What couldn't be used, in plain words. */
       dropped: string[];
     }
-  | { kind: "plan_change"; proposalId: string; plan: PlanInput; changes: string[] };
+  | {
+      kind: "plan_change";
+      proposalId: string;
+      plan: PlanInput;
+      changes: string[];
+      /** The coach is on but couldn't draft a plan: `plan` is the starter plan. Absent when
+       * the coach drafted it, or is off. */
+      coachError?: AppError;
+    };
 export type CoachProposalOf<K extends CoachProposal["kind"]> = Extract<CoachProposal, { kind: K }>;
 /** `facts` always come from Rust; a coach failure only fills `coachError`. */
 export type PretradeReview = {
@@ -1805,6 +1820,10 @@ export type DailyBriefResult = { cached: CoachAnswer } | { requestId: string };
 export type ProposalDrafts = {
   drafts: OrderDraft[];
   notAdded: { symbol: string; message: string }[];
+  /** By draft id: the facts the journal records for the order, as for a Guided trade. */
+  facts: Record<string, PretradeFact[]>;
+  /** By draft id: ClearStreet's name of the instrument. */
+  names: Record<string, string>;
 };
 /** IPC.md `coach-response`, for `ask` and `daily_brief`. */
 export type CoachResponseEvent = {

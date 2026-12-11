@@ -9,7 +9,7 @@ use super::{invalid, typed};
 use crate::alerts::{AlertRuleInput, validate_input};
 use crate::clearstreet::models::Instrument;
 use crate::coach::context::is_uuid;
-use crate::coach::proposals::{CoachProposal, new_id, read, unsupported};
+use crate::coach::proposals::{CoachProposal, instrument_name, new_id, read, unsupported};
 use crate::coach::route::CoachRoute;
 use crate::coach::run::{Output, RunRequest};
 use crate::coach::settings::RouteSettings;
@@ -20,6 +20,8 @@ pub const MSG_NO_INSTRUMENT: &str =
     "The coach couldn't tell which company or fund you mean. Try its ticker.";
 pub const MSG_NO_NUMBER: &str =
     "Include the price or percent the alert should use, like $180 or 5%.";
+/// A profit-or-loss amount whose sign the words and the coach don't agree on.
+pub const MSG_PNL_SIGN: &str = "Say whether you mean a gain or a loss: write a loss with a minus sign, like -$500, and a gain like +$500.";
 
 pub fn request(settings: RouteSettings, text: String) -> Result<RunRequest, AppError> {
     let output = Output::Json {
@@ -92,6 +94,10 @@ pub fn proposal(
     if !typed.contains(&value) && !(is_result && typed.contains(&value.abs())) {
         return Err(invalid("text", MSG_NO_NUMBER));
     }
+    // A loss is negative. Never guess which one the user meant.
+    if is_result && !value.is_zero() && means_loss(text) != Some(value < Decimal::ZERO) {
+        return Err(invalid("text", MSG_PNL_SIGN));
+    }
     let rule = AlertRuleInput {
         id: None,
         instrument_id: Some(instrument.id.clone()),
@@ -114,8 +120,36 @@ pub fn proposal(
             value: checked.value,
             ..rule
         },
+        name: instrument_name(instrument),
         explanation,
     })
+}
+
+/// Whether the user means a loss: a sign typed before a number says so ("-$500", "+500"),
+/// else words like "lose" or "down". `None` when the signs typed disagree.
+fn means_loss(text: &str) -> Option<bool> {
+    const LOSS: [&str; 9] = [
+        "lose", "loses", "losing", "lost", "loss", "losses", "down", "negative", "minus",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let (mut minus, mut plus) = (false, false);
+    for (i, c) in chars.iter().enumerate() {
+        let mut next = chars[i + 1..].iter().skip_while(|c| **c == '$');
+        if next.next().is_some_and(char::is_ascii_digit) {
+            minus |= matches!(c, '-' | '\u{2212}');
+            plus |= *c == '+';
+        }
+    }
+    match (minus, plus) {
+        (true, true) => None,
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => {
+            let lower = text.to_lowercase();
+            let mut words = lower.split(|c: char| !c.is_alphabetic());
+            Some(words.any(|w| LOSS.contains(&w)))
+        }
+    }
 }
 
 /// Every number in `text`: "$180", "1,200.50" and "5%". A number that is part of a word
@@ -240,6 +274,47 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// L5: a gain or a loss is never guessed; the sign must match the user's words.
+    #[test]
+    fn l5_a_pnl_alert_with_the_wrong_sign_is_refused() {
+        for (kind, value, text) in [
+            ("position_pnl_below", "-500", "when I lose $500 on Apple"),
+            ("position_pnl_below", "-500", "if Apple is down 500"),
+            ("position_pnl_below", "-500", "Apple P&L below -$500"),
+            ("position_pnl_above", "500", "when I make $500 on Apple"),
+            ("position_pnl_above", "500", "Apple P&L above +500"),
+            (
+                "position_pnl_above",
+                "500",
+                "when my Apple gain is over $500",
+            ),
+        ] {
+            let rule = rule_for(alert(kind, value), text).expect(text);
+            assert_eq!(rule.value, value, "{text}");
+        }
+        for (kind, value, text) in [
+            ("position_pnl_below", "500", "when I lose $500 on Apple"),
+            ("position_pnl_below", "500", "Apple P&L below -$500"),
+            ("position_pnl_above", "-500", "when I make $500 on Apple"),
+            ("position_pnl_above", "-500", "Apple P&L above +500"),
+            ("position_pnl_below", "-500", "Apple from +500 to -500"),
+        ] {
+            let err = rule_for(alert(kind, value), text).expect_err(text);
+            assert_eq!(
+                err.details.expect("details")["text"],
+                MSG_PNL_SIGN,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            MSG_PNL_SIGN,
+            "Say whether you mean a gain or a loss: write a loss with a minus sign, like -$500, \
+             and a gain like +$500."
+        );
+        // A price alert has no sign to check.
+        rule_for(alert("price_below", "180"), "when I lose money below 180").expect("price");
     }
 
     #[test]

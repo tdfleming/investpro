@@ -462,7 +462,11 @@ As built (N4-01), with these details:
   --ignored --test-threads=1`). The mock must be on port 4011, because the coach's address is
   fixed. Proposal → drafts → one batch preview → one dialog, with practice money (only GETs)
   and with real money (one POST with both orders to the mock), and the other three proposals
-  (nothing saved or run).
+  (nothing saved or run). The previews go through `preview_seeds`, so the plan part (open
+  orders, the not-held rule, the plan's direction) is checked again from the mock, and the
+  lines carry the mock's names ("SELL 5 AAPL · Apple Inc."). The review fixes (open orders,
+  facts, sent once) are covered with the fake in `commands/rebalance_tests.rs` (SAFETY.md §9.5
+  N-10).
 - As built (N3-06), the Guided mock smoke headless:
   `src-tauri/src/testing/guided_mock_smoke.rs` (`#[ignore]`; run `pnpm mock`, then
   `cd src-tauri && cargo test guided_mock_smoke -- --ignored --test-threads=1`, one at a

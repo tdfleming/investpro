@@ -135,6 +135,7 @@ impl World {
                 }
                 .into(),
                 symbol: (*symbol).into(),
+                name: (*symbol).into(),
                 side: *side,
                 quantity: quantity.parse().expect("quantity"),
             })
@@ -199,7 +200,7 @@ impl World {
         id: &str,
         drafts: &[OrderDraft],
     ) -> Result<PreviewResult, AppError> {
-        let seeds = self.seeds(id, drafts)?;
+        let seeds = preview_seeds(&self.deps(), &self.chats, id, drafts).await?;
         let deps = PreviewDeps {
             api: self.api.as_ref(),
             store,
@@ -227,6 +228,40 @@ impl World {
             track_unknown: &|_, _| {},
         };
         submit_batch(&deps, token).await
+    }
+}
+
+/// A practice order at `limit` (MARKET when `None`), filled at 90 when `fill`.
+fn practice_order(
+    db: &Db,
+    (symbol, id): (&str, &str),
+    side: Side,
+    quantity: Decimal,
+    limit: Option<Decimal>,
+    fill: bool,
+) {
+    use crate::paper::ledger::{NewPaperOrder, PaperOrderType, PaperSide, PaperTimeInForce};
+    let order = NewPaperOrder {
+        draft_json: "{}".into(),
+        instrument_id: id.into(),
+        symbol: symbol.into(),
+        side: if side == Side::Buy {
+            PaperSide::Buy
+        } else {
+            PaperSide::Sell
+        },
+        quantity,
+        order_type: match limit {
+            Some(_) => PaperOrderType::Limit,
+            None => PaperOrderType::Market,
+        },
+        limit_price: limit,
+        time_in_force: PaperTimeInForce::Day,
+        guided_plan_id: None,
+    };
+    let order = ledger::place_order(db, &order, now()).expect("order");
+    if fill {
+        ledger::fill_order(db, &order.id, dec!(90), now()).expect("fill");
     }
 }
 
@@ -276,7 +311,14 @@ async fn n10_coach_order_proposal_blocked_draft_not_added() {
 async fn orders_that_break_a_rule_or_lead_away_from_the_plan_are_not_added() {
     let mut whole = instrument("XLE", XLE_ID);
     whole["is_fractionable"] = json!(false);
-    let w = World::new(clearstreet("80000").with_instrument(whole), Money::Real);
+    let mut apple = position("AAPL", AAPL_ID, "100", true);
+    apple["market_value"] = json!("20000");
+    let mut energy = position("XLE", XLE_ID, "10", true);
+    energy["market_value"] = json!("900");
+    let api = clearstreet("80000")
+        .with_instrument(whole)
+        .with_positions(vec![apple, energy]);
+    let w = World::new(api, Money::Real);
     let id = w.propose(&[
         ("AAPL", Side::Sell, "101"),
         ("XLE", Side::Buy, "1.5"),
@@ -295,7 +337,7 @@ async fn orders_that_break_a_rule_or_lead_away_from_the_plan_are_not_added() {
         ]
     );
 
-    // Companies are at 20 % and the plan wants 15 %: a company is trimmed, not added to.
+    // Companies are at 20.9 % and the plan wants 15 %: a company is trimmed, not added to.
     let id = w.propose(&[("XLE", Side::Buy, "10")]);
     assert_eq!(not_added(&w.drafts(&id).await), [("XLE", MSG_WRONG_WAY)]);
 
@@ -317,8 +359,10 @@ async fn orders_that_break_a_rule_or_lead_away_from_the_plan_are_not_added() {
 async fn a_company_over_the_limit_can_be_trimmed_on_target() {
     let mut apple = position("AAPL", AAPL_ID, "75", true);
     apple["market_value"] = json!("15000");
+    let mut energy = position("XLE", XLE_ID, "1", true);
+    energy["market_value"] = json!("90");
     let w = World::new(
-        clearstreet("80000").with_positions(vec![apple]),
+        clearstreet("80000").with_positions(vec![apple, energy]),
         Money::Real,
     );
     let id = w.propose(&[("AAPL", Side::Sell, "25"), ("XLE", Side::Buy, "50")]);
@@ -339,6 +383,23 @@ async fn n10_coach_rebalance_rechecked_at_preview() {
     let store = w.store();
     let err = w
         .preview(&store, &id, &d.drafts)
+        .await
+        .expect_err("blocked");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (
+            ErrorKind::Blocked,
+            "AAPL: This trade wouldn't bring you closer to your plan."
+        )
+    );
+    // And the gate's own rules, without the plan's recheck in front of them.
+    let seeds = w.seeds(&id, &d.drafts).expect("seeds");
+    let deps = PreviewDeps {
+        api: w.api.as_ref(),
+        store: &store,
+        db: None,
+    };
+    let err = preview_batch_guided(&deps, ACCOUNT, &d.drafts, Utc::now(), seeds)
         .await
         .expect_err("blocked");
     assert_eq!(
@@ -552,6 +613,15 @@ async fn drafts_need_guided_mode_a_plan_and_a_live_rebalance() {
 async fn a_practice_rebalance_is_one_practice_batch() {
     let w = World::new(clearstreet("0"), Money::Practice);
     ledger::create_account(&w.db, dec!(100000), now()).expect("account");
+    // A little XLE, so buying more of it is a rebalance (L1).
+    practice_order(
+        &w.db,
+        ("XLE", XLE_ID),
+        Side::Buy,
+        dec!(1),
+        Some(dec!(90)),
+        true,
+    );
     let engine = PaperEngine::new(
         w.db.clone(),
         Arc::new(ReadOnlyClient::new(w.api.clone())),
@@ -577,7 +647,9 @@ async fn a_practice_rebalance_is_one_practice_batch() {
             "Guided mode can't sell more than you own. You own 0 of AAPL."
         )]
     );
-    let seeds = w.seeds(&id, &d.drafts).expect("seeds");
+    let seeds = preview_seeds(&w.deps(), &w.chats, &id, &d.drafts)
+        .await
+        .expect("seeds");
     let mode = || (Money::Practice, 1u64);
     let res = paper_cmd::preview(&engine, &mode, &d.drafts, seeds)
         .await
@@ -605,4 +677,251 @@ async fn a_practice_rebalance_is_one_practice_batch() {
         assert_eq!(row.outcome, Some(JournalOutcome::Filled));
     }
     assert!(w.api.calls().iter().all(|c| c.method == Method::GET));
+}
+
+/// An open ClearStreet order with its instrument and limit price.
+fn open_order(symbol: &str, id: &str, side: &str, qty: &str, limit: &str) -> Value {
+    let mut o = crate::testing::fake_api::order(&new_id(), symbol, side, qty, "NEW");
+    o["instrument_id"] = json!(id);
+    o["limit_price"] = json!(limit);
+    o
+}
+
+/// M1: the orders of a first rebalance, still open, would be doubled by a second one.
+#[tokio::test]
+async fn m1_an_instrument_with_an_open_order_is_not_added() {
+    let api = clearstreet("80000").with_open_orders(vec![
+        open_order("AAPL", AAPL_ID, "SELL", "50", "199"),
+        open_order("VTI", VTI_ID, "BUY", "50", "301.5"),
+    ]);
+    let w = World::new(api, Money::Real);
+    let id = w.propose(&[("AAPL", Side::Sell, "10"), ("VTI", Side::Buy, "10")]);
+    let d = w.drafts(&id).await;
+    assert!(d.drafts.is_empty(), "{:?}", d.drafts);
+    assert_eq!(
+        not_added(&d),
+        [
+            ("AAPL", msg_open_order("AAPL").as_str()),
+            ("VTI", msg_open_order("VTI").as_str()),
+        ]
+    );
+    assert_eq!(
+        msg_open_order("AAPL"),
+        "You already have an open order for AAPL. Wait until it fills, or cancel it first."
+    );
+}
+
+/// M1: open orders count in the mix as if they had filled.
+#[tokio::test]
+async fn m1_open_orders_count_in_the_mix() {
+    let mut apple = position("AAPL", AAPL_ID, "100", true);
+    apple["market_value"] = json!("20000");
+    let mut energy = position("XLE", XLE_ID, "10", true);
+    energy["market_value"] = json!("900");
+    let api = clearstreet("80000").with_positions(vec![apple, energy]);
+    let w = World::new(api, Money::Real);
+    // Companies at 20.9 % and the plan wants 15 %: buying more of one leads away.
+    let id = w.propose(&[("XLE", Side::Buy, "1")]);
+    assert_eq!(not_added(&w.drafts(&id).await), [("XLE", MSG_WRONG_WAY)]);
+    // With 6,000 of AAPL being sold, companies are at 14.9 %: a little XLE leads closer.
+    w.api
+        .set_open_orders(vec![open_order("AAPL", AAPL_ID, "SELL", "30", "200")]);
+    let d = w.drafts(&id).await;
+    assert_eq!(symbols(&d.drafts), ["XLE"], "{:?}", d.not_added);
+}
+
+/// M1: an open-order read that fails is an error, never "none".
+#[tokio::test]
+async fn m1_an_unreadable_open_order_list_is_an_error() {
+    let api = clearstreet("80000").with_open_orders(vec![json!("not an order")]);
+    let w = World::new(api, Money::Real);
+    let id = w.propose(&[("AAPL", Side::Sell, "50"), ("VTI", Side::Buy, "50")]);
+    proposal_to_drafts(&w.deps(), &w.chats, &id)
+        .await
+        .expect_err("no drafts without the open orders");
+}
+
+/// M1: an order placed after the drafts were made blocks their preview.
+#[tokio::test]
+async fn m1_an_open_order_placed_since_the_drafts_blocks_the_preview() {
+    let w = World::new(clearstreet("80000"), Money::Real);
+    let id = w.propose(&[("AAPL", Side::Sell, "50"), ("VTI", Side::Buy, "50")]);
+    let d = w.drafts(&id).await;
+    assert_eq!(d.drafts.len(), 2);
+    w.api
+        .set_open_orders(vec![open_order("VTI", VTI_ID, "BUY", "50", "301.5")]);
+    let store = w.store();
+    let err = w
+        .preview(&store, &id, &d.drafts)
+        .await
+        .expect_err("blocked");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Blocked, msg_open_order("VTI").as_str())
+    );
+    // An unreadable list blocks it too.
+    w.api.set_open_orders(vec![json!("not an order")]);
+    w.preview(&store, &id, &d.drafts)
+        .await
+        .expect_err("blocked");
+    assert!(w.api.submits().is_empty());
+}
+
+/// M1 with practice money: the practice ledger's open orders.
+#[tokio::test]
+async fn m1_practice_open_orders_count_too() {
+    let w = World::new(clearstreet("0"), Money::Practice);
+    ledger::create_account(&w.db, dec!(100000), now()).expect("account");
+    let id = w.propose(&[("VTI", Side::Buy, "50")]);
+    let d = w.drafts(&id).await;
+    assert_eq!(symbols(&d.drafts), ["VTI"]);
+    practice_order(
+        &w.db,
+        ("VTI", VTI_ID),
+        Side::Buy,
+        dec!(50),
+        Some(dec!(300)),
+        false,
+    );
+    let err = preview_seeds(&w.deps(), &w.chats, &id, &d.drafts)
+        .await
+        .expect_err("blocked");
+    assert_eq!(err.message, msg_open_order("VTI"));
+    let id = w.propose(&[("VTI", Side::Buy, "50")]);
+    assert_eq!(
+        not_added(&w.drafts(&id).await),
+        [("VTI", msg_open_order("VTI").as_str())]
+    );
+}
+
+/// L1: a rebalance buys more of what is held, or a broad fund; nothing new.
+#[tokio::test]
+async fn l1_a_buy_of_something_not_held_and_not_a_broad_fund_is_not_added() {
+    let w = World::new(clearstreet("80000"), Money::Real);
+    let id = w.propose(&[("AAPL", Side::Sell, "50"), ("XLE", Side::Buy, "10")]);
+    let d = w.drafts(&id).await;
+    assert_eq!(symbols(&d.drafts), ["AAPL"]);
+    assert_eq!(
+        not_added(&d),
+        [(
+            "XLE",
+            "You don't own XLE, and it isn't on the broad-fund list. A rebalance only buys those."
+        )]
+    );
+}
+
+/// M2: the facts the journal records come back for each draft, with the earnings date and
+/// ClearStreet's name, and a later buy's facts see the earlier buys.
+#[tokio::test]
+async fn m2_each_draft_comes_with_its_facts_and_name() {
+    let api = clearstreet("80000").with_earnings(&["2026-12-10".to_string()]);
+    let w = World::new(api, Money::Real);
+    let id = w.propose(&[
+        ("AAPL", Side::Sell, "10"),
+        ("VTI", Side::Buy, "50"),
+        ("VTI", Side::Buy, "60"),
+    ]);
+    let d = w.drafts(&id).await;
+    assert_eq!(d.drafts.len(), 3, "{:?}", d.not_added);
+    assert_eq!((d.facts.len(), d.names.len()), (3, 3));
+    // What the review shows is what the journal records.
+    let seeds = w.seeds(&id, &d.drafts).expect("seeds");
+    for seed in &seeds {
+        assert_eq!(d.facts[&seed.draft.draft_id], seed.facts);
+        assert_eq!(d.names[&seed.draft.draft_id], "Apple Inc.");
+    }
+    let ids: Vec<&str> = d.drafts.iter().map(|x| x.draft_id.as_str()).collect();
+    let wire = serde_json::to_value(&d).expect("json");
+    assert!(wire["facts"][ids[1]].is_array(), "{wire}");
+    assert!(wire["names"][ids[1]].is_string(), "{wire}");
+    let text = serde_json::to_string(&d.facts[ids[1]]).expect("json");
+    assert!(text.contains("earnings_soon"), "{text}");
+    // The second VTI buy's facts count the first one's cash and fund buy.
+    assert_ne!(d.facts[ids[1]], d.facts[ids[2]]);
+}
+
+/// L3: once a submit may have sent the orders, the proposal makes no more drafts and no
+/// preview. A declined dialog doesn't count.
+#[tokio::test]
+async fn l3_a_sent_rebalance_cant_be_drafted_or_previewed_again() {
+    use crate::guided::journal::MSG_ALREADY_SENT;
+    for behaviour in [
+        SubmitBehaviour::Ok,
+        SubmitBehaviour::Statuses(vec!["REJECTED", "REJECTED"]),
+        SubmitBehaviour::Timeout { stored: false },
+    ] {
+        let w = World::new(
+            clearstreet("80000").on_submit(behaviour.clone()),
+            Money::Real,
+        );
+        let id = w.propose(&[("AAPL", Side::Sell, "50"), ("VTI", Side::Buy, "50")]);
+        let d = w.drafts(&id).await;
+        let store = w.store();
+        let res = w.preview(&store, &id, &d.drafts).await.expect("preview");
+        let declined = Arc::new(FakeDialog::answers([false]));
+        let err = w.submit(&store, &declined, &res.token).await;
+        assert_eq!(err.expect_err("declined").kind, ErrorKind::CancelledByUser);
+        // Not marked: the drafts can be previewed again.
+        let res = w.preview(&store, &id, &d.drafts).await.expect("again");
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let _ = w.submit(&store, &dialog, &res.token).await;
+        w.api.set_open_orders(vec![]);
+        let err = w.preview(&store, &id, &d.drafts).await.expect_err("sent");
+        assert_eq!(err.message, MSG_ALREADY_SENT, "{behaviour:?}");
+        let err = proposal_to_drafts(&w.deps(), &w.chats, &id).await;
+        assert_eq!(err.expect_err("sent").message, MSG_ALREADY_SENT);
+    }
+}
+
+/// L3: a send refused before anything left the app doesn't mark the proposal.
+#[tokio::test]
+async fn l3_a_refusal_before_sending_does_not_mark() {
+    let api = clearstreet("80000").on_submit(SubmitBehaviour::Err(AppError::blocked("No.")));
+    let w = World::new(api, Money::Real);
+    let id = w.propose(&[("AAPL", Side::Sell, "50"), ("VTI", Side::Buy, "50")]);
+    let d = w.drafts(&id).await;
+    let store = w.store();
+    let res = w.preview(&store, &id, &d.drafts).await.expect("preview");
+    let dialog = Arc::new(FakeDialog::answers([true]));
+    let out = w.submit(&store, &dialog, &res.token).await.expect("result");
+    assert!(out.accepted.is_empty() && out.unknown.is_empty());
+    assert!(out.rejected.iter().all(|r| r.error_type == "NOT_SENT"));
+    w.preview(&store, &id, &d.drafts).await.expect("not marked");
+    w.drafts(&id).await;
+}
+
+/// L3 with practice money: a placed batch marks the proposal; a declined one doesn't.
+#[tokio::test]
+async fn l3_a_placed_practice_rebalance_cant_be_previewed_again() {
+    let w = World::new(clearstreet("0"), Money::Practice);
+    ledger::create_account(&w.db, dec!(100000), now()).expect("account");
+    let engine = PaperEngine::new(
+        w.db.clone(),
+        Arc::new(ReadOnlyClient::new(w.api.clone())),
+        Arc::new(now),
+        guided_rules(),
+    );
+    let (funds, api) = (w.funds.clone(), w.api.clone());
+    engine.set_core_funds(Arc::new(move || {
+        let (funds, api) = (funds.clone(), api.clone());
+        Box::pin(async move { funds.list(api.as_ref()).await.expect("funds") })
+    }));
+    let id = w.propose(&[("VTI", Side::Buy, "50")]);
+    let d = w.drafts(&id).await;
+    let mode = || (Money::Practice, 1u64);
+    for (answer, placed) in [(false, false), (true, true)] {
+        let seeds = w.seeds(&id, &d.drafts).expect("seeds");
+        let res = paper_cmd::preview(&engine, &mode, &d.drafts, seeds)
+            .await
+            .expect("preview");
+        let deps = PaperDeps {
+            engine: &engine,
+            money: &|| Money::Practice,
+            dialog: Arc::new(FakeDialog::answers([answer])),
+            db: w.db.clone(),
+        };
+        assert_eq!(paper_cmd::submit(&deps, &res.token).await.is_ok(), placed);
+    }
+    let err = w.seeds(&id, &d.drafts).expect_err("sent");
+    assert_eq!(err.message, crate::guided::journal::MSG_ALREADY_SENT);
 }

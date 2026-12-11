@@ -6,7 +6,8 @@ import { ErrorState, Skeleton } from "../../components";
 import { cx } from "../../components/cx";
 import { toAppError, type AlertRule } from "../../lib/types";
 import { AlertActionError, AlertButtons, AlertStatusBadge, useAlertActions } from "./AlertControls";
-import { conditionText, repeatText, subjectText } from "./alertFormat";
+import { useModeStore } from "../shell/modeStore";
+import { conditionText, isPnlKind, PNL_REAL_ACCOUNT, repeatText, subjectText } from "./alertFormat";
 import { NO_ALERTS_TEXT, RUNS_WHILE_OPEN_TEXT } from "./AlertsPage";
 import { useAlertHighlights, useAlerts } from "./queries";
 
@@ -15,6 +16,7 @@ export const YOUR_ALERTS = "Your alerts";
 export function YourAlerts({ onDeleted }: { onDeleted: (rule: AlertRule) => void }) {
   const alerts = useAlerts();
   const fired = useAlertHighlights((s) => s.fired);
+  const practice = useModeStore((s) => s.state?.money === "practice");
   const headingRef = useRef<HTMLHeadingElement>(null);
   const actions = useAlertActions((rule) => {
     // The pressed button goes away with its row.
@@ -68,6 +70,9 @@ export function YourAlerts({ onDeleted }: { onDeleted: (rule: AlertRule) => void
                 </span>{" "}
                 {conditionText(rule)} <span className="text-muted">· {repeatText(rule)}</span>
               </p>
+              {practice && isPnlKind(rule.kind) && (
+                <p className="text-[12px] text-live">{PNL_REAL_ACCOUNT}</p>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <AlertStatusBadge rule={rule} />
                 <span className="flex gap-1">

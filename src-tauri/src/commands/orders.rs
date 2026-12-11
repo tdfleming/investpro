@@ -10,8 +10,9 @@ use tauri::State;
 
 use crate::clearstreet::models::Order;
 use crate::commands::coach::tag_reasons_later;
+use crate::commands::guided::PlanDeps;
 use crate::commands::live::selected_account as selected_account_info;
-use crate::commands::rebalance::journal_seeds;
+use crate::commands::rebalance::{plan_deps, preview_seeds};
 use crate::error::AppError;
 use crate::mode::{Mode, Money};
 use crate::orders::OrderDraft;
@@ -114,15 +115,16 @@ pub async fn preview_batch(
     // Pro never sends an id, and one sent anyway is ignored). The gate re-checks the mode
     // and the drafts.
     let journal = match guided_plan_id {
-        Some(id) if state.mode.current() == (Mode::Guided, Money::Real) => journal_seeds(
-            &state.guided_plans,
-            &state.coach_answers.chats,
-            &id,
-            Money::Real,
-            Some(account_id),
-            &drafts,
-            now,
-        )?,
+        Some(id) if state.mode.current() == (Mode::Guided, Money::Real) => {
+            let deps = PlanDeps {
+                now,
+                ..plan_deps(&state)
+            };
+            if deps.account.map(|a| a.id) != Some(account_id) {
+                return Err(AppError::not_connected());
+            }
+            preview_seeds(&deps, &state.coach_answers.chats, &id, &drafts).await?
+        }
         _ => vec![],
     };
     preview::preview_batch_guided(

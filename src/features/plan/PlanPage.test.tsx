@@ -131,7 +131,11 @@ describe("the coach's draft", () => {
 
   it("a failure gives the starter plan; only Try again asks again, and the form stays", async () => {
     const user = userEvent.setup();
-    vi.mocked(ipc.coachPlanDraft).mockRejectedValueOnce(appError("api", "Coach is down."));
+    // What Rust sends (M3): the starter plan, and why the coach gave none.
+    vi.mocked(ipc.coachPlanDraft).mockResolvedValueOnce({
+      ...draft({ source: "template" }),
+      coachError: appError("api", "Coach is down."),
+    });
     const client = createQueryClient();
     const first = renderPage(client);
     expect(await screen.findByText(`${COACH_COPY.planDraftFailed} Coach is down.`)).toBeVisible();
@@ -155,6 +159,15 @@ describe("the coach's draft", () => {
     renderPage();
     expect(await screen.findByText("Starter plan")).toBeInTheDocument();
     expect(screen.queryByText(COACH_COPY.planDraftReady)).not.toBeInTheDocument();
+    // Without `coachError` (the coach was turned off meanwhile) it isn't a failure.
+    expect(screen.queryByText(new RegExp(COACH_COPY.planDraftFailed))).not.toBeInTheDocument();
+  });
+
+  it("a rejected call fails the same way", async () => {
+    vi.mocked(ipc.coachPlanDraft).mockRejectedValueOnce(appError("internal", "Broke."));
+    renderPage();
+    expect(await screen.findByText(`${COACH_COPY.planDraftFailed} Broke.`)).toBeVisible();
+    expect(screen.getByText("Starter plan")).toBeInTheDocument();
   });
 
   it.each([

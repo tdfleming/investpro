@@ -36,7 +36,8 @@ export type Outcome =
 /** How a send goes on. `uncertain`: an error after which the orders may have been sent. */
 export type SendState =
   | { state: "sending" }
-  | { state: "not_sent" }
+  /** `error`: why, unless the user pressed the safe button. */
+  | { state: "not_sent"; error?: AppError }
   | { state: "sent"; outcome: Outcome; preview: PreviewResult }
   | { state: "uncertain"; error: AppError };
 
@@ -221,7 +222,8 @@ export function useOrderReview({
       if (!nothingSent) setUsedToken(current.token);
       // Safe button in Rust's dialog: nothing sent, the token stays valid, nothing to show.
       if (err.kind !== "cancelled_by_user") setSendError(err);
-      onSend(nothingSent ? { state: "not_sent" } : { state: "uncertain", error: err });
+      const why = err.kind === "cancelled_by_user" ? {} : { error: err };
+      onSend(nothingSent ? { state: "not_sent", ...why } : { state: "uncertain", error: err });
     } finally {
       sendingRef.current = false;
       setSending(false);

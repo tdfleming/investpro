@@ -584,6 +584,8 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     // 5. Single use; then the audit row before anything is sent (S-16).
     let batch = deps.previews.consume(token, account_id)?;
     let ready = batch.ready_orders();
+    // N5-05 (L3): a coach rebalance is sent once. Taken back below when nothing left the app.
+    let claim = journal::claim_sent(&batch.journal)?;
     // N3-04: the Guided trade's journal entry (a coach rebalance: one per order), after the
     // dialog and before anything is sent. If it can't be written, nothing is sent (like the
     // audit row).
@@ -596,11 +598,19 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
             .map(|o| (o.draft_id.clone(), o.client_order_id.clone()))
             .collect();
         let now = chrono::Utc::now();
-        tokio::task::spawn_blocking(move || {
+        let written = tokio::task::spawn_blocking(move || {
             journal::write_trades(&db, &seeds, Some(account_id), &ready, now)
         })
         .await
-        .map_err(AppError::from)??
+        .map_err(AppError::from)
+        .and_then(|w| w);
+        match written {
+            Ok(entries) => entries,
+            Err(e) => {
+                claim.release();
+                return Err(e);
+            }
+        }
     };
     let started = match audit::start(
         &deps.db,
@@ -617,6 +627,7 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
         Ok(id) => id,
         Err(e) => {
             journal_not_sent(&deps.db, &entries).await;
+            claim.release();
             return Err(e);
         }
     };
@@ -626,6 +637,7 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     if let Err(e) = write_pending(&deps.db, pending_rows(account_id, &ready)).await {
         tracing::error!(error = %e.message, "couldn't record orders before sending; nothing sent");
         journal_not_sent(&deps.db, &entries).await;
+        claim.release();
         audit::finish(
             &deps.db,
             started,
@@ -657,6 +669,12 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
 
     // 7. Map, reconcile unknowns, audit.
     let result = map_response(&ready, response);
+    let nothing_left = result.accepted.is_empty()
+        && result.unknown.is_empty()
+        && result.rejected.iter().all(|r| r.error_type == "NOT_SENT");
+    if nothing_left {
+        claim.release();
+    }
     // The journal follows the result before reconciliation can start (N3-04).
     for entry in entries {
         let mine = |id: &String| entry.client_order_ids.contains(id);

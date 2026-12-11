@@ -1338,9 +1338,15 @@ type CoachAnswer = {
 type CoachProposal =
   | { kind: 'order'; proposalId: string; lines: string[]; explanation: string }
   | { kind: 'rebalance'; proposalId: string; lines: string[]; explanation: string }
-  | { kind: 'alert'; proposalId: string; rule: AlertRuleInput; explanation: string }
+  | { kind: 'alert'; proposalId: string; rule: AlertRuleInput; name: string; explanation: string }  // name: ClearStreet's
   | { kind: 'screener'; proposalId: string; request: ScreenerSearchRequest; plainFilters: string[]; dropped: string[] }
-  | { kind: 'plan_change'; proposalId: string; plan: PlanInput; changes: string[] };
+  | { kind: 'plan_change'; proposalId: string; plan: PlanInput; changes: string[]; coachError?: AppError };
+type ProposalDrafts = {
+  drafts: OrderDraft[];
+  notAdded: { symbol: string; message: string }[];
+  facts: Record<string, PretradeFact[]>;   // by draftId: what the journal records as shown
+  names: Record<string, string>;           // by draftId: ClearStreet's name of the instrument
+};
 type PretradeReview = { facts: PretradeFact[]; answer: CoachAnswer | null; coachError?: AppError };
 ```
 
@@ -1384,7 +1390,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_nl_alert` | `text: string` | `CoachProposal` (`alert`) | Rule checked with `save_alert` validation; saved only by the user. |
 | `coach_rebalance` | — | `CoachProposal` (`rebalance`) | Needs an accepted plan. |
 | `coach_plan_draft` | — | `CoachProposal` (`plan_change`) | From the saved profile; the user edits and saves it with `plan_save_draft`. Falls back to `plan_template` when the coach is off. |
-| `coach_proposal_to_drafts` | `proposalId: string` | `{ drafts: OrderDraft[]; notAdded: { symbol: string; message: string }[] }` | N-10 / C-4. Proposals live in memory 30 min, dropped on mode/money/account/session change (then `validation` "This suggestion has expired. Ask the coach again."). |
+| `coach_proposal_to_drafts` | `proposalId: string` | `ProposalDrafts` | N-10 / C-4. Proposals live in memory 30 min, dropped on mode/money/account/session change (then `validation` "This suggestion has expired. Ask the coach again."). |
 | `coach_feedback` | `answerId: string, rating: 'up' \| 'down', comment?: string` | `void` | Stored locally only (`coach_cache.feedback`); never sent anywhere. |
 
 **As built (N4-02):** `coach_status`, `coach_consent_text`, `coach_consent_accept`,
@@ -1497,16 +1503,39 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `coach_proposal_to_drafts`: Guided mode only, and an accepted plan is needed here too. It also
   answers `blocked` "Couldn't check which of your holdings are broad funds. Try again." when
   the broad-fund list couldn't be read for a symbol it needs. Other messages in `notAdded`
-  come from SAFETY.md §9.2 and the field checks, plus the two in §9.4.
+  come from SAFETY.md §9.2 and the field checks, plus those in §9.4: an open order for the
+  instrument ("You already have an open order for {SYM}. Wait until it fills, or cancel it
+  first."), a buy of something neither held nor on the broad-fund list ("You don't own {SYM},
+  and it isn't on the broad-fund list. A rebalance only buys those."), the plan's direction and
+  its limit for one company. An open-order read that fails is an error, never "none"; an open
+  order that can't be valued → `blocked` "Couldn't value your open order for {SYM}. Try
+  again.", and one without an instrument or symbol → `blocked` "Couldn't tell which instrument
+  one of your open orders is for. Try again.".
+- `facts` and `names` have an entry per draft id. `facts` are computed like
+  `guided_plan_order`'s (with the earnings date) and include the batch's earlier buys; they are
+  what the journal records, so the review shows them with each order.
+- `preview_batch` / `paper_preview` with a proposal id check the plan part again from fresh
+  reads (holdings, open orders, broad funds): open orders, the not-held rule and the plan's
+  direction. A wrong-way order there → `blocked` "{SYM}: This trade wouldn't bring you closer
+  to your plan.".
+- Once a submit of a proposal may have left the app (accepted, rejected by the broker, or
+  unknown), neither `coach_proposal_to_drafts` nor a preview accepts it: `validation` "These
+  orders may already have been sent. Check your holdings, then ask the coach again.". A
+  declined dialog, a refusal before sending (`NOT_SENT`) or a journal/audit write failure
+  doesn't count.
 - `coach_nl_screener`: at most 10 filters; the rest go to `dropped`. Nothing usable → an empty
   `request.filters`, with the reasons in `dropped`. `request` has only `filters`.
 - `coach_nl_alert`: an alert always has an instrument. No number in the text, or another one
   in the answer → `validation` `details.text` "Include the price or percent the alert should
   use, like $180 or 5%.". For the profit and loss alerts a loss may be typed without its
-  minus sign.
+  minus sign, but the sign must agree with the words: a minus or plus typed before the number
+  decides, else loss words ("lose", "down", …); otherwise → `validation` `details.text` "Say
+  whether you mean a gain or a loss: write a loss with a minus sign, like -$500, and a gain like
+  +$500.". `name` is ClearStreet's name of the instrument (its symbol when it has none).
 - `coach_plan_draft` rejects only without a saved profile (as `plan_template`). Coach off, not
   connected, failed, over the cap, stopped or out of bounds → the template
-  (`plan.source: 'template'`). `changes` compares with the accepted plan, one line per changed
+  (`plan.source: 'template'`). With the coach on, the template comes with `coachError` (why the
+  coach gave none); with the coach off it has none. `changes` compares with the accepted plan, one line per changed
   number, and is empty without one.
 
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**

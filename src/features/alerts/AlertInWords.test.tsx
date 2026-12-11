@@ -15,6 +15,7 @@ import { COACH_COPY } from "../coach/copy";
 import { deferred, GUIDED_PRACTICE, INST, NEW, ON } from "../coach/testUtils";
 import { useModeStore } from "../shell/modeStore";
 import { useSessionStore } from "../shell/sessionStore";
+import { PNL_REAL_ACCOUNT } from "./alertFormat";
 import { ALERT_COPY, alertSuggestion } from "./AlertInWords";
 import { NO_ALERTS_TEXT, RUNS_WHILE_OPEN_TEXT } from "./AlertsPage";
 import { YOUR_ALERTS } from "./YourAlerts";
@@ -44,6 +45,7 @@ const PROPOSAL: CoachProposalOf<"alert"> = {
     value: "180.00",
     repeat: "once",
   },
+  name: "Apple Inc.",
   explanation: "Tells you once when Apple trades below $180.",
 };
 const SAVED: AlertRule = {
@@ -143,6 +145,48 @@ describe("alerts in words", () => {
     expect(await screen.findByText(/^Alert saved: AAPL/)).toBeInTheDocument();
     expect(screen.getByText(RUNS_WHILE_OPEN_TEXT)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "SUGGESTED ALERT" })).not.toBeInTheDocument();
+  });
+
+  it("shows ClearStreet's name with the ticker", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    const card = await suggest(user);
+    expect(within(card).getByTestId("instrument-name")).toHaveTextContent("Apple Inc.");
+  });
+
+  it("with practice money, says plainly that P&L alerts watch the real account", async () => {
+    const pnl: CoachProposalOf<"alert"> = {
+      ...PROPOSAL,
+      rule: { ...PROPOSAL.rule, kind: "position_pnl_below", value: "-500" },
+    };
+    vi.mocked(ipc.coachNlAlert).mockResolvedValue(pnl);
+    vi.mocked(ipc.listAlerts).mockResolvedValue([
+      { ...SAVED, kind: "position_pnl_below", value: "-500" },
+      { ...SAVED, id: "r2" },
+    ]);
+    const user = userEvent.setup();
+    const first = renderPanel();
+    const card = await suggest(user);
+    expect(within(card).getByText(PNL_REAL_ACCOUNT)).toBeInTheDocument();
+    // "Your alerts": only the P&L row says it.
+    const list = await screen.findByRole("list", { name: YOUR_ALERTS });
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent(PNL_REAL_ACCOUNT);
+    expect(rows[1]).not.toHaveTextContent(PNL_REAL_ACCOUNT);
+    // The form says it in the field's hint.
+    await user.click(within(card).getByRole("button", { name: "Review alert" }));
+    expect(await screen.findByLabelText(/^P&L/)).toHaveAccessibleDescription(
+      new RegExp(PNL_REAL_ACCOUNT),
+    );
+    first.unmount();
+
+    // Real money: no such note.
+    useModeStore.getState().setState({ ...GUIDED_PRACTICE, money: "real" });
+    renderPanel();
+    await suggest(user);
+    expect(await screen.findByRole("list", { name: YOUR_ALERTS })).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(PNL_REAL_ACCOUNT))).not.toBeInTheDocument();
   });
 
   it("Cancel saves nothing and keeps the suggestion; Dismiss drops it", async () => {

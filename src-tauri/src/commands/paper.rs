@@ -28,7 +28,8 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::commands::coach::tag_reasons_later;
-use crate::commands::rebalance::journal_seeds;
+use crate::commands::guided::PlanDeps;
+use crate::commands::rebalance::{plan_deps, preview_seeds};
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
 use crate::guided::journal::{self, TradeSeed};
@@ -206,6 +207,8 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
         return Err(e);
     }
     let batch = deps.engine.consume(token)?;
+    // N5-05 (L3): a coach rebalance is placed once.
+    let claim = journal::claim_sent(&batch.journal)?;
     // N3-04: the Guided trade's journal entry (a coach rebalance: one per order), after the
     // dialogs and before anything is placed. If it can't be written, nothing is placed (like
     // the real gate's audit row).
@@ -217,9 +220,16 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
             .map(|o| (o.draft_id.clone(), o.id.clone()))
             .collect();
         let now = chrono::Utc::now();
-        tokio::task::spawn_blocking(move || journal::write_trades(&db, &seeds, None, &ready, now))
-            .await
-            .map_err(AppError::from)??;
+        let written = tokio::task::spawn_blocking(move || {
+            journal::write_trades(&db, &seeds, None, &ready, now)
+        })
+        .await
+        .map_err(AppError::from)
+        .and_then(|w| w);
+        if let Err(e) = written {
+            claim.release();
+            return Err(e);
+        }
     }
     deps.engine.execute(&batch).await
 }
@@ -361,20 +371,16 @@ pub async fn paper_preview(
     let mode_service = state.mode.clone();
     let mode = move || mode_service.money_and_epoch();
     require_practice(&money_of(&state))?;
-    let journal = guided_plan_id
-        .map(|id| {
-            journal_seeds(
-                &state.guided_plans,
-                &state.coach_answers.chats,
-                &id,
-                Money::Practice,
-                None,
-                &drafts,
-                chrono::Utc::now(),
-            )
-        })
-        .transpose()?
-        .unwrap_or_default();
+    let journal = match guided_plan_id {
+        Some(id) => {
+            let deps = PlanDeps {
+                mode: (state.mode.current().0, Money::Practice),
+                ..plan_deps(&state)
+            };
+            preview_seeds(&deps, &state.coach_answers.chats, &id, &drafts).await?
+        }
+        None => Vec::new(),
+    };
     preview(&state.paper, &mode, &drafts, journal).await
 }
 

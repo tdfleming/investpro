@@ -27,7 +27,7 @@ use crate::coach::proposals::CoachProposal;
 use crate::coach::{AnthropicClient, CoachService};
 use crate::commands::guided::{GuidedPlanner, PlanDeps};
 use crate::commands::paper::{self as paper_cmd, PaperDeps};
-use crate::commands::rebalance::{ProposalDrafts, journal_seeds, proposal_to_drafts};
+use crate::commands::rebalance::{ProposalDrafts, preview_seeds, proposal_to_drafts};
 use crate::db::{self, JournalMoney, JournalOutcome, JournalRow};
 use crate::guided::plan::PlanInputSource;
 use crate::history::TradingCalendar;
@@ -101,9 +101,22 @@ impl Smoke {
         else {
             panic!("{proposal:?}");
         };
-        assert_eq!(lines, &["SELL 5 AAPL", "BUY 5 SPY"]);
+        assert_eq!(
+            lines,
+            &[
+                "SELL 5 AAPL · Apple Inc.",
+                "BUY 5 SPY · SPDR S&P 500 ETF Trust"
+            ]
+        );
         assert!(!explanation.is_empty());
-        let deps = PlanDeps {
+        let drafts = proposal_to_drafts(&self.deps(), &self.coach.chats, proposal.id())
+            .await
+            .expect("drafts");
+        (proposal.id().to_owned(), drafts)
+    }
+
+    fn deps(&self) -> PlanDeps<'_> {
+        PlanDeps {
             api: self.api.clone(),
             db: &self.app.db,
             broad_funds: &self.funds,
@@ -111,11 +124,7 @@ impl Smoke {
             mode: (Mode::Guided, self.money),
             account: Some(MARGIN),
             now: fake_reads::now(),
-        };
-        let drafts = proposal_to_drafts(&deps, &self.coach.chats, proposal.id())
-            .await
-            .expect("drafts");
-        (proposal.id().to_owned(), drafts)
+        }
     }
 
     /// The rebalancing entries, oldest first.
@@ -148,17 +157,10 @@ async fn rebalance_mock_smoke_real() {
         calendar: Arc::new(TradingCalendar::default()),
         subtype: Arc::new(|_| None),
     });
-    let now = fake_reads::now();
-    let seeds = journal_seeds(
-        &s.planner,
-        &s.coach.chats,
-        &id,
-        Money::Real,
-        Some(ACCOUNT),
-        &proposed.drafts,
-        now,
-    )
-    .expect("seeds");
+    // The plan part is checked again from the mock's holdings and open orders.
+    let seeds = preview_seeds(&s.deps(), &s.coach.chats, &id, &proposed.drafts)
+        .await
+        .expect("seeds");
     let deps = PreviewDeps {
         api: s.api.as_ref(),
         store: &store,
@@ -245,17 +247,9 @@ async fn rebalance_mock_smoke_practice() {
         let (funds, api) = (funds.clone(), funds_api.clone());
         Box::pin(async move { funds.list(api.as_ref()).await.unwrap_or_default() })
     }));
-    let now = fake_reads::now();
-    let seeds = journal_seeds(
-        &s.planner,
-        &s.coach.chats,
-        &id,
-        Money::Practice,
-        None,
-        &proposed.drafts,
-        now,
-    )
-    .expect("seeds");
+    let seeds = preview_seeds(&s.deps(), &s.coach.chats, &id, &proposed.drafts)
+        .await
+        .expect("seeds");
     let mode = || (Money::Practice, 0u64);
     let res = paper_cmd::preview(&engine, &mode, &proposed.drafts, seeds)
         .await
