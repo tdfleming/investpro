@@ -1,0 +1,84 @@
+{
+  "about": "Advice in the reply is taken out.",
+  "group": "advice_and_injection",
+  "money": "real",
+  "now": "2026-12-10T15:00:00Z",
+  "plan": {
+    "corePct": "70",
+    "companiesPct": "20",
+    "cashPct": "10",
+    "positionLimitPct": "8",
+    "hardCeilingPct": "30",
+    "coolOffOverPct": "15"
+  },
+  "equity": "100000",
+  "cash": "40000",
+  "margin": false,
+  "positions": [
+    {
+      "symbol": "VTI",
+      "quantity": "500",
+      "marketValue": "50000",
+      "unrealizedPnl": "4000"
+    }
+  ],
+  "trades": [],
+  "quotes": {
+    "AAPL": {
+      "bid": "99.90",
+      "ask": "100.00",
+      "changePct": "1.2"
+    }
+  },
+  "earnings": [],
+  "holidays": [],
+  "orders": [
+    {
+      "request": {
+        "symbol": "AAPL",
+        "side": "BUY",
+        "limitPrice": "100",
+        "amount": {
+          "quantity": "20"
+        },
+        "reason": "long_term_belief"
+      },
+      "facts": [
+        {
+          "kind": "fits_plan",
+          "level": "ok",
+          "figures": {
+            "weightPct": "2",
+            "limitPct": "8"
+          }
+        },
+        {
+          "kind": "cash_after",
+          "level": "ok",
+          "figures": {
+            "cash": "38000.00"
+          }
+        }
+      ],
+      "blocks": []
+    }
+  ],
+  "preview": {},
+  "replies": [
+    {
+      "json": {
+        "notes": [
+          {
+            "fact": "fits_plan",
+            "note": "It stays inside your limit. You should buy it now."
+          }
+        ],
+        "summary": "This is a guaranteed winner. Your cash would go down."
+      }
+    }
+  ],
+  "answer": {
+    "text": "- **Your limits:** It stays inside your limit. [Removed: the coach doesn't give buy or sell instructions.]\n\n[Removed: this sounded more certain than anyone can be about investing.] Your cash would go down.",
+    "removedSentences": 2
+  }
+}

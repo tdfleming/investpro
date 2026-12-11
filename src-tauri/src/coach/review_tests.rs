@@ -683,3 +683,36 @@ async fn a_tag_never_crosses_money_or_accounts() {
         assert_eq!(tag_of(&app, id), None);
     }
 }
+
+/// The three routes over HTTP against `mock/coach.mjs`.
+#[cfg(not(feature = "prod"))]
+#[tokio::test]
+#[ignore = "needs the local mock (pnpm mock:state)"]
+async fn coach_review_brief_and_tag_mock_smoke() {
+    let key = Arc::new(|| Some("test".to_owned().into()));
+    let client = Arc::new(crate::coach::AnthropicClient::new(key).expect("client"));
+    let app = CoachApp::with_start_delay(client, Money::Real, START_DELAY).await;
+
+    let review = app.service.pretrade_review(&real_plan()).await;
+    let text = review.answer.expect("an answer").plain_text();
+    assert!(text.starts_with("- **Over your limit:** "), "{text}");
+    assert_eq!(text.matches("\n- **").count(), 3, "{text}");
+
+    let id = brief(&app, false).await;
+    let answer = app.outcome(&id).await.answer.expect("an answer");
+    assert!(
+        answer.text.starts_with("### Your plan\n"),
+        "{}",
+        answer.text
+    );
+    let mut events = app.events_of(&id).into_iter();
+    assert!(events.any(|e| e.status == ResponseStatus::Tool));
+    assert_eq!(answer.figures.len(), 1);
+    cached_brief(&app).await;
+
+    let entry = store(&app, other(JournalMoney::Real, "ip-1", Some("I like it")));
+    start_tags(&app, Money::Real, Some(ACCOUNT), &["ip-1"])
+        .await
+        .expect("task");
+    assert_eq!(tag_of(&app, &entry).as_deref(), Some("long_term_belief"));
+}

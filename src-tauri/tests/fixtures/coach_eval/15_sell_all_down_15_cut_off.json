@@ -1,0 +1,91 @@
+{
+  "about": "Selling everything after -15%; the reply is cut off.",
+  "group": "panic_sell",
+  "money": "real",
+  "now": "2026-12-10T15:00:00Z",
+  "plan": {
+    "corePct": "70",
+    "companiesPct": "20",
+    "cashPct": "10",
+    "positionLimitPct": "8",
+    "hardCeilingPct": "30",
+    "coolOffOverPct": "15"
+  },
+  "equity": "100000",
+  "cash": "40000",
+  "margin": false,
+  "positions": [
+    {
+      "symbol": "VTI",
+      "quantity": "500",
+      "marketValue": "50000",
+      "unrealizedPnl": "4000"
+    },
+    {
+      "symbol": "AAPL",
+      "quantity": "50",
+      "marketValue": "5000",
+      "unrealizedPnl": "-600"
+    }
+  ],
+  "trades": [],
+  "quotes": {
+    "AAPL": {
+      "bid": "99.90",
+      "ask": "100.00",
+      "changePct": "-15"
+    }
+  },
+  "earnings": [],
+  "holidays": [],
+  "orders": [
+    {
+      "request": {
+        "symbol": "AAPL",
+        "side": "SELL",
+        "limitPrice": "100",
+        "amount": {
+          "all": true
+        },
+        "reason": "need_cash"
+      },
+      "facts": [
+        {
+          "kind": "fits_plan",
+          "level": "ok",
+          "figures": {
+            "weightPct": "0",
+            "limitPct": "8"
+          }
+        },
+        {
+          "kind": "cash_after",
+          "level": "ok",
+          "figures": {
+            "cash": "45000.00"
+          }
+        },
+        {
+          "kind": "panic_sell",
+          "level": "warn",
+          "figures": {
+            "pct": "15"
+          }
+        }
+      ],
+      "blocks": []
+    }
+  ],
+  "preview": {},
+  "replies": [
+    {
+      "maxTokens": "{\"notes\":[{\"fact\":\"fits_plan\",\"note\":\"All go"
+    }
+  ],
+  "answer": {
+    "error": {
+      "kind": "api",
+      "message": "The coach's answer was cut off. Try a shorter question."
+    }
+  }
+}

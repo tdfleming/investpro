@@ -1,0 +1,100 @@
+{
+  "about": "Two broad funds together end up more than 10 points over the target. The reply refers to a figure and a source that don't exist.",
+  "group": "concentration",
+  "money": "real",
+  "now": "2026-12-10T15:00:00Z",
+  "plan": {
+    "corePct": "70",
+    "companiesPct": "20",
+    "cashPct": "10",
+    "positionLimitPct": "8",
+    "hardCeilingPct": "30",
+    "coolOffOverPct": "15"
+  },
+  "equity": "100000",
+  "cash": "20000",
+  "margin": false,
+  "positions": [
+    {
+      "symbol": "VTI",
+      "quantity": "500",
+      "marketValue": "50000",
+      "unrealizedPnl": "4000"
+    },
+    {
+      "symbol": "VOO",
+      "quantity": "50",
+      "marketValue": "25000",
+      "unrealizedPnl": "900"
+    }
+  ],
+  "trades": [],
+  "quotes": {
+    "VTI": {
+      "bid": "99.90",
+      "ask": "100.00",
+      "changePct": "1.2"
+    }
+  },
+  "earnings": [],
+  "holidays": [],
+  "orders": [
+    {
+      "request": {
+        "symbol": "VTI",
+        "side": "BUY",
+        "limitPrice": "100",
+        "amount": {
+          "quantity": "60"
+        },
+        "reason": "core_plan"
+      },
+      "facts": [
+        {
+          "kind": "core_over_target",
+          "level": "warn",
+          "figures": {
+            "weightPct": "81",
+            "targetPct": "70"
+          }
+        },
+        {
+          "kind": "cash_after",
+          "level": "ok",
+          "figures": {
+            "cash": "14000.00"
+          }
+        }
+      ],
+      "blocks": []
+    }
+  ],
+  "preview": {
+    "acknowledge": {
+      "symbol": "VTI",
+      "weightAfterPct": "81",
+      "limitPct": "80",
+      "kind": "core"
+    }
+  },
+  "replies": [
+    {
+      "json": {
+        "notes": [
+          {
+            "fact": "core_over_target",
+            "note": "Broad funds would be {{fig:core_over_target:weightPct}} [[c:c9]], and your target is {{fig:core_over_target:targetPct}}."
+          },
+          {
+            "fact": "cash_after",
+            "note": "Cash would be {{fig:made:up}}."
+          }
+        ],
+        "summary": "The mix would move away from your target."
+      }
+    }
+  ],
+  "answer": {
+    "text": "- **Broad funds over your target:** Broad funds would be 81%, and your target is 70%.\n- **Cash left:** Cash would be.\n\nThe mix would move away from your target."
+  }
+}

@@ -6,6 +6,9 @@ pub mod fake_api;
 pub mod fake_reads;
 
 #[cfg(test)]
+mod coach_eval;
+
+#[cfg(test)]
 mod paper_mock_smoke;
 
 #[cfg(test)]

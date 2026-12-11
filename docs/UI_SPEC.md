@@ -1633,6 +1633,11 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
      your portfolio. You'll get a 30-second pause before you can send it."
    Under it, the coach's note (teal-bordered card, restricted renderer, disclaimer). Coach
    off or failed: the facts alone + "Coach unavailable. These checks still apply."
+   **As built (N5-01, Rust):** the note has one bullet per check the coach explained, titled by
+   the app, then a short summary. The titles (not in the list above, so new strings): "Your
+   limits", "Over your limit", "Broad funds over your target", "Cash left", "Earnings soon",
+   "Big rise today", "Big fall today", "Possible wash sale", "Recent trade", "Day trade",
+   "Large order".
 6. **Review and confirm** — the preview in plain words: "{Buy|Sell} about {qty} shares of
    {Name} at up to {limit}" · "Estimated {cost|proceeds}: {amount}" · "Assumes a full fill
    at the limit price. Not a guarantee of fill or final cost." · line "Practice money" /

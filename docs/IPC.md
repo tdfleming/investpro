@@ -1467,6 +1467,26 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - Explanations describe, because C-8 removes orders ("This would sell 5 shares…", never "Sell
   5 shares…"). `lines` are written by Rust, not by the model.
 
+**As built (N5-01, N5-02, N5-06 tagging), Rust:** `coach/routes/{pretrade,daily_brief,reason_tag}.rs`.
+- `coach_pretrade_review` rejects with the journal's texts: plan gone or expired, plan for the
+  other kind of money, or (real money) for another account; and "Guided trades are only
+  available in Guided mode." in Pro. Not connected → the facts with a `coachError`. If the money
+  or account changes while the coach answers → `coachError` `cancelled_by_user`.
+- `answer.text`: one line per fact the coach wrote about, `- **{title}:** note`, in the order of
+  the facts (titles: UI_SPEC §10.6), then a summary. Figures have ids like
+  `over_limit:weightPct`.
+- The kept answer comes back with `cached: true` and `costUsd: "0.0000"`. A failure isn't kept:
+  asking again sends again. Calls that arrive while one is running get that one's result, also
+  when it failed.
+- `coachSummary` is what is there when the journal entry is written. The submit doesn't wait, so
+  an answer that comes later isn't in the entry.
+- `coach_daily_brief` returns errors only for coach off and not connected; the cap and everything
+  later is the final event. A second call while a brief is running (with or without `refresh`)
+  returns the running one's `requestId` and starts nothing.
+- `reasonTag` is only one of the reasons the trade offers for that side. "Other", a failure or a
+  coach that is off leaves it out. No event says that it was written: the next `journal_list`
+  has it. Rejected orders aren't tagged.
+
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
 `get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,
 `get_instrument`, `search_instruments`, `get_fundamentals`, `get_news`, `get_events`,

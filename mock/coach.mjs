@@ -38,7 +38,7 @@ const TEXT_ANSWERS = {
     "An **ETF** is a fund that holds many investments and trades like one stock. Buying one spreads your money out.",
   ask: "This would be {fig} of your portfolio {cite}. Your plan sets a limit for each company, so compare the two before you decide.",
   daily_brief:
-    "Nothing in your plan needs attention today. Your largest company is {fig} of your portfolio {cite}.",
+    "### Your plan\nYour largest holding is at {fig} {cite}. Nothing in your plan needs attention today.\n\n### Coming up\nNo events in the next two weeks.",
   monthly_review:
     "You followed your plan this month. Your largest company ended the month at {fig} {cite}.",
   thesis_revisit:
@@ -59,8 +59,8 @@ const JSON_ANSWERS = {
     price_compared: "It is priced higher than most similar companies.",
   },
   pretrade_review: {
-    notes: [{ kind: "fits_plan", note: "This stays within the limit in your plan: {fig}." }],
-    summary: "This trade fits your plan.",
+    notes: [],
+    summary: "The app's checks above are the part worth reading twice. Waiting is always allowed.",
   },
   nl_screener: {
     filters: [
@@ -118,6 +118,31 @@ function fillTokens(text, body) {
   return text.replaceAll("{fig}", `{{fig:${fig}}}`).replaceAll("{cite}", `[[c:${cite}]]`);
 }
 
+/** One note for each fact in the app data, with the fact's first figure. */
+function pretradeReview(body) {
+  const lines = strings(body.messages).flatMap((text) => text.split("\n"));
+  const line = lines.find((l) => l.startsWith("{") && l.includes('"facts":['));
+  const facts = line ? JSON.parse(line).facts : [];
+  const notes = facts.map((fact) => {
+    const ref = Object.values(fact).find((v) => v?.ref)?.ref;
+    return { fact: fact.fact, note: ref ? `The app's number here is ${ref}.` : "See above." };
+  });
+  return { ...JSON_ANSWERS.pretrade_review, notes };
+}
+
+/** A tag the request's schema offers for this side. */
+function reasonTag(body) {
+  const tags = body.output_config?.format?.schema?.properties?.tag?.enum ?? [];
+  const { tag } = JSON_ANSWERS.trade_reason_tag;
+  return { tag: tags.length === 0 || tags.includes(tag) ? tag : tags[0] };
+}
+
+function jsonAnswer(route, body) {
+  if (route === "pretrade_review") return pretradeReview(body);
+  if (route === "trade_reason_tag") return reasonTag(body);
+  return JSON_ANSWERS[route];
+}
+
 /** The same answer with its decimal strings as JSON numbers (the C-4 mistake). */
 function decimalsAsNumbers(value) {
   if (typeof value === "string") return /^\d+(\.\d+)?$/.test(value) ? Number(value) : value;
@@ -164,7 +189,7 @@ function answer(body, scenario) {
     stop_reason: "end_turn",
     content: [{ type: "text", text: fillTokens(t, body) }],
   });
-  const normal = () => text(TEXT_ANSWERS[route] ?? JSON.stringify(JSON_ANSWERS[route]));
+  const normal = () => text(TEXT_ANSWERS[route] ?? JSON.stringify(jsonAnswer(route, body)));
   const refusal = () => ({
     stop_reason: "refusal",
     stop_details: { type: "refusal", category: "cyber", explanation: "Declined (mock)." },
@@ -185,6 +210,8 @@ function answer(body, scenario) {
     case "max_tokens":
       return { stop_reason: "max_tokens", content: [{ type: "text", text: "An ETF is a fu" }] };
     case "bad_json":
+      // This one has no decimals: a number in place of the text.
+      if (route === "pretrade_review") return text('{"notes":[],"summary":12}');
       return text(JSON.stringify(decimalsAsNumbers(JSON_ANSWERS[route] ?? JSON_ANSWERS.rebalance)));
     case "banned_phrase":
       return text("Apple makes phones. You should buy AAPL now.");
@@ -201,6 +228,10 @@ function answer(body, scenario) {
       return { ...served, model: FALLBACK_MODEL, content: [block, ...served.content] };
     }
     default:
+      // The brief looks the holdings up first.
+      if (route === "daily_brief" && body.tools?.length && rounds(body) === 0) {
+        return toolUse("get_holdings", {});
+      }
       return normal();
   }
 }

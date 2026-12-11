@@ -223,6 +223,46 @@ describe("coach endpoint: scenarios", () => {
     assert.equal(await answerFor("constructor"), await answerFor("ask"));
   });
 
+  it("pretrade_review: one note for each fact in the request, with its figure", async () => {
+    const facts = [
+      { fact: "over_limit", level: "warn", weightPct: { value: "9%", ref: "{{fig:over:w}}" } },
+      { fact: "chasing", level: "warn", pct: { value: "12%", ref: "{{fig:chasing:pct}}" } },
+    ];
+    const payload = body({
+      system: "route: pretrade_review",
+      messages: [{ role: "user", content: `The app's checks:\n${JSON.stringify({ facts })}` }],
+    });
+    const review = JSON.parse(textOf((await post(payload)).json));
+    assert.deepEqual(
+      review.notes.map((n) => n.fact),
+      ["over_limit", "chasing"],
+    );
+    assert.match(review.notes[1].note, /\{\{fig:chasing:pct\}\}/);
+    assert.ok(review.summary.length > 0);
+    await scenario("bad_json");
+    assert.equal(JSON.parse(textOf((await post(payload)).json)).summary, 12);
+  });
+
+  it("daily_brief: looks the holdings up, then answers in sections", async () => {
+    const payload = body({ system: "route: daily_brief", tools: [{ name: "get_holdings" }] });
+    const first = (await post(payload)).json;
+    assert.equal(first.content.find((b) => b.type === "tool_use").name, "get_holdings");
+    const result = "{{fig:weight_now:AAPL}} [[c:c1]]";
+    const second = textOf((await post(withToolResult(payload, first, result))).json);
+    assert.match(second, /^### Your plan\n.*\{\{fig:weight_now:AAPL\}\} \[\[c:c1\]\]/);
+  });
+
+  it("trade_reason_tag: only a tag the request offers", async () => {
+    const tagFor = async (tags) => {
+      const schema = { type: "object", properties: { tag: { type: "string", enum: tags } } };
+      const output_config = { effort: "low", format: { type: "json_schema", schema } };
+      const { json } = await post(body({ system: "route: trade_reason_tag", output_config }));
+      return JSON.parse(textOf(json)).tag;
+    };
+    assert.equal(await tagFor(["core_plan", "long_term_belief"]), "long_term_belief");
+    assert.equal(await tagFor(["rebalancing", "need_cash", "other"]), "rebalancing");
+  });
+
   it("stream: sends the documented events that add up to the same answer", async () => {
     await scenario("tool_use");
     const plain = (await post(body())).json;

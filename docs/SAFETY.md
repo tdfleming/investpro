@@ -1094,6 +1094,24 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - Conversations are in memory only. Nothing of a question or an `ask` answer is written to
   disk or logs; its rating is stored with the answer's id only.
 
+**As built (N5-01, N5-02, N5-06 tagging): `coach/routes/{pretrade,daily_brief,reason_tag}.rs`.**
+- **C-6.** `PretradeReview.facts` is a copy of the stored plan's facts, never read from the
+  model's JSON. The model returns one note per fact and a summary; Rust writes the text. A note
+  for a fact the plan doesn't have is dropped, as is a second note for the same fact. Every
+  failure is in `coachError`; the facts are always there.
+- **What a review sends:** side, symbol, shares, price, limit, estimated amount, the reason, the
+  note (wrapped and scrubbed), the checks with their figures, and the block texts. No plan,
+  draft or account id, no order type or time in force, no tools.
+- **One paid review per plan**, kept with the plan (10 minutes) and shared by calls that arrive
+  together. A brief that is running is joined, not asked for twice.
+- A brief is checked like an `ask` answer (the same `Chats` lock): after a change of money, mode
+  or account it ends as `cancelled`.
+- **The tag** runs from the submit commands (`commands/coach.rs` `tag_reasons`), as a task of its
+  own after the result is known. Nothing in `safety/` knows about it. It is asked for only while
+  the trade's money and account are the selected ones, and written only to an entry of that
+  money and account whose reason is `other` and whose tag is empty. The coach itself still can't
+  write to the journal (C-3).
+
 ### 9.5 Required tests (C-rules)
 
 - C-1: `c1_anthropic_key_not_in_logs` (capture `tracing` during a request: no key, no
@@ -1126,7 +1144,12 @@ a connection error before that is retried at most twice (honouring `retry-after`
   `c5_long_runs_take_linear_time`, `a_run_of_brackets_hides_no_token`,
   `unverified_offsets_are_utf16_units_of_the_final_text` and
   `streamed_text_equals_the_final_text_and_never_shows_a_raw_token`.
-- C-6: `c6_pretrade_facts_same_with_coach_off`, `c6_model_cannot_remove_a_flag`.
+- C-6: `c6_pretrade_facts_same_with_coach_off`, `c6_model_cannot_remove_a_flag`. As built
+  (N5-01): `coach/review_tests.rs`; also `coach_eval` (TESTING §7.4),
+  `a_review_sends_the_trade_the_reason_and_the_checks_only`, `a_plan_is_reviewed_once`,
+  `a_review_for_other_money_or_another_account_is_dropped`,
+  `the_answer_goes_to_the_journal_and_a_submit_never_waits_for_it` and, for the tag,
+  `a_tag_never_crosses_money_or_accounts`.
 - C-7: `c7_untrusted_text_wrapped_and_truncated`, `c7_injection_in_news_cannot_call_unlisted_tool`,
   `c7_system_prompt_prefix_is_byte_stable` (two requests: identical bytes up to the cache
   breakpoint). As built (N4-03): the first in `coach/context.rs`, the others in
