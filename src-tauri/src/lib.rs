@@ -2,6 +2,7 @@ pub mod alerts;
 pub mod chart;
 pub mod checked;
 pub mod clearstreet;
+pub mod coach;
 pub mod commands;
 pub mod config;
 pub mod db;

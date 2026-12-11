@@ -910,6 +910,8 @@ rule 8; TESTING.md §7).
   headers, `fallbacks: "default"`, SSE from `Response::chunk()`, timeouts (60 s, stream
   idle 30 s, total 5 min), retry rule (≤ 2, before any byte); `stop_reason` handling; the
   C-1, C-2, C-9 tests pass; `node --test mock/` passes the coach scenarios.
+- **As built**: SAFETY §9.4 "As built (N4-01)" and §9.5, TESTING §7.1, §7.2. The named tests
+  that need later code are listed in SAFETY §9.5.
 
 #### N4-02 Key, consent, settings and spend
 - **Depends on**: N4-01

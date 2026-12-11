@@ -3,8 +3,9 @@
 //! - stdout in debug builds, plus a daily-rotated file `investpro.<date>.log` in the app
 //!   log directory, keeping 7 files.
 //! - Every field whose name looks secret (`authorization`, `key`, `token`, `passphrase`,
-//!   `password`, `secret`) is written as `[redacted]`, and any `Bearer <value>` inside
-//!   other values is masked too. This is a safety net; code must still never log secrets.
+//!   `password`, `secret`, `x-api-key`) is written as `[redacted]`, and any
+//!   `Bearer <value>`, `x-api-key: <value>` or `sk-ant-…` (Anthropic key) inside other
+//!   values is masked too. This is a safety net; code must still never log secrets.
 
 use std::fmt;
 use std::path::Path;
@@ -22,13 +23,15 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 pub const REDACTED: &str = "[redacted]";
 
-const SENSITIVE_NAMES: [&str; 6] = [
+const SENSITIVE_NAMES: [&str; 7] = [
     "authorization",
     "key",
     "token",
     "passphrase",
     "password",
     "secret",
+    // Already covered by "key"; listed so it stays covered (SAFETY.md C-1).
+    "x-api-key",
 ];
 
 fn is_sensitive(name: &str) -> bool {
@@ -57,6 +60,60 @@ pub fn mask_bearer(input: &str) -> String {
     out
 }
 
+/// Replaces every Anthropic key (`sk-ant-…`, case-insensitive) with `[redacted]`.
+fn mask_anthropic_key(input: &str) -> String {
+    const NEEDLE: &str = "sk-ant-";
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while let Some(pos) = lower[i..].find(NEEDLE) {
+        let start = i + pos;
+        out.push_str(&input[i..start]);
+        out.push_str(REDACTED);
+        let rest = &input[start..];
+        i = start
+            + rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                .unwrap_or(rest.len());
+    }
+    out.push_str(&input[i..]);
+    out
+}
+
+/// Replaces the value after every `x-api-key` (`x-api-key: v`, `"x-api-key": "v"`, …).
+fn mask_api_key_header(input: &str) -> String {
+    const NEEDLE: &str = "x-api-key";
+    let is_separator = |c: char| matches!(c, ' ' | ':' | '=' | '"' | '\'' | '\\');
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while let Some(pos) = lower[i..].find(NEEDLE) {
+        let name_end = i + pos + NEEDLE.len();
+        let rest = &input[name_end..];
+        let value = name_end + rest.find(|c| !is_separator(c)).unwrap_or(rest.len());
+        out.push_str(&input[i..value]);
+        i = value;
+        // Only `name: value` and `name=value`, not the words "x-api-key header".
+        if input[name_end..value].contains([':', '=']) {
+            let rest = &input[value..];
+            let len = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '\\' | '}'))
+                .unwrap_or(rest.len());
+            if len > 0 {
+                out.push_str(REDACTED);
+            }
+            i = value + len;
+        }
+    }
+    out.push_str(&input[i..]);
+    out
+}
+
+/// Every mask applied to the text of a field or message.
+fn mask_secrets(input: &str) -> String {
+    mask_api_key_header(&mask_anthropic_key(&mask_bearer(input)))
+}
+
 /// Field formatter that wraps tracing-subscriber's default one and redacts secrets.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RedactingFields;
@@ -77,7 +134,7 @@ impl<V: Visit> Visit for RedactingVisitor<V> {
             self.0.record_str(field, REDACTED);
         } else {
             let text = format!("{value:?}");
-            let masked = mask_bearer(&text);
+            let masked = mask_secrets(&text);
             if masked == text {
                 self.0.record_debug(field, value);
             } else {
@@ -90,7 +147,7 @@ impl<V: Visit> Visit for RedactingVisitor<V> {
         if is_sensitive(field.name()) {
             self.0.record_str(field, REDACTED);
         } else {
-            self.0.record_str(field, &mask_bearer(value));
+            self.0.record_str(field, &mask_secrets(value));
         }
     }
 
@@ -194,6 +251,8 @@ pub(crate) mod test_support {
     use std::io;
     use std::sync::{Arc, Mutex};
 
+    use super::RedactingFields;
+
     /// An in-memory log sink (clone it into the layer's writer, read it afterwards).
     #[derive(Clone, Default)]
     pub struct Buf(pub Arc<Mutex<Vec<u8>>>);
@@ -202,6 +261,29 @@ pub(crate) mod test_support {
         pub fn text(&self) -> String {
             String::from_utf8_lossy(&self.0.lock().expect("lock")).into_owned()
         }
+    }
+
+    /// A subscriber that writes to `buf` through [`RedactingFields`], like the app's log.
+    pub fn subscriber(buf: &Buf) -> impl tracing::Subscriber + Send + Sync + use<> {
+        // With only one subscriber alive, tracing asks the *calling* thread's default
+        // whether a new log line is wanted, so a parallel test without a subscriber could
+        // switch that line off for this one. A second, silent subscriber prevents that.
+        static KEEP_ALIVE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        KEEP_ALIVE.get_or_init(|| tracing::Dispatch::new(tracing_subscriber::registry()));
+        let writer = buf.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .fmt_fields(RedactingFields)
+            .finish()
+    }
+
+    /// Everything `f` logs on this thread, as the app would write it.
+    pub fn capture(f: impl FnOnce()) -> String {
+        let buf = Buf::default();
+        tracing::subscriber::with_default(subscriber(&buf), f);
+        buf.text()
     }
 
     impl io::Write for Buf {
@@ -217,21 +299,8 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::Buf;
+    use super::test_support::capture;
     use super::*;
-
-    fn capture(f: impl FnOnce()) -> String {
-        let buf = Buf::default();
-        let writer = buf.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .fmt_fields(RedactingFields)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        let bytes = buf.0.lock().expect("lock").clone();
-        String::from_utf8(bytes).expect("utf8")
-    }
 
     #[test]
     fn s15_authorization_field_is_redacted() {
@@ -267,6 +336,39 @@ mod tests {
         });
         assert!(!out.contains("eyJ"), "{out}");
         assert!(out.contains("Bearer [redacted]"), "{out}");
+    }
+
+    #[test]
+    fn c1_anthropic_keys_are_redacted_everywhere() {
+        let key = "sk-ant-api03-abc_DEF-123";
+        let out = capture(|| {
+            let span = tracing::info_span!("call", "x-api-key" = key, note = key);
+            let _entered = span.enter();
+            tracing::info!("x-api-key" = "plainvalue", "field");
+            tracing::info!(dump = ?[("x-api-key", "plainvalue")], body = key, "text {key}");
+            tracing::info!("x-api-key: plainvalue, next");
+        });
+        assert!(!out.contains("sk-ant-") && !out.contains("DEF"), "{out}");
+        assert!(out.contains("x-api-key: [redacted], next"), "{out}");
+        assert!(out.contains("text [redacted]"), "{out}");
+    }
+
+    #[test]
+    fn mask_secrets_cases() {
+        for (input, expected) in [
+            ("key sk-ant-a_b-C9.", "key [redacted]."),
+            ("SK-ANT-x sk-ant-", "[redacted] [redacted]"),
+            (
+                "{\"x-api-key\": \"abc\", \"b\": 1}",
+                "{\"x-api-key\": \"[redacted]\", \"b\": 1}",
+            ),
+            ("X-Api-Key=abc é", "X-Api-Key=[redacted] é"),
+            ("the x-api-key header", "the x-api-key header"),
+            ("x-api-key:", "x-api-key:"),
+            ("nothing here", "nothing here"),
+        ] {
+            assert_eq!(mask_secrets(input), expected);
+        }
     }
 
     #[test]
