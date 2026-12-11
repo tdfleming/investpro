@@ -214,7 +214,7 @@ function TradeDetails({ entry, name }: { entry: JournalEntry; name: string }) {
       <div className="flex flex-col gap-2">
         <h3 className="text-[12px] font-semibold text-muted">{JOURNAL_COPY.factsTitle}</h3>
         {entry.facts.length > 0 ? (
-          <FactList facts={entry.facts} name={name} label={JOURNAL_COPY.factsTitle} />
+          <FactList facts={entry.facts} name={name} label={JOURNAL_COPY.factsTitle} lessonLinks />
         ) : (
           <p className="text-[13px] text-muted">{JOURNAL_COPY.noFacts}</p>
         )}

@@ -4,6 +4,8 @@
 import { BlockIcon, CheckIcon } from "../../components/icons";
 import { AlertTriangleIcon } from "../../components/icons";
 import type { PretradeFact } from "../../lib/types";
+import { LessonLink } from "../learn/LessonLink";
+import { factTerm } from "../learn/lessonTerms";
 import { factText } from "./copy";
 
 const LEVEL = {
@@ -16,11 +18,14 @@ export function FactList({
   facts,
   name,
   label,
+  lessonLinks = false,
 }: {
   facts: readonly PretradeFact[];
   /** "Apple Inc. (AAPL)", placed into the sentences. */
   name: string;
   label?: string;
+  /** "Open lesson" next to a fact whose idea has one. Not in the trade flow: leaving loses it. */
+  lessonLinks?: boolean;
 }) {
   return (
     <ul aria-label={label} className="flex flex-col gap-2" data-testid="fact-list">
@@ -30,6 +35,9 @@ export function FactList({
           <li key={`${f.kind}-${i}`} data-level={f.level} className="flex items-start gap-2.5">
             <Icon size={16} title={levelLabel} className={`mt-0.5 shrink-0 ${cls}`} />
             <span className="text-[14px] leading-5 text-text">{factText(f, name)}</span>
+            {lessonLinks && (
+              <LessonLink termId={factTerm(f.kind)} variant="ghost" className="ml-auto shrink-0" />
+            )}
           </li>
         );
       })}

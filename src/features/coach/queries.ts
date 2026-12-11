@@ -251,6 +251,15 @@ export async function stopCoach(turnId: string): Promise<void> {
   }
 }
 
+/** Opens the coach dock at its question box. Asks nothing by itself. */
+export function openCoachDock(): void {
+  if (useOmniStore.getState().view === "consent") useOmniStore.getState().showChat();
+  useOmniStore.getState().setOpen(true);
+  const store = useCoachStore.getState();
+  store.selectTab("coach");
+  store.focusComposer();
+}
+
 /** "Ask the coach about this" on a glossary term: the answer shows in the coach dock. */
 export async function explainTerm(
   queryClient: QueryClient,
@@ -258,11 +267,8 @@ export async function explainTerm(
   term: string,
   context: CoachScreenContext,
 ): Promise<void> {
-  if (useOmniStore.getState().view === "consent") useOmniStore.getState().showChat();
-  useOmniStore.getState().setOpen(true);
+  openCoachDock();
   const store = useCoachStore.getState();
-  store.selectTab("coach");
-  store.focusComposer();
   if (store.turns.some((t) => t.termId === termId && isRunning(t))) return;
   const id = store.begin({ kind: "term", termId, question: COACH_COPY.explain(term) });
   try {

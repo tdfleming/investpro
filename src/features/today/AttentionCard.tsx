@@ -1,9 +1,11 @@
 // Today: "Needs your attention" (UI_SPEC §10.3 item 3). The plan-health reasons as a list
-// with a "Review" action, and "Rebalance…" (the coach, on `/holdings`) when the mix is off.
-// "Open lesson" (N6) comes later.
+// with a "Review" action, "Rebalance…" (the coach, on `/holdings`) when the mix is off, and
+// "Open lesson" (N6) when the idea has a lesson.
 import { useNavigate } from "react-router-dom";
 import { Button, Card, EmptyState, ErrorState, LastUpdated, Skeleton } from "../../components";
 import type { AppError, PlanHealth, PlanHealthReason } from "../../lib/types";
+import { LessonLink } from "../learn/LessonLink";
+import { reasonTerm } from "../learn/lessonTerms";
 import { TODAY_COPY } from "./copy";
 import { PLAN_HEALTH_REFRESH_MS } from "./queries";
 
@@ -96,6 +98,7 @@ export function AttentionCard({ health, items, isPending, error, onRetry }: Atte
                         {TODAY_COPY.attention.rebalance}
                       </Button>
                     )}
+                    <LessonLink termId={reasonTerm(reason.kind)} />
                   </div>
                 </li>
               );

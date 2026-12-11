@@ -1,6 +1,6 @@
-import { useEffect } from "react";
-import { Outlet } from "react-router-dom";
-import { DensityContext, LiveRegion, TermCoachContext } from "../../components";
+import { useEffect, useMemo } from "react";
+import { Outlet, useNavigate } from "react-router-dom";
+import { DensityContext, LiveRegion, TermCoachContext, TermLessonContext } from "../../components";
 import {
   useMarketDataUpdates,
   usePaperUpdates,
@@ -12,6 +12,7 @@ import { useSettings } from "../../lib/settings";
 import { useAlertFired } from "../alerts/queries";
 import { CoachDock } from "../coach/CoachDock";
 import { useAskCoachAboutTerm, useCoachResponses } from "../coach/queries";
+import { lessonPath } from "../learn/queries";
 import { OmniDock } from "../omni/OmniDock";
 import { useOmniStore } from "../omni/omniStore";
 import { useOmniResponses } from "../omni/queries";
@@ -62,6 +63,12 @@ export function Shell() {
   useCoachResponses();
   const guided = useMode() === "guided";
   const askCoachAboutTerm = useAskCoachAboutTerm();
+  const navigate = useNavigate();
+  // Glossary "Read more" → the linked lesson (Guided only: Pro has no `/learn`).
+  const readLesson = useMemo(
+    () => (guided ? (id: string) => void navigate(lessonPath(id)) : null),
+    [guided, navigate],
+  );
   useOmniShortcut();
   // Alerts engine → live region + row highlight (the OS notification comes from Rust).
   useAlertFired();
@@ -85,7 +92,9 @@ export function Shell() {
             {/* Content area; practice money adds the practice frame (UI_SPEC §10.1) */}
             <ContentFrame>
               <TermCoachContext.Provider value={askCoachAboutTerm}>
-                <Outlet />
+                <TermLessonContext.Provider value={readLesson}>
+                  <Outlet />
+                </TermLessonContext.Provider>
               </TermCoachContext.Provider>
             </ContentFrame>
           </div>

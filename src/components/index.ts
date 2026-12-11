@@ -52,6 +52,7 @@ export {
   GLOSSARY_QUERY_KEY,
   Term,
   TermCoachContext,
+  TermLessonContext,
   type AskCoachAboutTerm,
   type TermProps,
   useGlossary,

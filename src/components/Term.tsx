@@ -17,7 +17,7 @@ export const GLOSSARY_QUERY_KEY = ["learn", "glossary"] as const;
 export function useGlossary() {
   return useQuery({
     queryKey: GLOSSARY_QUERY_KEY,
-    queryFn: learnGlossary,
+    queryFn: () => learnGlossary(),
     staleTime: Infinity,
     gcTime: Infinity,
   });
@@ -32,12 +32,18 @@ export type AskCoachAboutTerm = (termId: string, term: string) => void;
  */
 export const TermCoachContext = createContext<AskCoachAboutTerm | null>(null);
 
+/**
+ * "Read more" for every `Term` on screen: opens the linked lesson. The Shell provides it in
+ * Guided mode (N6), where `/learn/:lessonId` exists; `null` hides the button.
+ */
+export const TermLessonContext = createContext<((lessonId: string) => void) | null>(null);
+
 export type TermProps = {
   /** Glossary id, e.g. "pe-ratio". */
   termId: string;
   /** Text shown in the sentence; defaults to the glossary's `term`. */
   children?: ReactNode;
-  /** "Read more": shown only when the term links a lesson and this is given (N6). */
+  /** "Read more": shown only when the term links a lesson; overrides `TermLessonContext`. */
   onReadMore?: (lessonId: string) => void;
   /** "Ask the coach about this": overrides `TermCoachContext`; pass only while it's enabled. */
   onAskCoach?: AskCoachAboutTerm;
@@ -55,12 +61,14 @@ export type TermProps = {
 export function Term({
   termId,
   children,
-  onReadMore,
+  onReadMore: onReadMoreProp,
   onAskCoach: onAskCoachProp,
   className,
 }: TermProps) {
   const shellAskCoach = useContext(TermCoachContext);
   const onAskCoach = onAskCoachProp ?? shellAskCoach;
+  const shellReadMore = useContext(TermLessonContext);
+  const onReadMore = onReadMoreProp ?? shellReadMore;
   const { data } = useGlossary();
   const entry = data?.find((t) => t.id === termId);
   const tipId = useId();
