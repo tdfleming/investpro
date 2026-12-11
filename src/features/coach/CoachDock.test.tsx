@@ -180,6 +180,17 @@ describe("dock in Guided mode", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/coach/consent");
   });
 
+  it("says the coach is fake in the mock build only", async () => {
+    openDock();
+    const first = renderShell();
+    expect(await screen.findByText(COACH_COPY.fakeCoach)).toBeInTheDocument();
+    first.unmount();
+    openDock({ ...ON, build: "prod" });
+    renderShell();
+    await box();
+    expect(screen.queryByText(COACH_COPY.fakeCoach)).not.toBeInTheDocument();
+  });
+
   it("over the limit: says so, links to Settings, and nothing can be sent", async () => {
     const user = userEvent.setup();
     openDock({ ...ON, spent: "10.00", capReached: true });

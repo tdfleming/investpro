@@ -390,6 +390,14 @@ export function createCoachRoutes({
       sendError(res, 401, "authentication_error", "invalid x-api-key");
       return true;
     }
+    if (key === "org") {
+      // A key scoped to the whole organization, without a workspace header.
+      invalid(
+        res,
+        "This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use. Add the header, or use an API key that is scoped to a workspace.",
+      );
+      return true;
+    }
     const path = segs.slice(2).join("/");
     if (segs[1] === "v1" && method === "GET" && path === "models") {
       sendJson(res, 200, {

@@ -364,7 +364,8 @@ dependencies). The **mock build's coach base URL is `http://localhost:4011/coach
   prompt), with `{{fig:…}}` and `[[c:…]]` tokens that match the request's figures, so the
   renderer and figure resolution are exercised end to end.
 - `POST /coach/v1/messages/count_tokens` → `{ "input_tokens": <chars ÷ 4> }`.
-- `GET /coach/v1/models` → one model; `x-api-key: bad` → 401 (key validation path).
+- `GET /coach/v1/models` → one model; `x-api-key: bad` → 401 (key validation path);
+  `x-api-key: org` → 400, a key that isn't scoped to one workspace.
 - Missing `x-api-key` or `anthropic-version: 2026-10-21` → 400 (catches header bugs).
 - `POST /__mock/scenario` `{ "coach": "ok" | "tool_use" | "refusal" | "max_tokens" |
   "slow" | "overloaded_529" | "bad_json" | "injection" | "fallback" | "banned_phrase" }`:

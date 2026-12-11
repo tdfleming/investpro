@@ -220,7 +220,17 @@ export function CoachPanel() {
   }
   if (!status.data.enabled) return <NotSetUp />;
   return (
-    <Chat spent={status.data.spent} cap={status.data.cap} capReached={status.data.capReached} />
+    <>
+      {status.data.build === "mock" && (
+        <p
+          data-testid="fake-coach"
+          className="border-b border-line bg-s2 px-4 py-2 text-[12px] text-live"
+        >
+          {COACH_COPY.fakeCoach}
+        </p>
+      )}
+      <Chat spent={status.data.spent} cap={status.data.cap} capReached={status.data.capReached} />
+    </>
   );
 }
 

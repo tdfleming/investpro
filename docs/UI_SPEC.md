@@ -1884,6 +1884,8 @@ which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
   toward your monthly limit." An error also keeps the text; a refusal removes it.
 - Citation chips are inline and repeated in a "Sources" row. The disclaimer is under each
   answer and in the footer.
+- In the mock build a line at the top of the chat says "Fake coach (mock build). Answers don't
+  come from Claude."
 - Over the limit the cap message shows with "Open Settings", and questions can't be sent.
 
 ### 10.10 Coach consent, key and settings
@@ -1909,10 +1911,11 @@ questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`)
   educational, not investment advice, and it can be wrong." Link-styled text (plain,
   not a link) "anthropic.com/legal".
 - Step 2 on the same screen, "Your Anthropic API key": password input "Anthropic API
-  key", hint "Create one at console.anthropic.com. It's stored in your system keychain and
-  never shown again." (Linux fallback: plus "Passphrase" input.) Errors: "That Anthropic
-  key was rejected." / network "Couldn't reach Anthropic. Check your connection and try
-  again."
+  key", hint "Create one at console.anthropic.com, for a single workspace. It's stored in your
+  system keychain and never shown again." (Linux fallback: plus "Passphrase" input.) Errors:
+  "That Anthropic key was rejected." / a key for the whole organization "This key covers your
+  whole Anthropic organization. Create one for a single workspace and paste that instead." /
+  network "Couldn't reach Anthropic. Check your connection and try again."
 - "Monthly limit" money input, default "$10.00", allowed $1.00–$100.00 (OQ-3), hint "The coach
   stops for the rest of the month when it reaches this. Choose $1 to $100." Out of range:
   "Enter an amount from $1 to $100."

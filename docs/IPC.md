@@ -1366,7 +1366,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_consent_text` | — | `CoachConsent` | Static per version. |
 | `coach_consent_accept` | `version: number` | `CoachStatus` | `version` must equal `currentConsentVersion` (else `validation` "The consent text changed. Please review it again."). Clears `optedOut`. |
 | `coach_opt_out` | — | `CoachStatus` | Stops at once: cancels running requests, clears the in-memory conversation. Cache and usage rows stay (local only). |
-| `coach_set_key` | `key: string, passphrase?: string` | `CoachStatus` | C-1: validates with `GET /v1/models?limit=1` (401 → `validation` "That Anthropic key was rejected."), saves to the keychain (Linux fallback needs `passphrase`, OQ-7). Never echoes. |
+| `coach_set_key` | `key: string, passphrase?: string` | `CoachStatus` | C-1: validates with `GET /v1/models?limit=1` (401 → `validation` "That Anthropic key was rejected."; a key scoped to the whole organization → `validation` "This key covers your whole Anthropic organization. Create one for a single workspace and paste that instead.", also from any later coach request), saves to the keychain (Linux fallback needs `passphrase`, OQ-7). Never echoes. |
 | `coach_forget_key` | — | `CoachStatus` | Native confirm "Remove the coach key?" (safe → `cancelled_by_user`), then deletes it. |
 | `coach_get_settings` | — | `CoachSettings` | |
 | `coach_update_settings` | `patch: Partial<CoachSettings>` | `CoachSettings` | Models only from `CoachModel`; cap bounds `validation`. |

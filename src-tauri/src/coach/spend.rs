@@ -297,6 +297,7 @@ impl Settlement {
             // Never sent, or answered with a non-2xx status, which isn't billed.
             CoachError::NoKey
             | CoachError::KeyRejected
+            | CoachError::KeyNeedsWorkspace
             | CoachError::InvalidBody(_)
             | CoachError::Status { .. }
             | CoachError::Network => return Self::Release,
@@ -636,6 +637,7 @@ mod tests {
         for free in [
             CoachError::NoKey,
             CoachError::KeyRejected,
+            CoachError::KeyNeedsWorkspace,
             CoachError::Network,
             CoachError::InvalidBody("x".into()),
             CoachError::from_status(529, &Value::Null),

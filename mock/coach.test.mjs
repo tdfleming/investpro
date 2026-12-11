@@ -103,6 +103,7 @@ describe("coach endpoint: requests", () => {
       [{ "x-api-key": "" }, 400, "invalid_request_error"],
       [{ "anthropic-version": "2023-06-01" }, 400, "invalid_request_error"],
       [{ "x-api-key": "bad" }, 401, "authentication_error"],
+      [{ "x-api-key": "org" }, 400, "invalid_request_error"],
     ]) {
       const posted = await post(body(), headers);
       const models = await fetch(`${base}/coach/v1/models?limit=1`, {
