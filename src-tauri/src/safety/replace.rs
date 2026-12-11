@@ -50,6 +50,7 @@ use crate::clearstreet::models::{
 use crate::commands::market::fetch_instrument;
 use crate::db::{AuditAction, Db};
 use crate::error::{AppError, ErrorKind};
+use crate::guided::rules::refuse_replace;
 use crate::orders::summary::existing_order_line;
 use crate::orders::validate::looks_like_osi;
 use crate::orders::{
@@ -507,7 +508,8 @@ fn apply(order: &Order, req: &ReplaceOrderRequest) -> Order {
 // Services
 // ---------------------------------------------------------------------------------------
 
-/// Service behind `preview_replace`. Reads the order (GET) and sends nothing.
+/// Service behind `preview_replace`. Reads the order (GET) and sends nothing. Refused in
+/// Guided mode (N-1, `guided_replace`: cancel and place a new order), before any read.
 pub async fn preview_replace(
     api: &dyn ClearStreetApi,
     store: &ReplaceStore,
@@ -519,6 +521,10 @@ pub async fn preview_replace(
     // Refused while a pasted key is validated; the generation detects a session change
     // while this preview is in flight.
     let generation = previews.begin_preview()?;
+    // N-1 (N3-02): read after the generation, like `preview_batch`.
+    if previews.money_gate().is_guided() {
+        return Err(refuse_replace().to_error());
+    }
     let order = fetch_order(api, account_id, order_id).await?;
     let req = build_replace(&order, changes)?;
     // S-7: a SELL whose quantity goes up may now open (or grow) a short.
@@ -657,6 +663,10 @@ pub fn replace_message(before: &str, after: &str) -> String {
 /// Service behind `submit_replace` (see the module docs for the steps).
 pub async fn submit_replace(deps: &ReplaceDeps<'_>, token: &str) -> Result<Order, AppError> {
     let account_id = deps.account_id;
+    // N-1: a mode change drops replace tokens; refusing here too is a second line.
+    if deps.previews.money_gate().is_guided() {
+        return Err(refuse_replace().to_error());
+    }
     // 1. S-2.
     deps.live.require_on_for(account_id)?;
     // 2.
@@ -907,6 +917,41 @@ mod tests {
         let d = yes();
         let err = h.submit(d.clone(), &p.token).await.expect_err("practice");
         assert_eq!(err.message, PRACTICE_MONEY_MESSAGE);
+        assert!(d.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.mutations().is_empty(), "nothing sent");
+    }
+
+    /// N-1 (N3-02): Guided mode refuses `preview_replace` with the exact `guided_replace`
+    /// message before reading the order; nothing is stored. A token from before the switch
+    /// can't be submitted either (the mode change also drops it).
+    #[tokio::test]
+    async fn n1_guided_refuses_preview_replace() {
+        use crate::mode::Mode;
+        let h = H::new(
+            FakeApi::new().with_open_orders(vec![limit_order("NEW")]),
+            true,
+        )
+        .await;
+        let p = h.preview(change_price("49")).await.expect("Pro preview");
+        let calls_before = h.api.calls().len();
+        h.previews.money_gate().set_mode(Mode::Guided);
+        let err = h.preview(change_price("50")).await.expect_err("guided");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Changing an order isn't available in Guided mode. Cancel it and place a new one."
+        );
+        assert_eq!(
+            h.api.calls().len(),
+            calls_before,
+            "the order isn't even read"
+        );
+        let d = yes();
+        let err = h.submit(d.clone(), &p.token).await.expect_err("guided");
+        assert_eq!(
+            err.message,
+            "Changing an order isn't available in Guided mode. Cancel it and place a new one."
+        );
         assert!(d.shown.lock().expect("lock").is_empty(), "no dialog");
         assert!(h.api.mutations().is_empty(), "nothing sent");
     }

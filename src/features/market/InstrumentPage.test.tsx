@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
@@ -53,6 +53,12 @@ function instrument(overrides: Partial<Instrument> = {}): Instrument {
   };
 }
 
+/** Shows where the Guided Buy / Sell went (path + query). */
+function TradeProbe() {
+  const loc = useLocation();
+  return <p>Trade page {loc.pathname + loc.search}</p>;
+}
+
 function renderAt(path: string) {
   return render(
     <QueryClientProvider client={createQueryClient()}>
@@ -60,6 +66,7 @@ function renderAt(path: string) {
         <Routes>
           <Route path="/instrument/:id" element={<InstrumentPage />} />
           <Route path="/orders" element={<p>Orders page</p>} />
+          <Route path="/trade/:instrumentId" element={<TradeProbe />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -141,7 +148,7 @@ describe("InstrumentPage", () => {
     useTicketStore.getState().reset();
   });
 
-  it("Guided mode: no Buy / Sell and B / S do nothing (Guided trade lands in N3)", async () => {
+  it("Guided mode: Buy / Sell and B / S open the Guided trade, never the Pro ticket", async () => {
     useTicketStore.getState().reset();
     useModeStore.getState().setState({
       mode: "guided",
@@ -152,14 +159,76 @@ describe("InstrumentPage", () => {
     });
     getInstrument.mockResolvedValue(instrument());
     const user = userEvent.setup();
+    const { unmount } = renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    await user.click(await screen.findByRole("button", { name: "Buy" }));
+    expect(
+      await screen.findByText("Trade page /trade/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b?side=buy"),
+    ).toBeInTheDocument();
+    unmount();
+
     renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
-    await screen.findByRole("button", { name: "Research" });
-    expect(screen.queryByRole("button", { name: "Buy" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Sell" })).not.toBeInTheDocument();
-    await user.keyboard("bs");
+    await screen.findByRole("button", { name: "Sell" });
+    await user.keyboard("s");
+    expect(
+      await screen.findByText("Trade page /trade/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b?side=sell"),
+    ).toBeInTheDocument();
     expect(useTicketStore.getState().prefill).toBeNull();
     expect(useTicketStore.getState().batch).toEqual([]);
     expect(screen.queryByText("Orders page")).not.toBeInTheDocument();
+  });
+
+  it("Guided mode: options, OSI symbols and OTC stocks are view-only (no Buy / Sell, B / S inert)", async () => {
+    const user = userEvent.setup();
+    const cases: Partial<Instrument>[] = [
+      { instrument_type: "OPTION", symbol: "AAPL  261218C00200000" },
+      { instrument_type: "COMMON_STOCK", symbol: "AAPL  261218C00200000" },
+      { venue: "OTCM", symbol: "ABCD" },
+    ];
+    for (const overrides of cases) {
+      useTicketStore.getState().reset();
+      useModeStore.getState().setState({
+        mode: "guided",
+        money: "real",
+        canTurnOnPro: false,
+        proBlockers: ["plan_not_accepted", "check_not_passed"],
+        epoch: 0,
+      });
+      getInstrument.mockResolvedValue(instrument(overrides));
+      const { unmount } = renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+      expect(await screen.findByTestId("guided-view-only")).toHaveTextContent(
+        "Not available in Guided mode",
+      );
+      expect(screen.queryByRole("button", { name: "Buy" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Sell" })).not.toBeInTheDocument();
+      await user.keyboard("b");
+      await user.keyboard("s");
+      expect(screen.queryByText(/Trade page/)).not.toBeInTheDocument();
+      expect(screen.queryByText("Orders page")).not.toBeInTheDocument();
+      expect(useTicketStore.getState().prefill).toBeNull();
+      unmount();
+    }
+    // Pro mode is unchanged: an option still has Buy / Sell (the Pro ticket).
+    useModeStore.getState().setState({
+      mode: "pro",
+      money: "real",
+      canTurnOnPro: true,
+      proBlockers: [],
+      epoch: 1,
+    });
+    getInstrument.mockResolvedValue(
+      instrument({ instrument_type: "OPTION", symbol: "AAPL  261218C00200000" }),
+    );
+    renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
+    expect(await screen.findByRole("button", { name: "Buy" })).toBeInTheDocument();
+    expect(screen.queryByTestId("guided-view-only")).not.toBeInTheDocument();
+    // Leave the store as the previous test did, for the tests below.
+    useModeStore.getState().setState({
+      mode: "guided",
+      money: "real",
+      canTurnOnPro: false,
+      proBlockers: ["plan_not_accepted", "check_not_passed"],
+      epoch: 0,
+    });
   });
 
   it("B / S do nothing while typing in an input or with a modifier", async () => {

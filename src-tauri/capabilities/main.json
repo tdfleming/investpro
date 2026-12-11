@@ -89,6 +89,7 @@
     "allow-get-available-update",
     "allow-learn-glossary",
     "allow-guided-broad-funds",
+    "allow-guided-plan-order",
     "allow-mode-get",
     "allow-mode-set-pro",
     "allow-mode-set-guided",
@@ -111,6 +112,9 @@
     "allow-paper-list-fills",
     "allow-paper-preview",
     "allow-paper-submit",
-    "allow-paper-cancel-order"
+    "allow-paper-cancel-order",
+    "allow-journal-list",
+    "allow-journal-add",
+    "allow-journal-update"
   ]
 }

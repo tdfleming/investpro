@@ -1292,9 +1292,10 @@ live trading or errors. Amber stays reserved (§1).
   (`useGuidedPractice`); before `mode_get` answers the top bar is unchanged (live toggle
   shown). The practice frame is `ContentFrame` (`ModeChips.tsx`): the shell's `<main>` gets
   `border-t-2 border-practice-line` (below the global banners). As built (N2-03, screens):
-  the badge is next to the `/practice` title (§10.7). Not built yet: the badge in the other
-  Guided page headers, trade steps, paper results and practice notification titles (their
-  screens come later).
+  the badge is next to the `/practice` title (§10.7). As built (N3-05): in the Trade header
+  (every step), on the review card and in paper results, and in the Journal header and its
+  practice entries. Not built yet: the badge in the other Guided page headers and practice
+  notification titles (their screens come later).
 
 ### 10.2 First run: welcome, About you, My plan, mode
 
@@ -1545,7 +1546,10 @@ colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" u
   target bars) and "Rebalance…" (coach, §10.9 proposals).
 - `/instrument/:id` in Guided mode keeps the quote block and chart button (§5.5) but hides
   Buy / Sell, and the B / S shortcuts do nothing (no order-ticket draft is created; the
-  Guided trade flow is §10.6, N3). Every `mode-changed` clears the order-ticket drafts. It adds,
+  Guided trade flow is §10.6, N3). As built (N3): Buy / Sell open the Guided trade for
+  stocks and funds; for an option, an OSI-shaped symbol, an OTC stock or any other type
+  they are hidden, B / S do nothing and the page shows "Not available in Guided mode"
+  (view-only, N-4). Every `mode-changed` clears the order-ticket drafts. It adds,
   above them:
   - **"In plain English"** card (coach `coach_company_summary`): sections "What it does",
     "How it makes money", "Biggest risks" (3), "Recent results", "Price compared with
@@ -1620,6 +1624,101 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
 - Live trading off (real): step 6 shows "Turn on live trading to send real orders. Use
   the switch at the top." and the button is disabled (S-2 unchanged).
 
+**As built (N3-05):** `src/features/trade/` (`TradePage`, `ReviewStep`, `FactList`, `Gauge`,
+`copy.ts`, `tradeSchema.ts`, `queries.ts`) replaces the `/trade` and `/trade/:instrumentId`
+placeholders. One react-hook-form + zod form across the steps; amounts stay strings
+(`compareDecimal`). The coach parts wait for N4/N5.
+- Route: `/trade/:instrumentId?side=buy|sell` preselects the instrument and side. In
+  Guided mode the instrument page's Buy / Sell (and B / S) now go there (Pro still opens
+  the order ticket); no draft reaches the Pro ticket store from Guided mode. A new route
+  starts a fresh trade.
+- Header: h1 "Trade" + PRACTICE badge (practice) or the REAL MONEY chip (real). Stepper:
+  `<nav aria-label="Trade steps">` with an ordered list (`aria-current="step"`, each item's
+  screen-reader text "Step {n} of 6: {name}"), and the current "Step {n} of 6: {name}"
+  above the step's h2. Focus moves to the step's h2 on every step change. Back (secondary,
+  hidden on step 1 and after a result) / Next (primary, the form's submit button, so Enter
+  in a field goes on).
+- Step 1: Buy / Sell `Segmented`. Buy: the top-bar `SearchBox` in place (new optional
+  `unavailable` prop): options (type `OPTION` or an OSI symbol), OTC venues (`isOtcVenue`)
+  and any type other than `COMMON_STOCK` show "Not available in Guided mode" instead of the
+  type badge and can't be chosen; after choosing, "Chosen: {Name}" + "Choose something
+  else" (focus goes there). A route instrument Guided can't trade shows the same text as a
+  loss callout. Sell: a radio list of the current money's long stock holdings (real
+  positions or the practice account) "{Name} · {qty} shares"; empty: "You don't own
+  anything to sell yet." Next needs a choice.
+- Step 2: the choices as radios (the h2 is the fieldset legend). Buy: core plan, long-term,
+  rebalancing, recommended, going up fast, Other. Sell (interpretation of the spec's
+  "(sell)" marks): "Rebalancing to my plan", "I need the cash", "My reason for owning it
+  changed", "Other". The two tips show for a buy only (the "going up fast" one in the
+  `live` tone). Sell: "You bought it because: {labels joined by '; '}" from
+  `journal_list({instrumentId, money})` Guided buy entries, when there are any. Errors:
+  "Choose a reason." / "Use 280 characters or fewer."
+- Step 3: unit `Segmented` "Dollars" / "Shares" (+ "Everything I own" on a sell → `{all:
+  true}`); switching unit clears the amount. Field "Amount in dollars" (2 decimals) /
+  "Number of shares"; "Enter an amount above zero."; "Everything I own" shows "You'll sell
+  every share you own." `guided_plan_order` runs **500 ms** after the last change (the
+  300 ms above was raised in N3-05: each call reads balances, positions, orders and a
+  snapshot) for any change of instrument, side, reason, note, amount, order type, limit or
+  TIF; the query key includes the money and the mode epoch. Next is enabled only when the
+  plan for exactly the current answers has arrived with no blocks. The summary card keeps
+  the previous plan (dimmed, `aria-busy`) while a new one is computed. The gauge line is
+  left out when Rust omits `weightAfterPct` (portfolio unknown). Gauge (`Gauge.tsx`): bar
+  0 … ceiling × 1.2 (`--accent`, `--live` above the limit, `--loss` above the ceiling),
+  marks "Limit {l}%" / "Ceiling {c}%" from the accepted plan (defaults 10 / 35), placed
+  with CSS `calc()` on the strings, `role="img"` named "Share of your portfolio after this
+  order: {w}%. Limit {l}%. Ceiling {c}%." Blocks: a loss callout (`role="alert"`) with each
+  block's Rust message; a plan error shows Rust's first field detail or its message.
+  "Checking your plan…" before the first plan.
+- Step 4: the box text is the exact protected buy/sell copy while the order is the default
+  (LIMIT, no user limit, DAY), with `Term` chips for limit order and ask/bid under it.
+  Otherwise: "A limit {buy|sell} at {limit}, {for today only|until you cancel it}. It won't
+  fill at a worse price." / "A market {buy|sell}: it fills at the price when it reaches the
+  market, {…}. That price can differ from what you see now." "Change how this order is
+  placed" is a disclosure button (`aria-expanded`) that stays put; the panel has Order type
+  Limit / Market (Market disabled unless the regular session is open, from
+  `market-status` / `get_market_status`; the tooltip text also shows as a hint), "Limit
+  price" (hint "Leave empty to use the protected price."), "Good for" Today / Until
+  cancelled, and "Use the protected order" (resets all three). Blocks show here too.
+- Step 5: h2 "Before you decide"; the plan's facts (`FactList`: check `--gain` / triangle
+  `--live` / block `--loss`, each icon with an accessible name "Fits" / "Heads up" /
+  "Blocks"), "Nothing to flag for this order." when there are none, then "Coach
+  unavailable. These checks still apply." (`coach_pretrade_review` is N5).
+- Step 6: the plan, name and money are frozen on entry; Back drops them and re-plans. The
+  preview runs on entry (`preview_batch([plan.draft], planId)` real /
+  `paper_preview([plan.draft], planId)` practice; "Getting the preview…"). Card: the review
+  line (MARKET: "{Buy|Sell} about {qty} shares of {Name} at the market price", never "at
+  up to"), "Estimated {cost|proceeds}: {amount}" from the preview entry's `netAmount`
+  (unsigned), the limit or market ("…at the current price.") assumption line, and
+  "Practice money" + badge / "Real money". N-5 `acknowledge` adds "This goes above your
+  plan's limit. You'll be asked to confirm before it's sent."; `day_trade_third` adds "This
+  would be your 3rd day trade in 5 trading days. A 4th would be stopped in Guided mode." A
+  rejected entry shows "The order wasn't accepted: {message}". The token expires after 60 s
+  (or `expiresAt`) or on `preview-invalidated` → "Preview expired. Preview again." +
+  "Preview again". Cool-off: the button reads "You can send in {n} s" (disabled; ticks
+  every 250 ms toward Rust's `coolOffUntil`) and a separate polite live region says "You can
+  send in 30 s / 20 s / 10 s" (only when the tens change). Send: `submit_batch(token)` /
+  `paper_submit(token)` (Rust raises the acknowledgment and confirm dialogs).
+  `cancelled_by_user` shows nothing and keeps the preview; `blocked` / `validation` /
+  `not_connected` show Rust's message and keep the preview (e.g. the N-6 refusal); any
+  other error drops the preview (Send disabled, "Preview again") so nothing is one click
+  from being sent twice; `outcome_unknown` adds §5.4's UNKNOWN text.
+- Results (`role="status"`, PRACTICE badge in practice): "Order sent." when accepted, "The
+  order wasn't accepted: {message}" per rejection, §5.4's UNKNOWN text for unknown orders;
+  practice "Practice order filled at {price}." / "Practice order placed. It fills if the
+  price reaches {limit}." (a resting MARKET: "Practice order placed. It fills at the next
+  price the app sees.") / the rejection. Then "Add a note to your journal" (textarea, "Save
+  note" → `journal_add({money, instrumentId, note})`, then "Note saved to your journal.")
+  and "Done" (→ `/today`). Journal, paper and plan-health queries are refreshed after any
+  send attempt.
+- Invented copy (not above): "Choose something else", "Chosen: {Name}", "What you own",
+  "You don't own anything to sell yet.", "{qty} shares", "Choose a reason.", "Use 280
+  characters or fewer.", the unit and field labels, "You'll sell every share you own.",
+  "Enter an amount above zero.", "Checking your plan…", the gauge's name and marks, the
+  custom limit / market sentences, "Use the protected order", the limit hint, the fact icon
+  names, "Nothing to flag for this order.", "Getting the preview…", "Preview again", the
+  acknowledgment and 3rd-day-trade notes, the market review line, the rejected line, the
+  resting market practice line, "Save note", "Note saved to your journal.".
+
 ### 10.7 Practice (`/practice`, Guided practice only)
 
 - Title "Practice" + PRACTICE badge. Lead: "Pretend money, real prices. Nothing here is
@@ -1684,6 +1783,29 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
 - Holding rows with big moves or earnings show "Revisit why you bought it" →
   `coach_thesis_revisit`.
 - Empty: "No trades yet. Your reasons will show up here after your first trade."
+
+**As built (N3-05, without the coach parts):** `src/features/journal/` (`JournalPage`,
+`copy.ts`) replaces the `/journal` placeholder.
+- Header: h1 "Journal" (+ PRACTICE badge with practice money) and the lead. Filter
+  `Segmented` (`aria-label` "Show") All / Practice / Real → `journal_list({money})`; 50 per
+  page with "Show more" (the next page token). "Add a note" (secondary) opens a card with
+  "Your note" + "Save" / "Cancel" → `journal_add({money, note})` (money: the filter's, or
+  the current money under All), then "Note added."; Rust's `details.note` shows under the
+  field.
+- Rows (newest first, as Rust returns them): a disclosure button (`aria-expanded`) with the
+  date ("Dec 10, 2026"), "Bought|Sold {Name}" (name from the instrument, else the symbol)
+  or "Note" + the note's text, the reason label, the outcome badge (as above) and the
+  PRACTICE badge. Expanded (a named region): "Your note: {reasonNote}", "Checks at the
+  time" (the same fact sentences and icons as §10.6 step 5; "No checks were shown."),
+  "Coach note at the time" (`coachSummary` as plain text, never parsed), "Price at the
+  time: {price} · {qty} shares · Amount: {amount}", "Plan version {n}", and "What happened
+  next?" + "Save" → `journal_update(id, {outcomeNote})` only, then "Saved."; Rust's
+  `details.outcomeNote` shows under the field. A note entry expands to its text.
+- States: skeletons, `ErrorState` + Retry, the empty sentence above.
+- Not built: "Monthly review" and "Revisit why you bought it" (coach, N6).
+- Invented copy: "Show", "Note", "Your note", "Cancel", "Saved.", "Note added.", "Show
+  more", "Checks at the time", "No checks were shown.", "Coach note at the time", "Your
+  note: …", the price/amount line, "Plan version {n}".
 
 ### 10.9 Coach dock
 
@@ -1819,13 +1941,23 @@ subtype is unknown, as in §6.3). The Pro check's five questions are in
   practice account" and "Go above your plan's limit" exactly as above. "Practice order"
   uses the singular/plural per `{n}`; the estimate line is `Est. cost  $x` for a net buy
   and `Est. proceeds  $x` for a net sell. The "Go above" message is the N-5 gate's text
-  (N3 supplies it; N2-02 has a no-op rules hook). Safe button → `cancelled_by_user`; for
+  (N3 supplies it; N2-02 has a no-op rules hook). As built (N3-02): the copy constants are
+  `guided::rules::ACK_*` and the message `Acknowledgment::message` (company or core
+  variant exactly as above); `submit_batch` (real, Guided) raises the same dialog before
+  the §6.3 submit dialog; its answer is audited as `guided_ack` (`ok` / `declined`, real
+  and practice). Safe button → `cancelled_by_user`; for
   reset the decline is audited as `dialog_declined`, a confirmed reset as `paper_reset`.
 - **Remove the coach key** — Title `Remove the coach key?`, message `The coach turns off
   until you add a key again. Your Anthropic account isn't changed.`, buttons `Keep key` /
   `Remove key`.
 - Submit (real, Guided): the §6.3 "Submit batch" dialog unchanged, with one extra line
-  before the footer: `Guided mode · reason: {reason label}`.
+  before the footer: `Guided mode · reason: {reason label}`. As built (N3-04,
+  `safety/submit.rs` `submit_dialog_copy_guided` / `guided_reason_line`): shown when the
+  batch was previewed with a `guidedPlanId`, as its own paragraph between `BP after  $y`
+  and the `Assumes a full fill…` footer (blank line before and after); `{reason label}` is
+  the §10.6 step-2 choice text (`TradeReason::label`, e.g. "It's part of my core plan",
+  "Other"). A Guided batch without a plan (e.g. "Send again") and Pro batches show the
+  dialog unchanged.
 
 ### 10.12 Restricted renderer (coach answers, plan summary, lessons)
 

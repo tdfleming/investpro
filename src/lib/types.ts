@@ -184,6 +184,23 @@ export type PreviewResult = {
   entries: PreviewEntry[];
   readyCount: number;
   rejectedCount: number;
+  /** Guided mode only (N-rules; always present for `paper_preview`). */
+  guided?: GuidedPreviewInfo;
+};
+
+/** IPC.md `GuidedPreviewInfo`: what the N-rules decided for a previewed batch. */
+export type GuidedPreviewInfo = {
+  /** N-6, RFC 3339 (Rust clock): `submit_batch` / `paper_submit` refuse before this. */
+  coolOffUntil?: string;
+  /** N-5: submit raises "Go above your plan's limit?" before the submit dialog. */
+  acknowledge?: {
+    symbol: string;
+    /** Decimal string, one decimal at most ("22.5"). */
+    weightAfterPct: string;
+    limitPct: string;
+    kind: "company" | "core";
+  };
+  warnings: "day_trade_third"[];
 };
 
 /** Result of `submit_batch` (IPC.md `SubmitResult`). */
@@ -1266,6 +1283,96 @@ export type BroadFund = {
   whatItIs: string;
 };
 
+// --- Novice redesign: Guided order plan (IPC.md `commands/guided.rs`, N3-03) ---
+
+export type TradeReason =
+  | "core_plan"
+  | "long_term_belief"
+  | "rebalancing"
+  | "recommended"
+  | "going_up_fast"
+  | "need_cash"
+  | "thesis_changed"
+  | "other";
+
+/** IPC.md `GuidedOrderRequest`. Money and quantities are decimal strings. */
+export type GuidedOrderRequest = {
+  /** UUID */
+  instrumentId: string;
+  side: Side;
+  /** `all`: SELL only (the position's available quantity). */
+  amount: { dollars: string } | { quantity: string } | { all: true };
+  /** Default "LIMIT" (the protected limit). */
+  orderType?: "LIMIT" | "MARKET";
+  /** Only when the user changed "how". */
+  limitPrice?: string;
+  /** Default "DAY". */
+  timeInForce?: "DAY" | "GOOD_TILL_CANCEL";
+  reason: TradeReason;
+  /** At most 280 characters. */
+  reasonNote?: string;
+};
+
+export type PretradeFactKind =
+  | "fits_plan"
+  | "over_limit"
+  | "core_over_target"
+  | "cash_after"
+  | "earnings_soon"
+  | "chasing"
+  | "panic_sell"
+  | "wash_sale_may"
+  | "recent_trade"
+  | "day_trade"
+  | "cool_off";
+
+/** IPC.md `PretradeFact` (SAFETY.md §9.2, computed in Rust). */
+export type PretradeFact = {
+  kind: PretradeFactKind;
+  level: "ok" | "warn" | "block";
+  figures: Record<string, string>;
+};
+
+export type GuidedBlockReason =
+  | "guided_instrument"
+  | "guided_otc"
+  | "guided_order_type"
+  | "guided_market_closed"
+  | "guided_tif"
+  | "guided_strategy"
+  | "guided_extended_hours"
+  | "guided_replace"
+  | "guided_no_short"
+  | "guided_margin"
+  | "guided_cash_unknown"
+  | "guided_option"
+  | "guided_concentration_ceiling"
+  | "guided_portfolio_unknown"
+  | "guided_day_trade_limit"
+  | "guided_day_trades_unknown";
+
+/** IPC.md `GuidedOrderPlan`. */
+export type GuidedOrderPlan = {
+  /** uuid v7, kept in Rust memory for 10 minutes. */
+  planId: string;
+  /** Ready for `previewBatch` / `paperPreview` (source "ticket"). */
+  draft: OrderDraft;
+  /** The ask (BUY) or bid (SELL) used. */
+  price: string;
+  /** The protected limit (or the user's own limit). */
+  limitPrice: string;
+  quantity: string;
+  /** Cost (BUY) or proceeds (SELL). */
+  estimatedAmount: string;
+  /** Absent when the portfolio value is unknown (as built, N3-03). */
+  weightBeforePct?: string;
+  weightAfterPct?: string;
+  cashAfter: string;
+  facts: PretradeFact[];
+  /** Empty = previewable. */
+  blocks: { code: GuidedBlockReason; message: string }[];
+};
+
 // --- Novice redesign: mode (IPC.md § Novice redesign, commands/mode.rs; N1-03) ---
 
 export type Mode = "guided" | "pro";
@@ -1460,3 +1567,51 @@ export type PaperUpdate = {
   /** Newest first, up to 20. */
   recentFills: PaperFill[];
 };
+
+// --- Novice redesign: journal (IPC.md `commands/journal.rs`, N3-04) ---
+
+export type JournalOutcome = "submitted" | "not_sent" | "cancelled" | "filled" | "unknown";
+
+/** IPC.md `JournalEntry`. Trade entries are written by Rust at submit only. */
+export type JournalEntry = {
+  /** uuid v7 */
+  id: string;
+  money: Money;
+  kind: "trade" | "note";
+  instrumentId?: string;
+  symbol?: string;
+  side?: Side;
+  reason?: TradeReason;
+  reasonNote?: string;
+  note?: string;
+  /** What the check showed at the time (immutable). */
+  facts: PretradeFact[];
+  coachSummary?: string;
+  priceAtTime?: string;
+  quantity?: string;
+  estimatedAmount?: string;
+  planVersion?: number;
+  /** Real: `ip-…` client order ids; practice: paper order ids. */
+  clientOrderIds: string[];
+  /** `null` for a note. */
+  outcome: JournalOutcome | null;
+  /** The user's later reflection, at most 2,000 characters. */
+  outcomeNote?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type JournalFilter = {
+  money?: Money;
+  instrumentId?: string;
+  /** RFC 3339, or a `YYYY-MM-DD` New York date (from its start). */
+  from?: string;
+  /** RFC 3339 (exclusive), or a `YYYY-MM-DD` New York date (through its end). */
+  to?: string;
+  pageToken?: string;
+};
+export type JournalPage = { items: JournalEntry[]; nextPageToken?: string };
+/** `journal_add`: a free note, 1–2,000 characters. */
+export type JournalNewNote = { money: Money; instrumentId?: string; note: string };
+/** `journal_update`: only the user's own text; any other field is refused. */
+export type JournalPatch = { outcomeNote?: string; note?: string };

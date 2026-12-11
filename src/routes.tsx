@@ -4,6 +4,7 @@ import { AlertsPage } from "./features/alerts/AlertsPage";
 import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
+import { JournalPage } from "./features/journal/JournalPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
 import { MarketsPage } from "./features/markets/MarketsPage";
 import { GuidedPlaceholder } from "./features/shell/GuidedPlaceholder";
@@ -19,6 +20,7 @@ import { ScreenerPage } from "./features/screener/ScreenerPage";
 import { ProCheck } from "./features/settings/ProCheck";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { TodayPage } from "./features/today/TodayPage";
+import { TradePage } from "./features/trade/TradePage";
 import { WatchlistsPage } from "./features/watchlists/WatchlistsPage";
 import { WelcomePage } from "./features/welcome/WelcomePage";
 
@@ -39,9 +41,9 @@ function guidedShellRoutes(practice: boolean) {
       <Route path="/today" element={<TodayPage />} />
       <Route path="/discover" element={<GuidedPlaceholder title="Discover" />} />
       <Route path="/holdings" element={<GuidedPlaceholder title="Holdings" />} />
-      <Route path="/trade" element={<GuidedPlaceholder title="Trade" />} />
-      <Route path="/trade/:instrumentId" element={<GuidedPlaceholder title="Trade" />} />
-      <Route path="/journal" element={<GuidedPlaceholder title="Journal" />} />
+      <Route path="/trade" element={<TradePage />} />
+      <Route path="/trade/:instrumentId" element={<TradePage />} />
+      <Route path="/journal" element={<JournalPage />} />
       <Route path="/learn" element={<GuidedPlaceholder title="Learn" />} />
       <Route path="/learn/:lessonId" element={<GuidedPlaceholder title="Learn" />} />
       <Route

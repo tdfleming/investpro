@@ -796,6 +796,34 @@ function makeBorrowRates() {
   };
 }
 
+// An OTC-listed common stock (venue OTCM) for the Guided N-1 check (N3-06 smoke): found by
+// `/v1/instruments/{id or symbol}` only, like the index ETFs (not in lists, search or the
+// screener universe; no snapshot).
+export const OTC_INSTRUMENT = {
+  id: "0c0c0000-0000-4000-8000-00000000000c",
+  symbol: "OTCX",
+  name: "Mock OTC Holdings",
+  instrument_type: "COMMON_STOCK",
+  venue: "OTCM",
+  country_of_issue: "US",
+  currency: "USD",
+  is_tradable: true,
+  is_fractionable: false,
+  is_marginable: false,
+  is_liquidation_only: false,
+  is_new_issue: false,
+  is_ptp: false,
+  is_threshold_security: false,
+  is_short_prohibited: false,
+  easy_to_borrow: false,
+  shortable_attribute: "NOT_SHORTABLE",
+  previous_close: "2.50",
+  tick_rules: [
+    { start_price: "0.00", end_price: "1.00", tick_size: "0.0001" },
+    { start_price: "1.00", end_price: null, tick_size: "0.01" },
+  ],
+};
+
 export function createSeedState() {
   const chain = makeOptionChain();
   const accounts = makeAccounts();
@@ -806,9 +834,10 @@ export function createSeedState() {
     balances: makeBalances(),
     positions: makePositions(),
     instruments: makeInstruments(),
-    // Index ETFs for the Markets screen (P8-01): kept apart so the screener universe and
-    // instrument lists stay as they were; `/v1/instruments/{id or symbol}` finds them.
-    marketInstruments: makeMarketEtfInstruments(),
+    // Index ETFs for the Markets screen (P8-01) and the OTC stock (N3-06): kept apart so
+    // the screener universe and instrument lists stay as they were;
+    // `/v1/instruments/{id or symbol}` finds them.
+    marketInstruments: [...makeMarketEtfInstruments(), { ...OTC_INSTRUMENT }],
     // Seeded snapshots win over generated chain snapshots (keeps the TSLA_CALL quote).
     snapshots: { ...chain.snapshots, ...makeSnapshots(), ...makeMarketEtfSnapshots() },
     optionContracts: chain.contracts,

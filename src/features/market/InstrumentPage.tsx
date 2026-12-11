@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { Badge, Button, Card, ErrorState, Skeleton } from "../../components";
@@ -8,6 +8,7 @@ import { hasModifier, isTypingTarget, modalOpen } from "../../lib/keyboard";
 import { toAppError, type Instrument, type Side } from "../../lib/types";
 import { useTicketStore } from "../orders/useTicketStore";
 import { useMode } from "../shell/modeStore";
+import { guidedUnavailable } from "../trade/availability";
 import { InstrumentTabs } from "../research/InstrumentTabs";
 import { researchPath } from "../research/paths";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
@@ -137,38 +138,42 @@ function Actions({ inst }: { inst: Instrument }) {
   const navigate = useNavigate();
   const isOption = inst.instrument_type === "OPTION";
   const openTicket = useTicketStore((s) => s.openTicket);
-  // Guided mode has no Pro order ticket: Buy / Sell and B / S are off until the Guided trade
-  // screen (N3), so no draft lands in the ticket store from here.
-  const tradable = useMode() === "pro";
-  // Opens the order ticket pre-filled (UI_SPEC §5.5). Nothing is sent from here.
-  const trade = (side: Side) => {
-    openTicket({ symbol: inst.symbol, instrumentId: inst.id, instrument: inst, side });
-    navigate("/orders");
-  };
-  // UI_SPEC §8: B / S open the ticket as Buy / Sell, only when focus is not in an input.
-  // Same as clicking the buttons: it only opens the ticket; nothing is sent.
+  const guided = useMode() === "guided";
+  // N-4 / N-1 (SAFETY.md §9.2): in Guided mode options (and OSI-shaped symbols), OTC
+  // stocks and anything that isn't a stock or fund are view-only: no Buy / Sell, and
+  // B / S do nothing. Rust refuses them anyway; this keeps the page honest.
+  const viewOnly = guided ? guidedUnavailable(inst) : null;
+  // Pro: opens the order ticket pre-filled (UI_SPEC §5.5). Guided: no Pro ticket; Buy /
+  // Sell start the Guided trade stepper (UI_SPEC §10.6) for this instrument, so no draft
+  // ever lands in the ticket store from Guided mode. Nothing is sent from here either way.
+  const trade = useCallback(
+    (side: Side) => {
+      if (viewOnly !== null) return;
+      if (guided) {
+        navigate(`/trade/${encodeURIComponent(inst.id)}?side=${side === "BUY" ? "buy" : "sell"}`);
+        return;
+      }
+      openTicket({ symbol: inst.symbol, instrumentId: inst.id, instrument: inst, side });
+      navigate("/orders");
+    },
+    [guided, viewOnly, inst, navigate, openTicket],
+  );
+  // UI_SPEC §8: B / S do the same as the buttons, only when focus is not in an input.
   useEffect(() => {
-    if (!tradable) return;
     function onKey(e: KeyboardEvent) {
       if (e.defaultPrevented || e.repeat || hasModifier(e)) return;
       if (isTypingTarget(e.target) || modalOpen()) return;
       const key = e.key.toLowerCase();
       if (key !== "b" && key !== "s") return;
       e.preventDefault();
-      openTicket({
-        symbol: inst.symbol,
-        instrumentId: inst.id,
-        instrument: inst,
-        side: key === "b" ? "BUY" : "SELL",
-      });
-      navigate("/orders");
+      trade(key === "b" ? "BUY" : "SELL");
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [inst, openTicket, navigate, tradable]);
+  }, [trade]);
   return (
     <div className="flex flex-wrap gap-2">
-      {tradable && (
+      {viewOnly === null ? (
         <>
           <Button aria-keyshortcuts="B" onClick={() => trade("BUY")}>
             Buy
@@ -177,6 +182,10 @@ function Actions({ inst }: { inst: Instrument }) {
             Sell
           </Button>
         </>
+      ) : (
+        <p data-testid="guided-view-only" className="self-center text-[13px] text-muted">
+          {viewOnly}
+        </p>
       )}
       <AddToWatchlist instrumentId={inst.id} />
       <OpenChartButton inst={inst} />

@@ -417,7 +417,11 @@ two such orders. Simulated timeout against the stateful mock.
 ## 9. Novice redesign: Guided mode (N-rules) and the coach (C-rules)
 
 **Status: planned (N-phases).** Nothing in this section is built yet except the §9.1
-plan bounds and broad-fund matching used by plan health (as built in N1-04, noted below); tasks are in
+plan bounds and broad-fund matching used by plan health (as built in N1-04, noted below)
+and the N-rules N-1…N-7: the pure function `guided::rules::check` (as built in N3-01)
+wired into the real-money gate and the practice engine (as built in N3-02; both noted in
+§9.2), and the Guided trade conversion and pre-trade facts (as built in N3-03, noted
+below); tasks are in
 `TASKS.md` § Novice redesign and the rationale in `NOVICE_REDESIGN.md`. When built, it is
 enforced in Rust like §1–§8. **Every S-rule still applies to every real-money order in
 every mode**: Guided mode adds blocks and pauses on top of the existing gate; it never
@@ -519,13 +523,165 @@ can't drift. A blocked draft fails the whole preview with `blocked` and the rule
 | N-4 | **No options.** Any draft for an `OPTION` instrument or an OSI-shaped symbol is blocked. `submit_option_instruction` is refused in Guided mode. Options screens stay view-only. | `guided_option` → "Options are view-only in Guided mode." · instruction: "Option instructions are off in Guided mode. Switch to Pro mode to use them." |
 | N-5 | **Concentration.** For a BUY of a company: `weight_after = (current market value of that instrument + estimated cost of this and earlier BUY drafts for it) ÷ portfolio value × 100`. Above `hardCeilingPct` → blocked. Above `positionLimitPct` → allowed only with an extra acknowledgment: `PreviewResult.guided.acknowledge` is set, and `submit_batch` / `paper_submit` raise the **"Go above your plan's limit?"** native dialog (UI_SPEC §10.11) *before* the normal submit dialog; both must be confirmed. | `guided_concentration_ceiling` → "This would make {SYM} {w}% of your portfolio. Guided mode stops at {ceiling}%." · acknowledgment declined → `cancelled_by_user` |
 | N-6 | **Size cool-off.** An order whose estimated cost or proceeds is more than `coolOffOverPct` of the portfolio value gets `coolOffUntil = previewed_at + 30 s` on the stored batch (Rust clock, not the UI's). `submit_batch` / `paper_submit` before that instant → `blocked` with the message; the token is kept. The 60 s token life (S-6) is unchanged. | `guided_cool_off` → "Take a moment: this order is {p}% of your portfolio. You can submit in {n} s." |
-| N-7 | **Day trades.** Only for a real margin account (`margin_type` ∉ {`NONE`, `OTHER`} or `Account.subtype == MARGIN`) with `equity < 25000` (constant, OQ-8). A draft *creates a day trade* if it sells an instrument bought today or buys one sold today (New York trading day). `count` = day trades in the last 5 trading days including today, from `GET …/executions` (`from` = start of the 5th trading day back, all pages; trading days from the market-hours calendar, weekdays if that fails). `count == 2` → warning on the preview (`guided.warnings` contains `day_trade_third`). `count ≥ 3` → blocked. Executions can't be read → blocked. Practice: never counted. | `guided_day_trade_limit` → "This would be your 4th day trade in 5 trading days. Guided mode stops here to avoid pattern-day-trader limits." · `guided_day_trades_unknown` → "Couldn't check your recent trades, so nothing was previewed. Try again." |
+| N-7 | **Day trades.** Only for a real margin account (`margin_type` ∉ {`NONE`, `OTHER`} or `Account.subtype == MARGIN`) with `equity < 25000` (constant, OQ-8). A draft *creates a day trade* if it sells an instrument bought today or buys one sold today (New York trading day). `count` = day trades in the last 5 trading days including today, from `GET …/executions` (`from` = start of the 5th trading day back, all pages, a list cut short at the page limit counts as unreadable; trading days from the market-hours calendar; if that fails, the last 5 + 3 weekdays, the stricter answer). `count == 2` → warning on the preview (`guided.warnings` contains `day_trade_third`). `count ≥ 3` → blocked. Executions can't be read → blocked. Practice: never counted. | `guided_day_trade_limit` → "This would be your 4th day trade in 5 trading days. Guided mode stops here to avoid pattern-day-trader limits." · `guided_day_trades_unknown` → "Couldn't check your recent trades, so nothing was previewed. Try again." |
 | N-8 | **Mode switch.** (As built N1-03.) Guided → Pro (`mode_set_pro`) requires, in Rust: a selected account (else `not_connected`); on the **first** unlock only, an accepted plan and the Pro knowledge check passed (`kv` `pro_check_passed_at`); then the native **"Turn on Pro mode?"** dialog (UI_SPEC §10.11, names the real-money account) confirmed. After the dialog Rust re-checks that no other mode change landed (else `blocked` "Your mode changed while the confirmation was open. Try again.") and that the selected account is the same one (else `blocked` "The account changed while you were confirming. Your mode didn't change. Try again.") Once unlocked (`proUnlockedAt` set) only the dialog is needed. The same account re-check follows the "Use real money?" dialog. Pro → Guided (`mode_set_guided`) is one click, no dialog. Guided Practice → Real (`mode_set_money('real')`) raises the native **"Use real money?"** dialog; Real → Practice needs none. No coach output, tool or event can change the mode. | `blocked` → "Accept your plan first." / "Pass the Pro mode check first." (first unlock only) · `not_connected` with no account · safe button → `cancelled_by_user` |
 | N-9 | **Practice never reaches ClearStreet's order endpoints.** `paper/` only reads (snapshot, instrument, market hours) through `ReadOnlyApi` (C-3), never imports `safety::trading`, never holds or builds a `TradingGuard`, never calls `send_json` / `send_instruction_json`. Paper submits still raise a native confirm (UI_SPEC §10.11 "Practice order") but don't need live trading on (no real money moves). As built (N2-01): `ReadOnlyApi` / `ReadOnlyClient` in `clearstreet/read_only.rs`; `paper/ledger.rs` and `paper/fills.rs`. As built (N2-02): `paper/engine.rs` (fill engine, own paper-token map, `pt-` tokens) holds only a `ReadOnlyApi`; the native dialogs are raised from `commands/paper.rs` (outside `paper/`, which may not import `safety::`). Every `paper_*` command is refused with `blocked` "You're using real money. Switch to practice money in Settings → Mode to use your practice account." while the money is real (decided in N2-02; IPC.md only said so for `paper_preview`); the engine still runs in real money, so resting practice orders keep filling or expiring. `paper_submit` re-checks the money after its dialog. | — |
 | N-10 | **Coach proposals obey N-1…N-7** when a proposal is turned into drafts (`coach_proposal_to_drafts`; for UX, blocked drafts come back as "Not added: {SYM} — {message}") **and again at preview** (authoritative). A proposal never carries a token, never skips the native dialog, and is dropped on a mode, money, account or session change. | — |
 
+As built (N3-01, `src-tauri/src/guided/rules.rs`, pure; wiring is N3-02):
+`check(&RuleContext, &[RuleDraft]) -> Result<GuidedCheck, GuidedRefusal>`. The context
+carries the Rust clock's `now`, the money, a fresh market-hours read (`None` = couldn't
+read → MARKET blocked), portfolio value, settled cash (paper cash in practice), the
+account's margin facts, the plan limits (`RuleLimits::from_plan`, D-N5 defaults without a
+plan), the broad-fund list, holdings, open orders, fresh quotes, executions (N-7) and known
+holidays. A refusal is a rule block (`GuidedBlock`: reason code, exact message, draft id;
+the first one in batch order, with every draft's N-1/N-4 shape checked before any amount)
+or an error (overflow → `validation` "That amount is too large."; a MARKET draft without a
+quote → `blocked` "No live price for {SYM} right now."). Choices where the table above is
+silent: N-1 MARKET also needs `now` inside today's regular schedule when the read gives
+one (early closes); `is_tradable == false` and a non-BUY/SELL side are
+`guided_instrument`; N-2's `{H}` is what is left to sell (long − open SELL orders − earlier
+SELL drafts, never below 0); N-3's `{cash}` is the cash left (`fmtMoney`), an open BUY
+without a limit price is priced at last × 1.01 and one that can't be priced makes the
+cash unknown (`guided_cash_unknown`); `{w}`, `{ceiling}`, `{p}` have one decimal at most
+("35.1", "35"); several acknowledgments in one batch keep the largest weight; a core
+acknowledgment's `limitPct` is `corePct + 10` and its message names `corePct` as the
+target (UI_SPEC §10.11); a SELL when the portfolio value is unknown gets no cool-off
+(BUYs are blocked); N-6's `pct` is the largest order's. N-7: the PDT numbers are the
+constants `PDT_EQUITY_THRESHOLD` (25000), `PDT_WINDOW_TRADING_DAYS` (5) and
+`PDT_BLOCK_AT_COUNT` (3) (OQ-8); an unknown margin type or equity counts as a margin
+account under 25000 (the stricter answer); a day's day trades per instrument are
+`min(buy runs, sell runs)` of its executions in time order (buy-sell = 1,
+buy-buy-sell = 1, buy-sell-buy-sell = 2); trading days skip weekends and the given
+holidays (`trading_days_back`, `day_trade_window_start` for the executions `from`); an
+earlier draft in the batch on the other side of the same instrument also makes a later
+draft a day trade, and each such draft raises the count for the next.
+
+As built (N3-02; `src-tauri/src/safety/guided.rs`, `safety/{preview,submit,replace,instruction,money}.rs`,
+`paper/engine.rs`, `commands/paper.rs`, `mode.rs`):
+- **Where the mode lives.** The gate reads the mode from the shared `MoneyGate` (the same
+  object as the N-9 money gate), never from the UI: `MoneyGate::is_guided`. It fails
+  closed: `MoneyGate::closed()` starts Guided; the mode service sets Guided **before** a
+  change drops the tokens and Pro only **after** the change is saved (on a failed save it
+  restores the old mode). `preview_batch` and `preview_replace` read it right after taking
+  the store generation, so a preview racing a switch to Guided is either refused at store
+  time ("Session changed. Preview again.") or runs the N-rules.
+- **Real money (`preview_batch`, Guided).** After the V-rules and the short analysis
+  (plans computed, before any blocked short is reported and before
+  `POST …/orders/preview`), `safety::guided::check_batch` builds the `RuleContext` from:
+  the positions, open orders and balances `preview_batch` reads anyway (S-8; balances now
+  kept for `equity` = portfolio value and `settled_cash`, same three GETs), the accepted
+  plan (`guided::plan::accepted_plan`, SQLite), the broad-fund list (`BroadFunds`, resolved
+  once per run), and only when a rule needs them: a fresh `GET /v1/calendars/market-hours`
+  when a draft is MARKET (N-1; a failed read → `None` → blocked); one fresh snapshot read
+  (`GET /v1/market-data/snapshot`, chunked by 100) for MARKET drafts and open BUY orders
+  without a limit price (a failed read fails the preview); for a margin account (balances
+  `margin_type`, or the session's `Account.subtype`) under 25,000 equity, the trading days
+  of the window from `history::TradingCalendar` (one `market-hours?date=` per weekday,
+  cached per date for the app run; any failure → the window is the last 5 + 3 weekdays,
+  `PDT_CALENDAR_FALLBACK_EXTRA_WEEKDAYS`, the stricter answer, review fix 2b) and every
+  page of `GET …/executions?from=<window start>` (a failure → `None` → blocked; a list
+  still going at the 50-page limit, `fetch_all_complete`, is a failure too, review fix 2a). Extra GETs per
+  Guided preview: **0** for LIMIT drafts in an account at or over 25,000 (after the
+  broad-fund list resolved once); **+2** with a MARKET draft (market hours, snapshot);
+  **+1 executions page (+ up to 5–7 calendar reads the first time each day)** for a small
+  margin account. Pro mode makes none of them. The Guided inputs (database, broad funds,
+  calendar, account subtype) are installed on the `PreviewStore` at startup
+  (`set_guided_inputs`); Guided mode without them is refused (`internal`), never run
+  without the rules. `resubmit_unknown_order` ("Send again") goes through `preview_batch`,
+  so it gets the N-rules too.
+- **Stored with the token.** `StoredBatch.guided` (`GuidedStored`: the `GuidedCheck` and
+  the cool-off deadline on the token's `tokio::time::Instant` clock, the same clock as the
+  60 s expiry) and `PreviewResult.guided` (IPC `GuidedPreviewInfo`; omitted in Pro mode).
+- **`submit_batch` (Guided batch).** After the token check: before the cool-off ends →
+  `blocked` with the N-6 message, no dialog, token kept (`cancel_submit`); a batch with no
+  stored decision while the gate is Guided → `blocked` "Preview expired. Preview again."
+  (second line of defence: a mode change drops tokens anyway). When the batch has an
+  acknowledgment, the native "Go above your plan's limit?" dialog is raised **before** the
+  §6.3 submit dialog (exact UI_SPEC §10.11 copy, `guided::rules::ACK_*`); its safe button
+  sends nothing, keeps the token, audits `guided_ack` / `declined`, returns
+  `cancelled_by_user`; confirming audits `guided_ack` / `ok` (DB_SCHEMA.md 0003; review
+  fix 5, practice too, with no account id).
+  The submit dialog and every re-check after it are unchanged. A Pro batch
+  (`guided: None`, Pro gate) goes through exactly the old path.
+- **`preview_replace` / `submit_replace`** in Guided → `blocked` `guided_replace`
+  (`refuse_replace`) before the order is read; **`submit_option_instruction`** in Guided →
+  `blocked` (`refuse_option_instruction`) before anything else (no read, no dialog, no
+  row). A switch to Guided while either dialog is open turns live trading off, which the
+  after-dialog re-checks refuse.
+- **Practice (`paper_preview`).** The paper engine always runs the shared rules
+  (`paper::engine::guided_rules()` = `guided::rules::check`; practice exists only in
+  Guided). Its `RuleContext`: money `practice`, paper cash as the settled cash (N-3 at
+  preview, open practice BUY orders counted), paper equity (cash + holdings at the fresh
+  snapshot price, else the last polled one; a holding with no price makes the portfolio
+  value unknown → BUYs blocked) as the portfolio value, one fresh snapshot for the drafts,
+  holdings and unpriced open BUYs, a fresh market-hours read on every preview (N-1:
+  closed, early close via today's regular schedule, holidays; a failed read blocks
+  MARKET), the accepted plan and the broad-fund list (`PaperEngine::set_core_funds`,
+  supplied from `lib.rs` because resolving ids needs the full client; without it every
+  fund counts as a company, the stricter answer). The engine's N2 `RuleContext` /
+  `GuidedGate` / `CoolOff` / `cool_off_message` duplicates are gone: the batch stores the
+  `GuidedCheck`, `begin_submit` uses `rules::cool_off_refusal`, and `paper_submit` raises
+  the acknowledgment from `Acknowledgment::message`. The paper engine's own "never more
+  than you own" check still runs first, so a practice over-sell shows its message ("You
+  can't sell more than you own. …") rather than N-2's Guided one.
+- **Practice DAY expiry.** Every market-hours read teaches the engine the regular-session
+  closes (`learn_closes`: today's close or no session on a holiday/weekend, the next
+  session's close, and no session on the days in between). A DAY order expires at the
+  close of the first session that closes after it was placed
+  (`day_order_expiry_with`): early closes end it early, holidays are skipped. The sweep
+  reads the market hours itself when today is unknown and DAY orders are open (at most
+  every 5 minutes). Days nothing has said anything about keep the old rule (16:00 New
+  York on weekdays).
+
 Cancels: `cancel_order` and `cancel_all_orders` work in every mode (the kill switch stays
 in Guided real mode) and never need live trading (S-2 unchanged).
+
+As built (N3 safety-review fixes; Pro mode and every S-test unchanged):
+- **Cool-off clock (fix 1).** `GuidedStored::new` reads the token clock and then the wall
+  clock at the moment the batch is stored, sets the deadline from the first and
+  `coolOffUntil` (= `CoolOffNeed.until`) from the second, rounded **up** to the
+  millisecond. So the UI's countdown never ends before the instant `submit_batch` allows
+  (the rules' `ctx.now` is read before the preview's GETs and is no longer used for it).
+  Test: `n6_cool_off_until_is_never_before_the_token_deadline` (`safety/guided.rs`).
+- **N-7 inputs (fix 2).** Executions use `pagination::fetch_all_complete`: a list cut at
+  `MAX_PAGES` → `None` → `guided_day_trades_unknown`. A calendar failure gives
+  `RuleContext.holidays_unknown`; `rules::pdt_window` then counts the last 5 + 3 weekdays
+  (and `day_trade_window_start` reads executions from there). Tests:
+  `complete_fetch_refuses_a_list_cut_at_the_page_limit` (`clearstreet/pagination.rs`),
+  `n7_executions_cut_at_the_page_limit_block`,
+  `n7_calendar_failure_reads_executions_from_further_back` (`safety/guided.rs`),
+  `n7_calendar_unknown_widens_the_window` (`guided/rules/tests.rs`).
+- **Plan limits clamped (fix 3).** `RuleLimits::from_plan` clamps an accepted plan's
+  limits to §9.1's bounds as defence in depth against a corrupted row: `positionLimitPct`
+  into 2–20, `hardCeilingPct` ≤ 35, `coolOffOverPct` ≤ 20 (lower ceilings and thresholds
+  are stricter and kept), logged. Tests: `rule_limits_come_from_the_plan_or_the_d_n5_defaults`
+  (extended), `n5_corrupted_plan_ceiling_still_stops_at_35` (`guided/rules/tests.rs`).
+- **Stranded journal entries (fix 4).** See DB_SCHEMA.md 0005 as built: at app start a
+  real `submitted` entry with no broker id, no `unknown_orders` row and no finished
+  `submit_started` / `submit_finished` audit row naming its orders is `not_sent`. Test:
+  `journal_entry_stranded_before_sending_is_not_sent_at_startup`.
+- **Plan link per account (fix 7).** `StoredPlan.account_id` is the account selected when
+  the plan was made; `preview_batch(…, guidedPlanId)` for another account (or none) is
+  `blocked` "This trade plan was for another account. Plan the trade again." (real money;
+  practice has one local account). Test: `guided_plan_link_refused_for_another_account`.
+- **N-2 second check (nit).** After `plan_batch` and the rules, a Guided preview fails
+  with `guided_no_short`'s message if any draft's short analysis still has
+  `short_qty > 0` (`refuse_guided_shorts`, so the two can't drift). Test:
+  `n2_guided_second_check_refuses_any_short_qty` (`safety/preview.rs`).
+- **Acknowledgment audit (fix 5).** `guided_ack` rows as above. Tests:
+  `n5_ack_declined_sends_nothing` (`safety/submit.rs`) and
+  `acknowledgment_dialog_comes_first_and_declining_sends_nothing`
+  (`commands/paper/tests.rs`), both extended.
+- **Journal rescan bound (nit).** The orders poller's journal rescan reads only entries of
+  the last 30 days, at most 200 (DB_SCHEMA.md 0005 as built). Test:
+  `journal_rescan_is_bounded_to_recent_entries` (`guided/journal/tests.rs`).
+- **N-4 view-only page (fix 6).** In Guided mode the instrument page hides Buy / Sell and
+  ignores B / S for options, OSI-shaped symbols, OTC venues and non-stock types
+  (`features/trade/availability.ts` `guidedUnavailable`, shared with the trade page).
+  Test: "Guided mode: options, OSI symbols and OTC stocks are view-only …"
+  (`InstrumentPage.test.tsx`).
+- **Mock smoke (N3-06).** `testing/guided_mock_smoke.rs`, TESTING.md §7.3.
 
 **Guided trade conversion (`guided_plan_order`).** Dollars → quantity in Rust (`Decimal`):
 `price` = ask (BUY) or bid (SELL) from a fresh snapshot (none → `blocked` "No live price
@@ -544,10 +700,102 @@ down 5 % or more ("panic"), wash-sale "may" notes (a SELL at a loss of something
 the last 30 days; a BUY of something sold in the last 30 days, from executions and the
 journal), and day trades (N-7). The model only explains these facts.
 
+As built (N3-03): conversion in `guided/convert.rs` (`reference_price`, `protected_limit`,
+`tick_size`, `quantity_for_dollars`; every step through `crate::checked`, an overflow is
+`validation` "That amount is too large."). A tick-rule band covers `[start, end)` and is
+looked up at the unrounded collared price; a SELL that would fall below 0.01 is 0.01 on
+its band's tick. A MARKET order converts at N-3's estimate price (ask × 1.01 / bid), so
+its estimate stays within the dollars. Facts in `guided/facts.rs` (`compute`, pure), kinds
+and levels: `fits_plan` (ok), `over_limit` (warn above `positionLimitPct`, `block` above
+`hardCeilingPct`, BUY of a company), `core_over_target` (warn, BUY of a core fund past
+`corePct + 10`; never without an accepted plan), `cash_after` (ok; `block` when a BUY
+would leave it below zero), `cool_off` (warn, order > `coolOffOverPct` of the portfolio),
+`earnings_soon` (warn, an earnings date from today to the 3rd trading day after, market
+calendar with a weekday fallback), `chasing` (warn, BUY, `change_percent` ≥ 10; computed
+from `previous_close` when the snapshot has none), `panic_sell` (warn, SELL at a loss,
+`change_percent` ≤ −5), `wash_sale_may` (warn), `recent_trade` (ok, last trade of the
+instrument in 30 days), `day_trade` (warn; `block` when N-7 applies, i.e. a real margin
+account under 25,000, and 3 or more day trades are already in the last 5 trading days).
+A day trade is counted once per instrument and New York day with both a buy and a sell.
+The 30-day notes use executions (real) or practice fills only (the journal exists since
+N3-04 but isn't read for them yet). Facts are informational; `blocks` comes from the N-rules.
+
+As built (N3-04, the journal; `guided/journal.rs`, `safety/submit.rs`, `safety/preview.rs`,
+`commands/paper.rs`, `paper/engine.rs`, `db.rs`):
+- **`safety/preview.rs`**: `preview_batch_guided(…, journal)` (`preview_batch` calls it
+  with `None`). In Guided mode a seed is checked against the drafts (exactly the plan's
+  one draft, real-money plan; else `blocked`, nothing stored) and stored with the token
+  (`StoredBatch.journal`); in Pro mode it is dropped. No extra read.
+- **`safety/submit.rs`**: the §6.3 dialog gets `Guided mode · reason: {label}` before the
+  footer when the batch has a journal part (`submit_dialog_copy_guided`). After the dialog,
+  the after-dialog re-checks and `consume`, the trade entry is written **before** the
+  `submit_started` audit row, the `pending_send` rows and `POST …/orders`; if it can't be
+  written nothing is sent; if the audit or `pending_send` write fails afterwards the entry
+  becomes `not_sent`. After the response and **before** `settle_pending` / reconciliation,
+  the outcome is set from the result (`unknown` while the outcome is unknown; never
+  retried; S-12 unchanged). The send path itself (one POST, the guard, the stored JSON) is
+  unchanged.
+- **Practice**: `paper_submit` writes the entry after both dialogs, the money re-check and
+  `consume`, before `PaperEngine::execute`; `guided::journal` and the engine's
+  `sync_journal` only touch SQLite (N-9 unchanged: `n9_paper_never_references_trading_guard`
+  passes).
+- **`guided_plan_order`** now runs `guided::rules::check` for `blocks` (read-only; IPC.md
+  as built) and caches executions/events for 20 s in the plan path only; `preview_batch`
+  and `check_batch` keep their fresh reads.
+- Tests: `journal_guided_submit_writes_one_entry_before_the_request`,
+  `journal_declined_dialog_writes_no_entry`,
+  `journal_outcome_follows_result_and_unknown_waits_for_reconciliation`,
+  `journal_pro_submit_writes_nothing`, `journal_plan_link_must_match_the_drafts`
+  (`safety/submit.rs`); `journal_practice_submit_writes_one_entry_linked_to_the_paper_order`
+  (`commands/paper/tests.rs`); `journal_update_cannot_change_reason_facts_or_prices`,
+  `journal_trade_entry_carries_the_plan_and_serialises_per_ipc`,
+  `journal_add_notes_and_list_newest_first_in_pages`,
+  `journal_real_outcome_follows_the_submit_result`,
+  `journal_unknown_outcome_follows_reconciliation`,
+  `journal_fill_seen_in_order_update_marks_filled`,
+  `journal_practice_outcome_follows_paper_orders`,
+  `journal_trade_reason_labels_match_ui_spec` (`guided/journal/tests.rs`);
+  `migration_5_keeps_v4_rows_and_adds_the_journal` (`db.rs`);
+  `guided_plan_blocks_report_the_rule_code_and_message`,
+  `guided_plan_order_caches_executions_and_events_briefly`,
+  `guided_plan_seed_for_checks_money_and_drafts`, `guided_plan_order_reads_only_and_sends_nothing`
+  (`commands/guided/tests.rs`).
+
 ### 9.3 Required tests (N-rules)
 
 Rust unit tests (`guided/rules.rs`, `safety/preview.rs`, `paper/`, `mode.rs`; FakeApi,
 FakeDialog, FakeClock), one per name:
+As built (N3-01): every N-1…N-7 name below that tests the rules themselves is in
+`guided/rules/tests.rs` (pure inputs, fixed clock). The ones that need the gate or the
+paper engine are N3-02's: `n1_guided_refuses_preview_replace`,
+`n1_pro_mode_unchanged_allows_stop_order`, `n4_guided_refuses_option_instruction`,
+`n4_pro_mode_instruction_unchanged`, `n5_ack_declined_sends_nothing`,
+`n6_submit_before_cool_off_blocked_token_kept`, `n6_submit_after_cool_off_proceeds_to_dialog`
+(N3-01 tests the pure pieces they use: `n1_replace_refusal_is_exact`,
+`n4_option_instruction_refusal_is_exact`, `n6_cool_off_refusal_counts_down_then_allows`).
+As built (N3-02): `n1_guided_refuses_preview_replace` (`safety/replace.rs`),
+`n1_pro_mode_unchanged_allows_stop_order` (`safety/preview.rs`),
+`n4_guided_refuses_option_instruction`, `n4_pro_mode_instruction_unchanged`
+(`safety/instruction.rs`), `n5_ack_declined_sends_nothing`,
+`n6_submit_before_cool_off_blocked_token_kept`, `n6_submit_after_cool_off_proceeds_to_dialog`,
+`guided_gate_refuses_a_batch_without_a_guided_decision` (`safety/submit.rs`); the gate's
+fresh reads in `safety/guided.rs` (`guided_preview_block_fails_with_the_exact_message_and_stores_nothing`,
+`guided_preview_result_carries_cool_off_and_acknowledgment`,
+`guided_small_limit_order_needs_no_extra_reads`,
+`guided_market_order_needs_a_fresh_open_session_and_a_failed_read_blocks`,
+`guided_day_trades_come_from_fresh_executions_and_unreadable_blocks`,
+`guided_sell_beyond_long_is_blocked_with_the_guided_message`,
+`guided_mode_without_inputs_refuses`, `pro_mode_preview_has_no_guided_info_and_no_extra_reads`,
+`cool_off_refusal_counts_down_on_the_token_clock`); practice in `paper/engine/tests.rs`
+(`n1_practice_market_order_follows_fresh_market_hours`,
+`n3_practice_buy_over_paper_cash_blocked_at_preview`,
+`practice_rules_give_acknowledgment_and_cool_off`,
+`practice_day_order_expires_at_an_early_close`,
+`practice_day_order_placed_on_a_holiday_expires_at_the_next_close`,
+`sweep_reads_market_hours_when_today_is_unknown`, `learned_closes_drive_day_expiry`) and
+`commands/paper/tests.rs` (`paper_preview_result_carries_the_guided_decision`); the gate's
+mode: `gate_starts_guided_and_follows_mode` (`safety/money.rs`),
+`mode_service_drives_the_guided_gate` (`mode.rs`). Every existing S-test passes unchanged.
 - N-1: `n1_guided_allows_common_stock_limit_day_sor`, `n1_guided_blocks_otc_venue`,
   `n1_guided_blocks_stop_and_trailing_types`, `n1_guided_blocks_market_order_outside_regular_session`,
   `n1_guided_blocks_ioc_fok_gtd_at_open_at_close`, `n1_guided_blocks_vwap_twap_dma`,
@@ -645,6 +893,17 @@ FakeDialog, FakeClock), one per name:
   `guided_amount_below_one_share_is_validation`.
 - Facts: `facts_chasing_flag_at_10_percent`, `facts_panic_flag_loss_on_down_5_day`,
   `facts_earnings_within_3_trading_days`, `facts_wash_sale_may_note_both_directions`.
+  As built (N3-03): the conversion tests are in `guided/convert.rs` (plus
+  `guided_reference_price_needs_a_live_quote`, `guided_conversion_overflow_is_an_error_not_a_panic`),
+  the facts tests in `guided/facts.rs` (plus `facts_plan_fit_over_limit_and_core`,
+  `facts_cash_after_and_cool_off`, `facts_day_trade_warns_and_blocks_like_n7`,
+  `facts_serialize_as_ipc`, `facts_overflow_is_an_error_not_a_panic`), and the command's in
+  `commands/guided/tests.rs`: `guided_plan_buy_dollars_is_a_protected_limit_day_sor_draft`,
+  `guided_plan_fractional_market_buy_and_user_limit`, `guided_plan_sell_everything_and_validation`,
+  `guided_plan_cash_after_counts_open_buys_and_unknown_equity_has_no_weights`,
+  `guided_plans_are_kept_ten_minutes`, `guided_plan_order_reads_only_and_sends_nothing`
+  (FakeApi records only GETs: no preview, submit or mutation),
+  `guided_plan_order_is_guided_only_and_practice_needs_an_account`.
 
 ### 9.4 Coach rules (C-rules)
 

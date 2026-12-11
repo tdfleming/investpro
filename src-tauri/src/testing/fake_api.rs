@@ -132,12 +132,61 @@ struct State {
     economic_events: Vec<Value>,
     /// When set, `GET /v1/calendars/economic-events` fails with this error.
     economic_events_error: Option<AppError>,
+    /// When true, `GET /v1/instruments/{id}/events` answers with no events (else 404).
+    instrument_events: bool,
     /// When set, `GET /v1/instruments/{id}` fails with this error.
     instrument_error: Option<AppError>,
     /// Instrument GETs answered normally before `instrument_error` applies.
     instrument_ok_first: usize,
     /// Instrument GETs seen so far.
     instrument_gets: usize,
+    /// Served by `GET /v1/calendars/market-hours` (N3-02); `None` → [`market_hours_open`].
+    market_hours: Option<Value>,
+    /// When set, `GET /v1/calendars/market-hours` fails with this error.
+    market_hours_error: Option<AppError>,
+    /// Served by `GET …/executions` (one page).
+    executions: Vec<Value>,
+    /// When set, `GET …/executions` fails with this error.
+    executions_error: Option<AppError>,
+    /// When set, every `GET …/executions` page says there is another one.
+    executions_endless: bool,
+}
+
+/// A `MarketHoursDetail` for US equities on 2026-12-10: `is_open` with `session`
+/// (`"regular"`, `"pre_market"`, …, or `None`), `day_type` (`"TRADING_DAY"`,
+/// `"EARLY_CLOSE"`, `"HOLIDAY"`), and today's / the next regular session (RFC 3339
+/// open/close pairs) when given.
+pub fn market_hours(
+    is_open: bool,
+    session: Option<&str>,
+    day_type: &str,
+    today_regular: Option<(&str, &str)>,
+    next_regular: Option<(&str, &str)>,
+) -> Value {
+    let sched = |r: Option<(&str, &str)>| match r {
+        Some((open, close)) => json!({ "regular": { "open": open, "close": close } }),
+        None => json!({}),
+    };
+    json!({
+        "market": "us_equities", "market_name": "US Equities", "date": "2026-12-10",
+        "timezone": "America/New_York", "current_time": "2026-12-10T15:00:00Z",
+        "status": { "is_open": is_open, "day_type": day_type, "current_session": session },
+        "today_sessions": sched(today_regular), "next_sessions": sched(next_regular)
+    })
+}
+
+/// The default market hours: open, regular session, no schedules (so any `now` is
+/// inside it).
+pub fn market_hours_open() -> Value {
+    market_hours(true, Some("regular"), "TRADING_DAY", None, None)
+}
+
+/// One execution (fill) as ClearStreet returns it.
+pub fn execution(symbol: &str, id: &str, side: &str, qty: &str, at: &str) -> Value {
+    json!({
+        "id": format!("x-{at}"), "order_id": format!("o-{at}"), "instrument_id": id, "symbol": symbol, "side": side, "quantity": qty,
+        "price": "100", "transaction_time": at
+    })
 }
 
 /// Runs right before a guarded request would leave the "client" (before its precheck).
@@ -281,9 +330,15 @@ impl FakeApi {
                 market_facts_error: None,
                 economic_events: vec![],
                 economic_events_error: None,
+                instrument_events: false,
                 instrument_error: None,
                 instrument_ok_first: 0,
                 instrument_gets: 0,
+                market_hours: None,
+                market_hours_error: None,
+                executions: vec![],
+                executions_error: None,
+                executions_endless: false,
             }),
             before_guarded_send: None,
             during_preview: None,
@@ -342,6 +397,47 @@ impl FakeApi {
         self.calls_to(Method::POST, "/positions/instructions")
     }
     /// Snapshots served by `GET /v1/market-data/snapshot` (filtered by `instrument_ids`).
+    /// Overrides one field of the balances (e.g. `"equity"`).
+    pub fn with_balance_field(self, field: &str, value: Value) -> Self {
+        self.st().balances[field] = value;
+        self
+    }
+
+    /// `GET /v1/calendars/market-hours` answers `detail` (see [`market_hours`]).
+    pub fn with_market_hours(self, detail: Value) -> Self {
+        self.st().market_hours = Some(detail);
+        self
+    }
+
+    /// `GET /v1/calendars/market-hours` fails with `e`.
+    pub fn market_hours_error(self, e: AppError) -> Self {
+        self.st().market_hours_error = Some(e);
+        self
+    }
+
+    /// `GET …/executions` answers these (see [`execution`]).
+    pub fn with_executions(self, executions: Vec<Value>) -> Self {
+        self.st().executions = executions;
+        self
+    }
+
+    /// `GET …/executions` fails with `e`.
+    pub fn executions_error(self, e: AppError) -> Self {
+        self.st().executions_error = Some(e);
+        self
+    }
+
+    /// Every `GET …/executions` page names a next page (a list that never ends).
+    pub fn executions_endless(self) -> Self {
+        self.st().executions_endless = true;
+        self
+    }
+
+    /// The GETs whose path ends with `path_suffix`.
+    pub fn gets_to(&self, path_suffix: &str) -> usize {
+        self.calls_to(Method::GET, path_suffix).len()
+    }
+
     pub fn with_snapshots(self, snapshots: Vec<Value>) -> Self {
         self.st().snapshots = snapshots;
         self
@@ -428,6 +524,11 @@ impl FakeApi {
     /// Events `GET /v1/calendars/economic-events` returns (as given; filters ignored).
     pub fn with_economic_events(self, events: Vec<Value>) -> Self {
         self.st().economic_events = events;
+        self
+    }
+    /// `GET /v1/instruments/{id}/events` answers `{instrument_id, earnings: []}`.
+    pub fn with_instrument_events(self) -> Self {
+        self.st().instrument_events = true;
         self
     }
     /// `GET /v1/calendars/economic-events` fails with `e`.
@@ -874,7 +975,29 @@ impl ClearStreetApi for FakeApi {
                 Ok(env(Value::Array(self.st().positions.clone()), 200))
             }
             ["v1", "accounts", _, "balances"] => Ok(env(self.st().balances.clone(), 200)),
-            ["v1", "accounts", _, "executions"] => Ok(env(json!([]), 200)),
+            ["v1", "accounts", _, "executions"] => {
+                let st = self.st();
+                match &st.executions_error {
+                    Some(e) => Err(e.clone()),
+                    None => {
+                        let mut page = env(Value::Array(st.executions.clone()), 200);
+                        if st.executions_endless {
+                            page.metadata.next_page_token = Some("more".into());
+                        }
+                        Ok(page)
+                    }
+                }
+            }
+            ["v1", "calendars", "market-hours"] => {
+                let st = self.st();
+                match &st.market_hours_error {
+                    Some(e) => Err(e.clone()),
+                    None => Ok(env(
+                        st.market_hours.clone().unwrap_or_else(market_hours_open),
+                        200,
+                    )),
+                }
+            }
             ["v1", "accounts", _, "orders"] => {
                 match query.iter().find(|(k, _)| *k == "order_ids") {
                     Some((_, ids)) => self.lookup(ids),
@@ -934,6 +1057,18 @@ impl ClearStreetApi for FakeApi {
                 match st.borrow_rates.iter().find(|(id, _)| *id == key) {
                     Some((_, rate)) => Ok(env(rate.clone(), 200)),
                     None => Err(AppError::api("No rate cached").with_http_status(404)),
+                }
+            }
+            // Instrument events aren't modelled unless asked for (empty): callers that
+            // treat them as optional (guided_plan_order) see a 404.
+            ["v1", "instruments", id, "events"] => {
+                if self.st().instrument_events {
+                    Ok(env(
+                        json!({ "instrument_id": decode(id), "earnings": [] }),
+                        200,
+                    ))
+                } else {
+                    Err(AppError::api("Not modelled by FakeApi").with_http_status(404))
                 }
             }
             ["v1", "calendars", "economic-events"] => {

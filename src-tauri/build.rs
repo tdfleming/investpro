@@ -81,6 +81,7 @@ const COMMANDS: &[&str] = &[
     "get_available_update",
     "learn_glossary",
     "guided_broad_funds",
+    "guided_plan_order",
     "mode_get",
     "mode_set_pro",
     "mode_set_guided",
@@ -104,6 +105,9 @@ const COMMANDS: &[&str] = &[
     "paper_preview",
     "paper_submit",
     "paper_cancel_order",
+    "journal_list",
+    "journal_add",
+    "journal_update",
 ];
 
 fn main() {

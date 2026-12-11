@@ -415,6 +415,25 @@ dependencies). The **mock build's coach base URL is `http://localhost:4011/coach
   covered by this smoke plus `n9_paper_cycle_makes_only_get_requests` (always run, fake).
   Not automated: the app-level clicks (there is no practice order ticket until N3's
   Guided trade flow) and Prism's own request log.
+- As built (N3-06), the Guided mock smoke headless:
+  `src-tauri/src/testing/guided_mock_smoke.rs` (`#[ignore]`; run `pnpm mock`, then
+  `cd src-tauri && cargo test guided_mock_smoke -- --ignored --test-threads=1`, one at a
+  time because they share the mock; `INVESTPRO_MOCK_URL` overrides
+  `http://localhost:4011`, and every test refuses to run unless its host is exactly
+  `localhost` or `127.0.0.1`). Other ports: `prism mock -p 4110 …` and
+  `MOCK_PORT=4111 PRISM_URL=http://127.0.0.1:4110 node mock/stateful.mjs`, then
+  `INVESTPRO_MOCK_URL=http://127.0.0.1:4111`. Real gate, real `HttpClient`, `FakeDialog`:
+  `guided_mock_smoke_practice_buy` (`paper_preview` → `paper_submit`: the "Send 1 practice
+  order?" dialog, the filled order is the previewed draft, only GETs, no new mock order);
+  `guided_mock_smoke_real_buy_sends_exactly_the_preview` (Guided `preview_batch` →
+  `submit_batch` for 1 AAPL: "Go above your plan's limit?" then "Send 1 live order?",
+  exactly one `POST /v1/accounts/19816/orders` to the mock whose body equals the stored
+  preview JSON, the mock stores that client id, `guided_ack` `ok` audited);
+  `guided_mock_smoke_blocks_with_the_exact_messages` (SELL 121 AAPL, the TSLA call, the
+  seeded OTC stock `OTCX` (venue `OTCM`, `mock/seed.mjs` `OTC_INSTRUMENT`) and BUY 100
+  AAPL (36.2 %) are `blocked` with N-2, N-4, N-1 and N-5's exact messages, no token and
+  no non-GET request, not even ClearStreet's preview). The tiny real Guided order is
+  done by the user by hand (TASKS N3-06).
 
 ### 7.4 Golden-set evals (40 pre-trade scenarios, CI, against the fake)
 

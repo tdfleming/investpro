@@ -11,6 +11,7 @@ use tauri::State;
 use crate::clearstreet::models::Order;
 use crate::commands::live::selected_account as selected_account_info;
 use crate::error::AppError;
+use crate::mode::{Mode, Money};
 use crate::orders::OrderDraft;
 use crate::orders::reconcile::{CheckResult, list_orders_page};
 use crate::pollers::orders::{OrderListStatus, OrderPage};
@@ -102,10 +103,22 @@ pub async fn validate_order(
 #[tauri::command]
 pub async fn preview_batch(
     drafts: Vec<OrderDraft>,
+    guided_plan_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<PreviewResult, AppError> {
     let account_id = selected_account(&state)?;
-    preview::preview_batch(
+    let now = Utc::now();
+    // N3-04: a Guided plan's journal part (Guided real money only; Pro never sends an id,
+    // and one sent anyway is ignored). The gate re-checks the mode and the drafts.
+    let journal = match guided_plan_id {
+        Some(id) if state.mode.current() == (Mode::Guided, Money::Real) => Some(
+            state
+                .guided_plans
+                .seed_for(&id, Money::Real, Some(account_id), &drafts, now)?,
+        ),
+        _ => None,
+    };
+    preview::preview_batch_guided(
         &PreviewDeps {
             api: state.api.as_ref(),
             store: &state.previews,
@@ -113,7 +126,8 @@ pub async fn preview_batch(
         },
         account_id,
         &drafts,
-        Utc::now(),
+        now,
+        journal,
     )
     .await
 }

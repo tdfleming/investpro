@@ -60,6 +60,18 @@ describe("static content wrappers (N1-05)", () => {
     await ipc.guidedBroadFunds();
     expect(invoke.mock.calls).toEqual([["learn_glossary"], ["guided_broad_funds"]]);
   });
+
+  it("guidedPlanOrder passes the request as `req` (N3-03)", async () => {
+    invoke.mockResolvedValue(null);
+    const req = {
+      instrumentId: "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b",
+      side: "BUY" as const,
+      amount: { dollars: "1000" },
+      reason: "core_plan" as const,
+    };
+    await ipc.guidedPlanOrder(req);
+    expect(invoke.mock.calls).toEqual([["guided_plan_order", { req }]]);
+  });
 });
 
 describe("profile and plan wrappers (N1-04)", () => {
@@ -286,8 +298,12 @@ describe("order wrappers", () => {
     invoke.mockResolvedValue({});
     await ipc.validateOrder(draft);
     await ipc.previewBatch([draft]);
-    expect(invoke).toHaveBeenNthCalledWith(1, "validate_order", { draft });
-    expect(invoke).toHaveBeenNthCalledWith(2, "preview_batch", { drafts: [draft] });
+    await ipc.previewBatch([draft], "plan-1");
+    expect(invoke.mock.calls).toEqual([
+      ["validate_order", { draft }],
+      ["preview_batch", { drafts: [draft], guidedPlanId: undefined }],
+      ["preview_batch", { drafts: [draft], guidedPlanId: "plan-1" }],
+    ]);
   });
 
   it("listOrders passes the filter under the IPC.md name", async () => {
@@ -538,5 +554,23 @@ describe("paper wrappers (N2-02)", () => {
   it("passes a real-money refusal through as a blocked AppError", async () => {
     invoke.mockRejectedValueOnce({ kind: "blocked", message: "You're using real money." });
     await expect(ipc.paperSubmit("pt-abc")).rejects.toMatchObject({ kind: "blocked" });
+  });
+});
+
+describe("journal wrappers (N3-04)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue({ items: [] });
+    await ipc.journalList();
+    await ipc.journalList({ money: "practice", pageToken: "0193" });
+    await ipc.journalAdd({ money: "real", note: "Why I hold VTI." });
+    await ipc.journalUpdate("0193", { outcomeNote: "Held through the dip." });
+    expect(invoke.mock.calls).toEqual([
+      ["journal_list", { filter: {} }],
+      ["journal_list", { filter: { money: "practice", pageToken: "0193" } }],
+      ["journal_add", { entry: { money: "real", note: "Why I hold VTI." } }],
+      ["journal_update", { id: "0193", patch: { outcomeNote: "Held through the dip." } }],
+    ]);
   });
 });

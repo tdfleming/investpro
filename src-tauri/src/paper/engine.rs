@@ -4,8 +4,14 @@
 //!   V-rules (`orders::validate_fields`, the same function `preview_batch` uses), the shapes
 //!   a practice order can take (LIMIT/MARKET, DAY/GTC, SOR, regular hours, stocks and funds;
 //!   the same messages as SAFETY.md N-1/N-4), "never more than you own", then the N-rules
-//!   hook ([`GuidedRules`], a no-op until N3 wires `guided::rules::check` in), then entries
-//!   computed locally from a fresh snapshot (no ClearStreet preview call). The batch is
+//!   (N3-02: [`guided_rules`] = `guided::rules::check`, the same function the real gate
+//!   uses; practice exists only in Guided mode) from fresh inputs: a fresh snapshot of the
+//!   drafts' instruments, the practice positions and open BUY orders without a limit, a
+//!   fresh market-hours read (N-1: MARKET only in the regular session, early closes and
+//!   holidays included; a failed read blocks MARKET), the paper cash (N-3: a BUY batch must
+//!   fit it, open practice BUY orders included; no margin), paper equity, the accepted
+//!   plan's limits and the broad-fund list ([`PaperEngine::set_core_funds`]); then entries
+//!   computed locally from the snapshot (no ClearStreet preview call). The batch is
 //!   stored under a **paper token** (`pt-…`, 60 s, single use) in this engine's own map:
 //!   `submit_batch` can't use it, and `paper_submit` can't use a real `pv-…` token.
 //! - **Submit** ([`PaperEngine::begin_submit`] → dialogs in `commands/paper.rs` →
@@ -20,10 +26,13 @@
 //!   buy, bid time for a sell); a snapshot without that time is skipped.
 //!   Cash isn't reserved for open limit buys: it is checked again at the fill (the ledger
 //!   rejects a buy the cash no longer covers, so cash never goes negative).
-//! - **DAY expiry** ([`day_order_expiry`]): a DAY order ends at the first 16:00 New York
-//!   time on a weekday after it was placed (DST-safe, the same US rule as the rest of the
-//!   app). Holidays aren't skipped: a DAY order placed on a market holiday ends at 16:00
-//!   that day. Checked on every quote poll and by a once-a-minute sweep.
+//! - **DAY expiry** ([`day_order_expiry_with`]): a DAY order ends at the close of the first
+//!   regular session that closes after it was placed. Closes come from the market-hours
+//!   reads (every preview's fresh read, and one read by the sweep when today isn't known
+//!   yet, at most every 5 minutes): early closes end it early, holidays are skipped. A day
+//!   the reads haven't covered falls back to 16:00 New York time on weekdays
+//!   ([`day_order_expiry`], DST-safe). Checked on every quote poll and by a once-a-minute
+//!   sweep.
 //! - Every change emits `paper-update` (through [`EngineHooks`]); fills and resets also
 //!   tell plan health (practice money) that holdings changed. A submit or poll that fails
 //!   part-way still does this for what already happened, then returns the error.
@@ -37,6 +46,8 @@
 //! names `n9_paper_never_references_trading_guard` looks for.
 
 use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -48,14 +59,22 @@ use serde::Serialize;
 use crate::checked;
 use crate::clearstreet::envelope::Envelope;
 use crate::clearstreet::models::{
-    Instrument, MarketDataSnapshot, OrderType, Position, PositionIntent, PositionType,
-    SecurityType, Side, TimeInForce,
+    DayType, Instrument, MarketDataSnapshot, MarketHoursDetail, OrderType, Position,
+    PositionIntent, PositionType, SecurityType, Side, TimeInForce,
 };
 use crate::clearstreet::read_only::ReadOnlyApi;
 use crate::commands::accounts::new_york_local;
 use crate::commands::market::instrument_path_segment;
 use crate::db::Db;
 use crate::error::{AppError, ErrorKind};
+use crate::guided::journal::{self, TradeSeed};
+use crate::guided::plan::{PlanInput, accepted_plan};
+use crate::guided::rules::{
+    self, ACK_CONFIRM_LABEL, ACK_FOOTER, ACK_SAFE_LABEL, ACK_TITLE, AccountFacts, GuidedCheck,
+    GuidedRefusal, HoldingFacts, OpenOrderFacts, RuleContext, RuleDraft, RuleLimits, RuleQuote,
+};
+use crate::learn::BroadFundEntry;
+use crate::mode::Money;
 use crate::orders::draft::{parse_decimal, present};
 use crate::orders::summary::{LineStyle, fmt_money, order_line};
 use crate::orders::validate::looks_like_osi;
@@ -65,6 +84,8 @@ use crate::paper::ledger::{
     self, FillOutcome, NewPaperOrder, PaperAccount, PaperFill, PaperOrder, PaperOrderStatus,
     PaperOrderType, PaperPosition, PaperSide, PaperTimeInForce,
 };
+use crate::pollers::clock::market_hours_from_data;
+use crate::pollers::quotes::SNAPSHOT_CHUNK;
 
 /// The quote poller owner for practice instruments (open paper orders and positions).
 /// Reserved: only this engine sets it (`set_quote_subscriptions` refuses it).
@@ -114,6 +135,13 @@ pub const MSG_EXTENDED_HOURS: &str = "Guided mode doesn't trade outside regular 
 pub const NO_PRICE_TYPE: &str = "NO_PRICE";
 
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// `GET /v1/calendars/market-hours` (read-only).
+const MARKET_HOURS_PATH: &str = "/v1/calendars/market-hours";
+/// The sweep reads the market hours at most this often while today's close is unknown.
+const CALENDAR_RETRY: Duration = Duration::minutes(5);
+/// A DAY order's expiry looks this many days ahead before falling back.
+const EXPIRY_LOOKAHEAD_DAYS: usize = 14;
 
 // ---------------------------------------------------------------------------------------
 // IPC views (IPC.md `commands/paper.rs`)
@@ -270,23 +298,6 @@ impl PaperStoredOrder {
     }
 }
 
-/// N-6: the stored batch can't be submitted before `until`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CoolOff {
-    pub until: DateTime<Utc>,
-    /// The order's size as a percent of the portfolio, for the message.
-    pub pct: String,
-}
-
-/// What the N-rules decided for a paper batch (SAFETY.md §9.2). Empty until N3.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GuidedGate {
-    pub cool_off: Option<CoolOff>,
-    /// N-5: the "Go above your plan's limit?" dialog message, raised before the practice
-    /// order dialog.
-    pub acknowledge: Option<String>,
-}
-
 /// Everything stored under one paper token.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaperBatch {
@@ -294,7 +305,12 @@ pub struct PaperBatch {
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub orders: Vec<PaperStoredOrder>,
-    pub guided: GuidedGate,
+    /// What the N-rules decided (SAFETY.md §9.2): the cool-off (N-6) and the "Go above
+    /// your plan's limit?" acknowledgment (N-5) `paper_submit` enforces.
+    pub guided: GuidedCheck,
+    /// The Guided plan's journal part (`guidedPlanId`, N3-04): `paper_submit` writes the
+    /// trade entry from it after the dialogs, before placing the orders.
+    pub journal: Option<TradeSeed>,
 }
 
 impl PaperBatch {
@@ -303,37 +319,63 @@ impl PaperBatch {
     }
 }
 
-/// The paper state the N-rules see (fresh at preview).
-pub struct RuleContext<'a> {
-    pub now: DateTime<Utc>,
-    pub account: &'a PaperAccount,
-    pub positions: &'a [PaperPosition],
-    pub open_orders: &'a [PaperOrder],
-    pub drafts: &'a [OrderDraft],
-    /// Parallel to `drafts`; every entry resolved (the V-rules passed).
-    pub instruments: &'a [Instrument],
-    /// Fresh quotes by instrument id (missing when the snapshot had none).
-    pub quotes: &'a HashMap<String, PaperQuote>,
+/// The N-rules a paper preview runs, given the practice [`RuleContext`] the engine builds
+/// from fresh reads (money `practice`: N-7 never counts). `Err` blocks the whole preview.
+pub type GuidedRules = Arc<
+    dyn Fn(&RuleContext<'_>, &[RuleDraft<'_>]) -> Result<GuidedCheck, GuidedRefusal> + Send + Sync,
+>;
+
+/// The app's rules: the shared `guided::rules::check` (the real gate runs the same
+/// function, so the rules can't drift).
+pub fn guided_rules() -> GuidedRules {
+    Arc::new(rules::check)
 }
 
-/// The N-rules hook point: N3 passes a closure that runs the shared
-/// `guided::rules::check` against paper state. `Err` blocks the whole preview.
-pub type GuidedRules = Arc<dyn Fn(&RuleContext<'_>) -> Result<GuidedGate, AppError> + Send + Sync>;
-
-/// N2: no N-rules yet.
+/// No N-rules (tests of the engine's own mechanics).
 pub fn no_guided_rules() -> GuidedRules {
-    Arc::new(|_| Ok(GuidedGate::default()))
+    Arc::new(|_, _| Ok(GuidedCheck::default()))
 }
 
-/// The N-6 message (exact SAFETY.md text).
-pub fn cool_off_message(c: &CoolOff, now: DateTime<Utc>) -> String {
-    let ms = (c.until - now).num_milliseconds().max(0);
-    let secs = (ms + 999) / 1000;
-    format!(
-        "Take a moment: this order is {}% of your portfolio. You can submit in {secs} s.",
-        c.pct
-    )
+/// The N-rules' view of open practice orders (also used by `guided_plan_order`).
+pub fn paper_open_order_facts(orders: &[PaperOrder]) -> Vec<OpenOrderFacts> {
+    orders
+        .iter()
+        .filter(|o| o.status == PaperOrderStatus::Open)
+        .map(|o| OpenOrderFacts {
+            instrument_id: Some(o.instrument_id.clone()),
+            symbol: o.symbol.clone(),
+            side: match o.side {
+                PaperSide::Buy => Side::Buy,
+                PaperSide::Sell => Side::Sell,
+            },
+            order_type: match o.order_type {
+                PaperOrderType::Limit => OrderType::Limit,
+                PaperOrderType::Market => OrderType::Market,
+            },
+            leaves_quantity: o.quantity,
+            limit_price: o.limit_price,
+        })
+        .collect()
 }
+
+/// The practice state a preview read fresh, for [`PaperEngine::run_rules`].
+struct RulePaperState<'a> {
+    account: &'a PaperAccount,
+    positions: &'a [PaperPosition],
+    open_orders: &'a [PaperOrder],
+    plan: Option<&'a PlanInput>,
+    /// A fresh market-hours read; `None` when it couldn't be read.
+    market: Option<&'a MarketHoursDetail>,
+    core_funds: &'a [BroadFundEntry],
+    /// Fresh quotes by instrument id.
+    quotes: &'a HashMap<String, PaperQuote>,
+}
+
+/// The broad-fund list (core funds, ids resolved), supplied from outside `paper/` (the
+/// resolution needs the full client). Without it every fund counts as a company (the
+/// stricter answer).
+pub type CoreFunds =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<BroadFundEntry>> + Send>> + Send + Sync>;
 
 // ---------------------------------------------------------------------------------------
 // Dialog copy (UI_SPEC §10.11)
@@ -393,13 +435,14 @@ pub fn reset_dialog_copy() -> DialogCopy {
     }
 }
 
-/// UI_SPEC §10.11 "Go above your plan's limit?" (N-5), with the gate's message.
+/// UI_SPEC §10.11 "Go above your plan's limit?" (N-5), with the rule's message
+/// (`Acknowledgment::message`).
 pub fn acknowledge_dialog_copy(message: &str) -> DialogCopy {
     DialogCopy {
-        title: "Go above your plan's limit?".to_string(),
-        message: format!("{message}\n\nYou can change your limits in your plan."),
-        safe_label: "Keep within plan".to_string(),
-        confirm_label: "Go above limit".to_string(),
+        title: ACK_TITLE.to_string(),
+        message: format!("{message}\n\n{ACK_FOOTER}"),
+        safe_label: ACK_SAFE_LABEL.to_string(),
+        confirm_label: ACK_CONFIRM_LABEL.to_string(),
     }
 }
 
@@ -436,8 +479,64 @@ pub fn day_order_expiry(created_at: DateTime<Utc>) -> DateTime<Utc> {
     new_york_to_utc(date, DAY_CLOSE)
 }
 
-fn is_expired(order: &PaperOrder, now: DateTime<Utc>) -> bool {
-    order.time_in_force == PaperTimeInForce::Day && now >= day_order_expiry(order.created_at)
+/// Regular-session closes per New York date, as the market-hours reads told us:
+/// `Some(close)` a trading day (early closes included), `None` no regular session
+/// (holiday or weekend). A date not in the map is unknown.
+pub type SessionCloses = HashMap<NaiveDate, Option<DateTime<Utc>>>;
+
+/// When a DAY order placed at `created_at` expires: the close of the first regular
+/// session that closes after it, by `closes`; a date `closes` doesn't know uses the fixed
+/// rule (16:00 New York on weekdays, [`day_order_expiry`]).
+pub fn day_order_expiry_with(created_at: DateTime<Utc>, closes: &SessionCloses) -> DateTime<Utc> {
+    let mut date = new_york_local(created_at).date();
+    for _ in 0..EXPIRY_LOOKAHEAD_DAYS {
+        let close = match closes.get(&date) {
+            Some(known) => *known,
+            None if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) => None,
+            None => Some(new_york_to_utc(date, DAY_CLOSE)),
+        };
+        if let Some(close) = close
+            && created_at < close
+        {
+            return close;
+        }
+        match date.succ_opt() {
+            Some(next) => date = next,
+            None => break,
+        }
+    }
+    day_order_expiry(created_at)
+}
+
+/// What one market-hours read tells about the calendar: today's regular close (or no
+/// session on a holiday), the next session's close, and that the days in between have no
+/// session.
+pub fn learn_closes(closes: &mut SessionCloses, m: &MarketHoursDetail) {
+    let today = m.date;
+    match m.status.day_type {
+        DayType::Holiday | DayType::Weekend => {
+            closes.insert(today, None);
+        }
+        DayType::TradingDay | DayType::EarlyClose | DayType::Other => {
+            if let Some(s) = &m.today_sessions.regular {
+                closes.insert(today, Some(s.close));
+            }
+        }
+    }
+    if let Some(s) = &m.next_sessions.regular {
+        let next = new_york_local(s.open).date();
+        if next > today && (next - today).num_days() <= EXPIRY_LOOKAHEAD_DAYS as i64 {
+            closes.insert(next, Some(s.close));
+            let mut d = today;
+            while let Some(n) = d.succ_opt() {
+                if n >= next {
+                    break;
+                }
+                closes.insert(n, None);
+                d = n;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -541,21 +640,23 @@ async fn resolve_instrument(
     }
 }
 
-/// Fresh snapshots for `ids` (one read-only GET; at most 50 ids per batch).
+/// Fresh snapshots for `ids` (read-only GETs, [`SNAPSHOT_CHUNK`] ids each: a preview reads
+/// its drafts' and the holdings' instruments together).
 async fn fetch_snapshots(
     api: &dyn ReadOnlyApi,
     ids: &[String],
 ) -> Result<Vec<MarketDataSnapshot>, AppError> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
+    let mut out = Vec::new();
+    for chunk in ids.chunks(SNAPSHOT_CHUNK) {
+        let env: Envelope<serde_json::Value> = api
+            .get_json(SNAPSHOT_PATH, &[("instrument_ids", chunk.join(","))])
+            .await?;
+        if let Some(data) = env.data.filter(|d| !d.is_null()) {
+            let list: Vec<MarketDataSnapshot> = serde_json::from_value(data)?;
+            out.extend(list);
+        }
     }
-    let env: Envelope<serde_json::Value> = api
-        .get_json(SNAPSHOT_PATH, &[("instrument_ids", ids.join(","))])
-        .await?;
-    Ok(match env.data {
-        Some(data) if !data.is_null() => serde_json::from_value(data)?,
-        _ => Vec::new(),
-    })
+    Ok(out)
 }
 
 fn unique_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
@@ -635,6 +736,12 @@ pub struct PaperEngine {
     /// Bumped (under the `tokens` lock) every time the paper tokens are dropped: a reset
     /// or a mode/money change. A preview that started before a bump never stores (L1).
     token_epoch: AtomicU64,
+    /// The broad-fund list for the N-rules (set at startup).
+    core_funds: OnceLock<CoreFunds>,
+    /// Regular-session closes learned from market-hours reads (DAY expiry).
+    closes: Mutex<SessionCloses>,
+    /// When the sweep last tried to read the market hours.
+    calendar_tried: Mutex<Option<DateTime<Utc>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -656,7 +763,152 @@ impl PaperEngine {
             work: tokio::sync::Mutex::new(()),
             hooks: OnceLock::new(),
             token_epoch: AtomicU64::new(0),
+            core_funds: OnceLock::new(),
+            closes: Mutex::new(HashMap::new()),
+            calendar_tried: Mutex::new(None),
         }
+    }
+
+    /// Installs the broad-fund source for the N-rules. Only the first call takes effect.
+    pub fn set_core_funds(&self, source: CoreFunds) {
+        if self.core_funds.set(source).is_err() {
+            tracing::warn!("practice core-fund source already set; ignored");
+        }
+    }
+
+    async fn core_funds(&self) -> Vec<BroadFundEntry> {
+        match self.core_funds.get() {
+            Some(source) => source().await,
+            None => Vec::new(),
+        }
+    }
+
+    // ---- market hours ----------------------------------------------------------------
+
+    /// A fresh `GET /v1/calendars/market-hours` (read-only); what it says about the
+    /// calendar is remembered for DAY expiry. `None` (logged) when it can't be read.
+    async fn market_hours(&self) -> Option<MarketHoursDetail> {
+        let read = match self
+            .api
+            .get_json(MARKET_HOURS_PATH, &[("market", "us_equities".to_string())])
+            .await
+        {
+            Ok(env) => market_hours_from_data(env.data.unwrap_or_default()),
+            Err(e) => Err(e),
+        };
+        match read {
+            Ok(m) => {
+                learn_closes(&mut lock(&self.closes), &m);
+                Some(m)
+            }
+            Err(e) => {
+                tracing::warn!(kind = ?e.kind, error = %e.message, request_id = ?e.request_id, "practice market hours read failed");
+                None
+            }
+        }
+    }
+
+    /// Before a sweep with open DAY orders: one market-hours read when today's close isn't
+    /// known yet (at most every [`CALENDAR_RETRY`]).
+    async fn refresh_calendar(&self, now: DateTime<Utc>) {
+        let today = new_york_local(now).date();
+        if lock(&self.closes).contains_key(&today) {
+            return;
+        }
+        {
+            let mut tried = lock(&self.calendar_tried);
+            if tried.is_some_and(|t| now - t < CALENDAR_RETRY && now >= t) {
+                return;
+            }
+            *tried = Some(now);
+        }
+        self.market_hours().await;
+    }
+
+    /// SAFETY.md §9.2 for a practice batch: the practice [`RuleContext`] (money
+    /// `practice`: paper cash as the settled cash, paper equity as the portfolio value,
+    /// no executions) and [`Self::rules`]. A holding is valued at its fresh (else last
+    /// polled) price; one without any price makes the portfolio value unknown, so BUYs are
+    /// blocked (`guided_portfolio_unknown`). A refusal is the error the preview fails with.
+    fn run_rules(
+        &self,
+        now: DateTime<Utc>,
+        st: &RulePaperState<'_>,
+        drafts: &[OrderDraft],
+        instruments: &[Instrument],
+    ) -> Result<GuidedCheck, AppError> {
+        let marks: HashMap<String, Decimal> = lock(&self.quotes)
+            .iter()
+            .filter_map(|(id, c)| c.mark.map(|m| (id.clone(), m)))
+            .collect();
+        let mut equity = Some(st.account.cash);
+        let mut holdings = Vec::with_capacity(st.positions.len());
+        for p in st.positions {
+            let market_value = match marks.get(&p.instrument_id) {
+                Some(px) => money2(checked::mul(p.quantity, *px)?),
+                None => {
+                    equity = None;
+                    money2(checked::mul(p.quantity, p.avg_price)?)
+                }
+            };
+            if let Some(e) = equity {
+                equity = Some(checked::add(e, market_value)?);
+            }
+            holdings.push(HoldingFacts {
+                instrument_id: p.instrument_id.clone(),
+                symbol: p.symbol.clone(),
+                long_qty: p.quantity,
+                short_qty: Decimal::ZERO,
+                market_value,
+            });
+        }
+        let open_orders = paper_open_order_facts(st.open_orders);
+        let mut quotes: HashMap<String, RuleQuote> = st
+            .quotes
+            .iter()
+            .map(|(id, q)| {
+                let quote = RuleQuote {
+                    bid: q.bid,
+                    ask: q.ask,
+                    last: marks.get(id).copied(),
+                };
+                (id.clone(), quote)
+            })
+            .collect();
+        for (id, mark) in &marks {
+            quotes.entry(id.clone()).or_insert(RuleQuote {
+                bid: None,
+                ask: None,
+                last: Some(*mark),
+            });
+        }
+        let ctx = RuleContext {
+            now,
+            money: Money::Practice,
+            market: st.market,
+            portfolio_value: equity,
+            settled_cash: Some(st.account.cash),
+            account: AccountFacts::default(),
+            limits: RuleLimits::from_plan(st.plan)?,
+            core_funds: st.core_funds,
+            holdings: &holdings,
+            open_orders: &open_orders,
+            quotes: &quotes,
+            executions: None,
+            holidays: &[],
+            holidays_unknown: false,
+        };
+        let rule_drafts: Vec<RuleDraft<'_>> = drafts
+            .iter()
+            .zip(instruments)
+            .map(|(draft, instrument)| RuleDraft { draft, instrument })
+            .collect();
+        (self.rules)(&ctx, &rule_drafts).map_err(GuidedRefusal::into_error)
+    }
+
+    fn is_expired(&self, order: &PaperOrder, now: DateTime<Utc>) -> bool {
+        order.time_in_force == PaperTimeInForce::Day
+            && now >= day_order_expiry_with(order.created_at, &lock(&self.closes))
     }
 
     /// Installs the event hooks. Only the first call takes effect.
@@ -897,6 +1149,17 @@ impl PaperEngine {
         }))
     }
 
+    /// Practice journal entries follow their orders (N3-04, `guided::journal`). Logged
+    /// only: the ledger change already happened.
+    async fn sync_journal(&self, now: DateTime<Utc>) {
+        if let Err(e) = self
+            .blocking(move |db| journal::sync_practice(db, now))
+            .await
+        {
+            tracing::warn!(error = %e.message, "couldn't update the practice journal");
+        }
+    }
+
     fn holdings_changed(&self) {
         if let Some(h) = self.hooks.get() {
             (h.holdings_changed)();
@@ -1054,11 +1317,15 @@ impl PaperEngine {
         if slot.confirming {
             return Err(AppError::blocked(MSG_ALREADY_CONFIRMING));
         }
-        if let Some(c) = &slot.batch.guided.cool_off
-            && now < c.until
+        if let Some(e) = slot
+            .batch
+            .guided
+            .cool_off
+            .as_ref()
+            .and_then(|c| rules::cool_off_refusal(c, now))
         {
             // N-6: refused, the token is kept.
-            return Err(AppError::blocked(cool_off_message(c, now)));
+            return Err(e);
         }
         if slot.batch.ready_orders().is_empty() {
             return Err(AppError::blocked(MSG_NOTHING_READY));
@@ -1099,9 +1366,9 @@ impl PaperEngine {
     pub async fn preview(
         &self,
         drafts: &[OrderDraft],
-        guided_plan_id: Option<String>,
+        journal: Option<TradeSeed>,
     ) -> Result<Arc<PaperBatch>, AppError> {
-        self.preview_checked(drafts, guided_plan_id, &|| true).await
+        self.preview_checked(drafts, journal, &|| true).await
     }
 
     /// [`Self::preview`], refusing to store the batch (`blocked` [`MSG_STATE_CHANGED`]) if,
@@ -1111,9 +1378,10 @@ impl PaperEngine {
     pub async fn preview_checked(
         &self,
         drafts: &[OrderDraft],
-        guided_plan_id: Option<String>,
+        journal: Option<TradeSeed>,
         unchanged: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Arc<PaperBatch>, AppError> {
+        let guided_plan_id = journal.as_ref().map(|j| j.plan_id.clone());
         // Before any await: a reset or mode change from here on refuses the store.
         let epoch = self.token_epoch.load(Ordering::SeqCst);
         let now = self.now();
@@ -1123,12 +1391,13 @@ impl PaperEngine {
         if drafts.len() > MAX_BATCH {
             return Err(AppError::new(ErrorKind::Validation, MSG_BATCH_LIMIT));
         }
-        let (account, positions, open_orders) = self
+        let (account, positions, open_orders, plan) = self
             .blocking(|db| {
                 Ok((
                     ledger::get_account(db)?,
                     ledger::list_positions(db)?,
                     ledger::list_orders(db, true, OPEN_ORDERS_SCAN)?,
+                    accepted_plan(db)?,
                 ))
             })
             .await?;
@@ -1218,27 +1487,38 @@ impl PaperEngine {
             instruments.push(inst);
         }
 
-        // A fresh snapshot for the estimates (and the N-rules).
-        let ids = unique_ids(instruments.iter().map(|i| i.id.as_str()));
+        // One fresh snapshot for the estimates and the N-rules: the drafts' instruments,
+        // the positions (equity, N-5 weights) and open BUY orders without a limit (N-3).
+        let ids = unique_ids(
+            instruments
+                .iter()
+                .map(|i| i.id.as_str())
+                .chain(positions.iter().map(|p| p.instrument_id.as_str()))
+                .chain(
+                    open_orders
+                        .iter()
+                        .filter(|o| o.side == PaperSide::Buy && o.limit_price.is_none())
+                        .map(|o| o.instrument_id.as_str()),
+                ),
+        );
         let quotes = self.fresh_quotes(&ids).await;
-
-        // N-rules hook (N3; a no-op in N2).
-        // TODO(N3-01/N3-02, L5): N-3 for practice: a BUY batch must fit the practice cash
-        // (no margin) at preview, the same check `guided::rules::check` makes for real
-        // money. Until then only the ledger refuses a buy the cash doesn't cover, at the
-        // fill.
-        // TODO(N3-01/N3-02, L3): `RuleContext` needs a fresh market-hours read (market
-        // closed, early close, holidays) so N-1 works in practice, and so DAY expiry can
-        // follow early closes and holidays instead of a fixed 16:00 ET on weekdays.
-        let guided = (self.rules)(&RuleContext {
+        // N-1 (and DAY expiry): a fresh market-hours read; `None` blocks MARKET drafts.
+        let market = self.market_hours().await;
+        let core_funds = self.core_funds().await;
+        let guided = self.run_rules(
             now,
-            account: &account,
-            positions: &positions,
-            open_orders: &open_orders,
+            &RulePaperState {
+                account: &account,
+                positions: &positions,
+                open_orders: &open_orders,
+                plan: plan.as_ref(),
+                market: market.as_ref(),
+                core_funds: &core_funds,
+                quotes: &quotes,
+            },
             drafts,
-            instruments: &instruments,
-            quotes: &quotes,
-        })?;
+            &instruments,
+        )?;
 
         let equity = self.account_view(&account, &positions)?.equity;
         let mut orders = Vec::with_capacity(drafts.len());
@@ -1316,6 +1596,7 @@ impl PaperEngine {
                 expires_at: now + TOKEN_TTL,
                 orders,
                 guided,
+                journal,
             },
             epoch,
             unchanged,
@@ -1340,6 +1621,7 @@ impl PaperEngine {
             .await;
         // L4: even after a mid-batch error, what already happened is watched, emitted and
         // told to plan health before the error is returned.
+        self.sync_journal(now).await;
         self.refresh_watch().await;
         self.emit_update().await;
         if filled_any {
@@ -1433,6 +1715,7 @@ impl PaperEngine {
             ledger::close_order(db, &id, PaperOrderStatus::Cancelled, None, now)
         })
         .await?;
+        self.sync_journal(now).await;
         self.refresh_watch().await;
         self.emit_update().await;
         Ok(())
@@ -1463,7 +1746,7 @@ impl PaperEngine {
         });
     }
 
-    /// One quote poll: expires DAY orders past 16:00 ET, then fills each open order whose
+    /// One quote poll: expires DAY orders past their close, then fills each open order whose
     /// quote crosses (oldest first, so earlier orders get the cash first). Returns true
     /// when anything changed (then `paper-update` was emitted).
     pub async fn process_quotes(&self, snapshots: &[MarketDataSnapshot]) -> Result<bool, AppError> {
@@ -1471,7 +1754,7 @@ impl PaperEngine {
         self.sweep(Some(snapshots)).await
     }
 
-    /// Expires DAY orders past 16:00 ET (the once-a-minute sweep and before listing).
+    /// Expires DAY orders past their close (the once-a-minute sweep and before listing).
     pub async fn expire_due(&self) -> Result<bool, AppError> {
         self.sweep(None).await
     }
@@ -1482,6 +1765,12 @@ impl PaperEngine {
         let mut open = self
             .blocking(|db| ledger::list_orders(db, true, OPEN_ORDERS_SCAN))
             .await?;
+        if open
+            .iter()
+            .any(|o| o.time_in_force == PaperTimeInForce::Day)
+        {
+            self.refresh_calendar(now).await;
+        }
         open.reverse();
         let mut changed = false;
         let mut filled_any = false;
@@ -1491,6 +1780,7 @@ impl PaperEngine {
         // L4: even after a mid-sweep error, what already happened is watched, emitted and
         // told to plan health before the error is returned.
         if changed {
+            self.sync_journal(now).await;
             self.refresh_watch().await;
             self.emit_update().await;
         }
@@ -1517,7 +1807,7 @@ impl PaperEngine {
         filled_any: &mut bool,
     ) -> Result<(), AppError> {
         for order in open {
-            if is_expired(&order, now) {
+            if self.is_expired(&order, now) {
                 let id = order.id.clone();
                 self.blocking(move |db| {
                     ledger::close_order(db, &id, PaperOrderStatus::Expired, None, now)

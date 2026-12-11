@@ -9,11 +9,18 @@
 //! keeps running in real money: resting practice orders still fill or expire, and
 //! `paper-update` is still emitted.
 //!
-//! `paper_submit` raises the N-5 acknowledgment dialog first when the batch asks for it
-//! (N3), refuses before an N-6 cool-off (N3), then raises the native "Practice order"
-//! dialog (UI_SPEC §10.11). It never needs live trading: no real money moves (N-9).
+//! `paper_preview` runs the N-rules (N3-02, in the engine) and returns their decision as
+//! `PreviewResult.guided` (practice is always Guided). `paper_submit` refuses before an
+//! N-6 cool-off (no dialog, token kept), raises the N-5 "Go above your plan's limit?"
+//! dialog first when the batch asks for it (declined → nothing placed, token kept), then
+//! the native "Practice order" dialog (UI_SPEC §10.11). It never needs live trading: no real money moves (N-9).
 //! `paper_reset_account` raises "Reset practice account?" and writes an `audit_log`
 //! `paper_reset` row.
+//!
+//! N3-04: `paper_preview(drafts, guidedPlanId)` keeps the Guided plan's journal part with
+//! the paper token; `paper_submit` writes the one journal trade entry (linked to the paper
+//! order ids) after both dialogs were confirmed and before any order is placed. A
+//! declined dialog writes nothing; an entry that can't be written places nothing.
 
 use std::sync::Arc;
 
@@ -22,6 +29,8 @@ use tauri::State;
 
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
+use crate::guided::journal::{self, TradeSeed};
+use crate::guided::rules::{ACK_CONFIRM_LABEL, ACK_SAFE_LABEL, ACK_TITLE};
 use crate::mode::Money;
 use crate::orders::OrderDraft;
 use crate::paper::engine::{
@@ -31,6 +40,7 @@ use crate::paper::engine::{
 };
 use crate::safety::audit;
 use crate::safety::dialog::ConfirmDialog;
+use crate::safety::guided::GuidedPreviewInfo;
 use crate::safety::preview::{PreviewEntry, PreviewResult, ReadyEntry, RejectedEntry};
 use crate::state::AppState;
 
@@ -122,6 +132,7 @@ pub fn preview_result_of(batch: &engine::PaperBatch) -> PreviewResult {
         rejected_count: entries.len() - ready_count,
         ready_count,
         entries,
+        guided: Some(GuidedPreviewInfo::of(&batch.guided)),
     }
 }
 
@@ -136,14 +147,12 @@ pub async fn preview(
     engine: &PaperEngine,
     mode: ModeStamp<'_>,
     drafts: &[OrderDraft],
-    guided_plan_id: Option<String>,
+    journal: Option<TradeSeed>,
 ) -> Result<PreviewResult, AppError> {
     let before = mode();
     require_practice(&|| before.0)?;
     let unchanged = move || mode() == before;
-    let batch = engine
-        .preview_checked(drafts, guided_plan_id, &unchanged)
-        .await?;
+    let batch = engine.preview_checked(drafts, journal, &unchanged).await?;
     Ok(preview_result_of(&batch))
 }
 
@@ -152,8 +161,26 @@ pub async fn preview(
 pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResult, AppError> {
     require_practice(deps.money)?;
     let batch = deps.engine.begin_submit(token)?;
-    if let Some(message) = &batch.guided.acknowledge {
-        let ok = confirm(&deps.dialog, acknowledge_dialog_copy(message)).await;
+    if let Some(ack) = &batch.guided.acknowledge {
+        let ok = confirm(&deps.dialog, acknowledge_dialog_copy(&ack.message)).await;
+        // DB_SCHEMA.md 0003: one `guided_ack` row per answer (`ok` / `declined`); no
+        // account (practice). A dialog error writes nothing.
+        let answered = match ok {
+            Ok(true) => Some(("ok", ACK_CONFIRM_LABEL)),
+            Ok(false) => Some(("declined", ACK_SAFE_LABEL)),
+            Err(_) => None,
+        };
+        if let Some((outcome, label)) = answered {
+            let ids: Vec<String> = batch.ready_orders().iter().map(|o| o.id.clone()).collect();
+            let entry = audit::entry(
+                AuditAction::GuidedAck,
+                None,
+                Some(token.to_string()),
+                ids,
+                format!("Practice · {ACK_TITLE} {label}"),
+            );
+            audit::record(&deps.db, entry, outcome, None).await;
+        }
         if !matches!(ok, Ok(true)) {
             deps.engine.cancel_submit(token);
             return Err(ok.err().unwrap_or_else(AppError::cancelled_by_user));
@@ -177,6 +204,16 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
         return Err(e);
     }
     let batch = deps.engine.consume(token)?;
+    // N3-04: the Guided trade's journal entry, after the dialogs and before anything is
+    // placed. If it can't be written, nothing is placed (like the real gate's audit row).
+    if let Some(seed) = batch.journal.clone() {
+        let ids: Vec<String> = batch.ready_orders().iter().map(|o| o.id.clone()).collect();
+        let db = deps.db.clone();
+        let now = chrono::Utc::now();
+        tokio::task::spawn_blocking(move || journal::write_trade(&db, &seed, None, ids, now))
+            .await
+            .map_err(AppError::from)??;
+    }
     deps.engine.execute(&batch).await
 }
 
@@ -316,7 +353,15 @@ pub async fn paper_preview(
 ) -> Result<PreviewResult, AppError> {
     let mode_service = state.mode.clone();
     let mode = move || mode_service.money_and_epoch();
-    preview(&state.paper, &mode, &drafts, guided_plan_id).await
+    require_practice(&money_of(&state))?;
+    let journal = guided_plan_id
+        .map(|id| {
+            state
+                .guided_plans
+                .seed_for(&id, Money::Practice, None, &drafts, chrono::Utc::now())
+        })
+        .transpose()?;
+    preview(&state.paper, &mode, &drafts, journal).await
 }
 
 #[tauri::command]

@@ -787,14 +787,33 @@ results, money/quantity/percent as decimal **strings**, `AppError` on failure.
 **Changes to existing contracts (planned, with the phase that makes them):**
 - `preview-invalidated.reason` gains `'mode_changed'` (N1; as built N1-03).
 - `PreviewResult` gains `guided?: GuidedPreviewInfo` (N3), present only in Guided mode.
+  As built (N3-02): `safety::guided::GuidedPreviewInfo` (Rust has no `types.rs`; it lives
+  next to the gate), omitted (not `null`) in Pro mode; `paper_preview` always carries it
+  (practice is Guided). `coolOffUntil` is RFC 3339 with milliseconds; `acknowledge` and
+  `warnings` exactly as typed below; an allowed batch with nothing to say is
+  `{ "warnings": [] }`.
 - `preview_batch` gains an optional second argument `guidedPlanId?: string` (N3) that
   links the stored batch to a `GuidedOrderPlan` so Rust can write the journal entry at
-  submit. Pro mode never sends it.
+  submit. Pro mode never sends it. As built (N3-04): TS `previewBatch(drafts,
+  guidedPlanId?)`. Only used in Guided real money (the command ignores it otherwise, and
+  the gate ignores it in Pro mode, logged). The plan must still be stored (else `blocked`
+  "This trade plan expired. Plan the trade again."), be a real-money plan, and the drafts
+  must be exactly `[plan.draft]` (else `blocked` "This order doesn't match its trade plan.
+  Plan the trade again."), and (real money) be for the selected account (else `blocked`
+  "This trade plan was for another account. Plan the trade again."); nothing is stored
+  then. The batch keeps the plan's journal part
+  (`StoredBatch.journal`). `paper_preview` behaves the same for practice plans.
 - `preview_batch` / `submit_batch` apply the N-rules when `mode == 'guided'` (N3);
   `submit_batch` raises the N-5 acknowledgment dialog first when
-  `guided.acknowledge` is set, and refuses before `coolOffUntil` (N-6).
+  `guided.acknowledge` is set, and refuses before `coolOffUntil` (N-6). As built (N3-02):
+  the decision is stored with the token, so `submit_batch` enforces it whatever the UI
+  sends; a cool-off refusal is `blocked` with the N-6 message and keeps the token; the
+  acknowledgment's safe button is `cancelled_by_user` and keeps the token;
+  `resubmit_unknown_order` previews through the same rules. Same for `paper_preview` /
+  `paper_submit`. SAFETY.md §9.2 "As built (N3-02)" lists the extra reads.
 - `preview_replace` → `blocked` (`guided_replace`) in Guided mode; `submit_option_instruction`
-  → `blocked` in Guided mode (N3).
+  → `blocked` in Guided mode (N3). As built (N3-02), with the exact SAFETY.md N-1 / N-4
+  messages, before any read; `submit_replace` is refused the same way in Guided mode.
 - Every `mode`/`money` change forces live trading off (`live-trading-changed`) (N1; as built N1-03).
 - `omni_*` commands are unchanged; in Guided mode Omni is reached from the coach dock's
   "Ask ClearStreet Omni" tab when entitled (UI_SPEC §10.9).
@@ -1046,6 +1065,58 @@ so the next call tries again. As changed by review fix M2: a run that leaves any
 file can't be parsed (unit tests parse it). The file also carries `status`/`reviewedOn` and a
 per-fund `reviewNote` for the reviewer; neither is sent to the UI.
 
+**As built (N3-03):** `guided_plan_order` (TS `guidedPlanOrder(req)`, types
+`GuidedOrderRequest`, `GuidedOrderPlan`, `PretradeFact`, `TradeReason` in `types.ts`).
+Rust: `commands/guided.rs` (`plan_order` service, pure `build_plan`, `GuidedPlanner` in
+`AppState.guided_plans`), `guided/convert.rs`, `guided/facts.rs`.
+- Outside Guided mode → `blocked` "Guided trades are only available in Guided mode." (no
+  request made). Bad input → `validation` with `details` keyed `instrumentId`, `side`,
+  `amount`, `orderType`, `timeInForce`, `limitPrice`, `reason`, `reasonNote` ("Use 280
+  characters or fewer."). `{ all: true }` on a SELL with nothing held → `validation` with
+  the N-2 text "Guided mode can't sell more than you own. You own 0 of {SYM}.".
+- Reads, all `GET`: real money → balances, positions, open orders (all required; a failure
+  is the error) and the last 30 days of executions (optional); practice → the paper account
+  (none → `blocked` "Create a practice account first."), its positions valued at a fresh
+  snapshot, open paper orders and the last 30 days of practice fills. Then the instrument, a
+  snapshot (the instrument plus any open MARKET BUY's instrument), the accepted plan
+  (defaults without one), the broad-fund list, instrument `events` (optional) and, only
+  when needed, the market-hours calendar (weekdays if it can't be read).
+- Conversion per SAFETY.md §9.2. A user `limitPrice` (LIMIT) replaces the protected
+  limit. MARKET converts and estimates at N-3's prices (BUY ask × 1.01, SELL bid) and the
+  draft carries no limit; `limitPrice` still reports the protected limit. `quantity` /
+  `{ all }` are used as given (V-4 and the N-rules check them at preview).
+- `estimatedAmount` = quantity × that price (2 dp). `cashAfter` = N-3 `cash_left` (settled
+  cash or practice cash − open BUYs at limit, or last price × 1.01 for MARKET) − cost, or +
+  proceeds for a SELL. `weightBeforePct` / `weightAfterPct` (1 dp) are **omitted** when the
+  portfolio value is unknown (≤ 0, or a practice holding has no price); the TS type marks
+  them optional.
+- `draft`: new `draftId` (uuid v7), exact symbol, `instrumentId`, `SOR`, `extendedHours:
+  false`, `source: 'ticket'`.
+- ~~`blocks` is always empty for now~~ As built (N3 integration): `blocks` comes from
+  `guided::rules::check` (the same function `preview_batch` / `paper_preview` run) on the
+  plan's draft, with the inputs `safety::guided::check_batch` uses: holdings and open
+  orders (`HoldingFacts` / `OpenOrderFacts`; practice via
+  `paper::engine::paper_open_order_facts`), equity and settled (or practice) cash, margin
+  facts (balances `margin_type` + the session's subtype), the accepted plan's limits, the
+  broad-fund list, fresh quotes from the plan's snapshot (the instrument plus open BUYs
+  without a limit), a fresh market-hours read **only for a MARKET order**
+  (`safety::guided::market_hours_now`), and for a real margin account under 25,000 the
+  N-7 window's holidays (`safety::guided::recent_holidays`, the planner's calendar) and the
+  30-day executions the plan already read. At most one block (the rules stop at the first).
+  `GuidedBlock.code` is `GuidedBlockReason` in Rust (serialised as its `.code()`, e.g.
+  `"guided_concentration_ceiling"`), `message` the rule's exact text. Other refusals of the
+  rules (an amount too large, no live price for a MARKET order) fail the plan like they
+  would fail the preview. The preview stays authoritative (fresh reads, no cache).
+- **Read cache (plan path only).** The UI re-plans as the user types, so
+  `guided_plan_order` keeps, in memory (`GuidedPlanner`), the last 30 days of executions
+  per real account and an instrument's `events` (earnings dates) for **20 s**
+  (`READ_CACHE_SECONDS`); a failed read isn't cached. Balances, positions, open orders,
+  the instrument and the snapshot are still read on every call. `preview_batch`,
+  `paper_preview` and `check_batch` never use this cache.
+- The stored plan also keeps the accepted plan's version (`planVersion` in the journal).
+- Stored in memory for 10 minutes keyed by `planId` with the money, `reason` and
+  `reasonNote` (for the journal and `guidedPlanId`); at most 200 plans (oldest dropped).
+
 The flow after `guided_plan_order`: real money → `preview_batch([plan.draft])` →
 `submit_batch(token)`; practice → `paper_preview([plan.draft])` → `paper_submit(token)`.
 The journal entry is written by Rust at submit (from `reason`, `reasonNote` and the
@@ -1121,7 +1192,7 @@ As built (N2-02): `src-tauri/src/commands/paper.rs` (thin wrappers and the dialo
 - `paper_reset_account`: audit row `paper_reset` on confirm, `dialog_declined` on the safe
   button. Emits `paper-update` and, when it changed, `plan-health`.
 
-### `commands/journal.rs` (N3)
+### `commands/journal.rs` (N3; as built N3-04)
 ```ts
 type JournalEntry = {
   id: string;                 // uuid v7
@@ -1144,6 +1215,31 @@ type JournalEntry = {
 | `journal_list` | `filter: { money?: Money; instrumentId?: string; from?: string; to?: string; pageToken?: string }` | `{ items: JournalEntry[]; nextPageToken?: string }` | 50 per page, newest first. |
 | `journal_add` | `entry: { money: Money; instrumentId?: string; note: string }` | `JournalEntry` | A free note (kind `note`), 1–2,000 chars. Trade entries are written by Rust at submit, never by this command. |
 | `journal_update` | `id: string, patch: { outcomeNote?: string; note?: string }` | `JournalEntry` | Only the user's own text; reason, facts, prices and links are immutable. |
+
+**As built (N3-04):** `src-tauri/src/commands/journal.rs` (thin wrappers, every mode) over
+`src-tauri/src/guided/journal.rs`; TS `journalList(filter?)`, `journalAdd(entry)`,
+`journalUpdate(id, patch)`, types `JournalEntry`, `JournalOutcome`, `JournalFilter`,
+`JournalPage`, `JournalNewNote`, `JournalPatch` in `types.ts`.
+- `journal_list`: `filter` optional; `from` / `to` are RFC 3339 (`to` exclusive) or a
+  `YYYY-MM-DD` New York date (`to` through the end of that day); `instrumentId` must be a
+  UUID; `pageToken` is the last id of the previous page (opaque; a bad one is
+  `validation` `details.pageToken`). Optional fields are omitted when absent; `outcome` is
+  `null` for notes.
+- `journal_add`: the note is trimmed, 1–2,000 characters (`validation` `details.note`:
+  "Write a note first." / "Use 2,000 characters or fewer."); `instrumentId` optional
+  (UUID); no symbol is looked up.
+- `journal_update`: the patch is read with unknown fields refused (so `reason`, `facts`,
+  prices, `clientOrderIds`, `outcome`… can't even be sent); each text trimmed, ≤ 2,000
+  characters; an empty string clears it, except a note entry's own `note`; unknown id →
+  `blocked` "That journal entry doesn't exist.".
+- Trade entries (Rust only): written after the native dialog(s) were confirmed and the
+  token consumed, before the request (real: before the `submit_started` audit row; if the
+  entry can't be written nothing is sent) / before any paper order is placed; a declined
+  dialog writes nothing. Content from the plan: `reason`, `reasonNote`, `facts`, `price`
+  (as `priceAtTime`), `quantity`, `estimatedAmount`, the accepted plan's version;
+  `clientOrderIds` are the batch's client ids (`ip-…`) or paper order ids (`pp-…`). Real
+  entries keep the account id. Outcomes: DB_SCHEMA.md `0005` as built. Pro submits and
+  submits without a `guidedPlanId` (e.g. "Send again") write nothing.
 
 ### `commands/coach.rs` (N4, N5, N6)
 ```ts

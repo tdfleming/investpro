@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAppError, toAppError } from "./types";
+import { isAppError, toAppError, type PreviewResult } from "./types";
 
 describe("AppError helpers", () => {
   it("accepts the Rust error shape", () => {
@@ -19,5 +19,25 @@ describe("AppError helpers", () => {
       kind: "internal",
       message: "Something went wrong inside InvestPro. This is a bug; please report it.",
     });
+  });
+});
+
+describe("PreviewResult.guided (IPC.md GuidedPreviewInfo, N3-02)", () => {
+  it("matches the Rust shape: optional cool-off and acknowledgment, warnings always", () => {
+    const res: PreviewResult = {
+      token: "pv-1",
+      expiresAt: "2026-12-10T15:01:00Z",
+      entries: [],
+      readyCount: 0,
+      rejectedCount: 0,
+      guided: {
+        coolOffUntil: "2026-12-10T15:00:30.000Z",
+        acknowledge: { symbol: "AAPL", weightAfterPct: "22.5", limitPct: "10", kind: "company" },
+        warnings: ["day_trade_third"],
+      },
+    };
+    expect(res.guided?.acknowledge?.kind).toBe("company");
+    const pro: PreviewResult = { ...res, guided: undefined };
+    expect(pro.guided).toBeUndefined();
   });
 });
