@@ -31,6 +31,11 @@ export function conditionText(rule: Pick<AlertRule, "kind" | "value">): string {
   }
 }
 
+/** Names a rule in a button's label: "AAPL Price above 215.00". */
+export function alertName(rule: AlertRule): string {
+  return `${subjectText(rule)} ${conditionText(rule)}`;
+}
+
 export function repeatText(rule: Pick<AlertRule, "repeat">): string {
   return rule.repeat === "once" ? "Once" : "Every time";
 }

@@ -89,9 +89,30 @@ function Messages({ turns }: { turns: CoachTurn[] }) {
 }
 
 export function CoachPanel() {
-  const status = useCoachStatus();
+  const status = useCoachStatus().data;
   const task = useCoachStore((s) => s.task);
   const selectTask = useCoachStore((s) => s.selectTask);
+  return (
+    <>
+      {status?.enabled && status.build === "mock" && (
+        <p
+          data-testid="fake-coach"
+          className="border-b border-line bg-s2 px-4 py-2 text-[12px] text-live"
+        >
+          {COACH_COPY.fakeCoach}
+        </p>
+      )}
+      {/* Always there: saved alerts run, and can be turned off, without the coach. */}
+      <div className="shrink-0 border-b border-line px-4 py-2">
+        <Segmented ariaLabel={COACH_COPY.task} options={TASKS} value={task} onChange={selectTask} />
+      </div>
+      {task === "alert" ? <AlertInWords /> : <AskTask />}
+    </>
+  );
+}
+
+function AskTask() {
+  const status = useCoachStatus();
   if (status.isPending) {
     return (
       <div className="flex flex-col gap-2 p-4" aria-busy="true">
@@ -114,26 +135,8 @@ export function CoachPanel() {
       </div>
     );
   }
-  return (
-    <>
-      {status.data.build === "mock" && (
-        <p
-          data-testid="fake-coach"
-          className="border-b border-line bg-s2 px-4 py-2 text-[12px] text-live"
-        >
-          {COACH_COPY.fakeCoach}
-        </p>
-      )}
-      <div className="shrink-0 border-b border-line px-4 py-2">
-        <Segmented ariaLabel={COACH_COPY.task} options={TASKS} value={task} onChange={selectTask} />
-      </div>
-      {task === "alert" ? (
-        <AlertInWords />
-      ) : (
-        <Chat spent={status.data.spent} cap={status.data.cap} capReached={status.data.capReached} />
-      )}
-    </>
-  );
+  const { spent, cap, capReached } = status.data;
+  return <Chat spent={spent} cap={cap} capReached={capReached} />;
 }
 
 function Chat({ spent, cap, capReached }: { spent: string; cap: string; capReached: boolean }) {

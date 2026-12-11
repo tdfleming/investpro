@@ -16,7 +16,8 @@ import { deferred, GUIDED_PRACTICE, INST, NEW, ON } from "../coach/testUtils";
 import { useModeStore } from "../shell/modeStore";
 import { useSessionStore } from "../shell/sessionStore";
 import { ALERT_COPY, alertSuggestion } from "./AlertInWords";
-import { RUNS_WHILE_OPEN_TEXT } from "./AlertsPage";
+import { NO_ALERTS_TEXT, RUNS_WHILE_OPEN_TEXT } from "./AlertsPage";
+import { YOUR_ALERTS } from "./YourAlerts";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("../../lib/ipc", () => ({
@@ -25,6 +26,7 @@ vi.mock("../../lib/ipc", () => ({
   coachAsk: vi.fn(),
   coachCancel: vi.fn(),
   saveAlert: vi.fn(),
+  deleteAlert: vi.fn(),
   listAlerts: vi.fn(),
   getPositions: vi.fn(),
   paperGetPositions: vi.fn(),
@@ -101,7 +103,7 @@ describe("alerts in words", () => {
     const user = userEvent.setup();
     renderPanel();
     const alert = await screen.findByRole("button", { name: "Set an alert" });
-    expect(screen.getByRole("textbox", { name: COACH_COPY.composer })).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: COACH_COPY.composer })).toBeInTheDocument();
     await user.click(alert);
     expect(await screen.findByLabelText(ALERT_COPY.label)).toHaveAttribute(
       "placeholder",
@@ -205,10 +207,147 @@ describe("alerts in words", () => {
     expect(alertSuggestion.useStore.getState().proposal).toBeNull();
   });
 
-  it("coach off: only the way to set it up", async () => {
-    vi.mocked(ipc.coachStatus).mockResolvedValue(NEW);
-    renderPanel();
-    expect(await screen.findByRole("button", { name: COACH_COPY.setUp })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Set an alert" })).not.toBeInTheDocument();
+  describe("Your alerts", () => {
+    const CALL: AlertRule = {
+      ...SAVED,
+      id: "r2",
+      instrumentId: "inst-call",
+      symbol: "TSLA  261218C00400000",
+      kind: "pct_move",
+      value: "5",
+      repeat: "every_time",
+      enabled: false,
+    };
+
+    async function openAlerts(user: ReturnType<typeof userEvent.setup>) {
+      renderPanel();
+      await user.click(screen.getByRole("button", { name: "Set an alert" }));
+      return screen.findByRole("region", { name: YOUR_ALERTS });
+    }
+
+    beforeEach(() => {
+      vi.mocked(ipc.listAlerts).mockReset().mockResolvedValue([SAVED, CALL]);
+      vi.mocked(ipc.deleteAlert).mockReset().mockResolvedValue(undefined);
+    });
+
+    it("says what each alert watches and whether it is on", async () => {
+      const user = userEvent.setup();
+      const list = await openAlerts(user);
+      const rows = await within(list).findAllByRole("listitem");
+      expect(rows[0]).toHaveTextContent(/^AAPL Price below 180\.00 · OnceOnTurn off/);
+      expect(rows[1]).toHaveTextContent(/Moves 5% from previous close · Every timeOffTurn on/);
+      const symbol = within(rows[1]).getByText((_, el) => el?.textContent === CALL.symbol);
+      expect(symbol).toHaveClass("whitespace-pre");
+      expect(within(list).getByText(RUNS_WHILE_OPEN_TEXT)).toBeInTheDocument();
+      expect(unnamedControls()).toEqual([]);
+    });
+
+    it.each([
+      ["off", NEW],
+      ["over its limit", { ...ON, capReached: true }],
+      ["failing", null],
+      ["not answering", undefined],
+    ])("works with the coach %s, and asks it nothing", async (_, status) => {
+      if (status) vi.mocked(ipc.coachStatus).mockResolvedValue(status);
+      else if (status === null) {
+        vi.mocked(ipc.coachStatus).mockRejectedValue({ kind: "internal", message: "No status." });
+      } else vi.mocked(ipc.coachStatus).mockReturnValue(new Promise(() => {}));
+      const user = userEvent.setup();
+      const list = await openAlerts(user);
+      await user.click(
+        await within(list).findByRole("button", {
+          name: "Turn off alert: AAPL Price below 180.00",
+        }),
+      );
+      expect(ipc.saveAlert).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "r1", enabled: false }),
+      );
+      expect(screen.queryByLabelText(ALERT_COPY.label)).not.toBeInTheDocument();
+      expect(ipc.coachNlAlert).not.toHaveBeenCalled();
+      expect(ipc.coachAsk).not.toHaveBeenCalled();
+    });
+
+    it("turning on sends the whole rule, and the list is read again", async () => {
+      vi.mocked(ipc.listAlerts)
+        .mockResolvedValueOnce([CALL])
+        .mockResolvedValue([{ ...CALL, enabled: true }]);
+      const user = userEvent.setup();
+      const list = await openAlerts(user);
+      await user.click(await within(list).findByRole("button", { name: /^Turn on alert: TSLA/ }));
+      expect(ipc.saveAlert).toHaveBeenCalledWith({
+        id: "r2",
+        instrumentId: "inst-call",
+        symbol: "TSLA  261218C00400000",
+        kind: "pct_move",
+        value: "5",
+        repeat: "every_time",
+        enabled: true,
+      });
+      expect(
+        await within(list).findByRole("button", { name: /^Turn off alert: TSLA/ }),
+      ).toBeInTheDocument();
+    });
+
+    it("Delete removes the alert; keeping it in Rust's dialog shows nothing", async () => {
+      vi.mocked(ipc.deleteAlert)
+        .mockRejectedValueOnce({ kind: "cancelled_by_user", message: "Cancelled." })
+        .mockResolvedValueOnce(undefined);
+      const user = userEvent.setup();
+      const list = await openAlerts(user);
+      const del = await within(list).findByRole("button", { name: /^Delete alert: AAPL/ });
+      await user.click(del);
+      await waitFor(() => expect(del).toBeEnabled());
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+
+      vi.mocked(ipc.listAlerts).mockResolvedValue([CALL]);
+      await user.click(del);
+      await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(1));
+      expect(vi.mocked(ipc.deleteAlert).mock.calls.map((c) => c[0])).toEqual(["r1", "r1"]);
+      expect(within(list).getByRole("heading", { name: YOUR_ALERTS })).toHaveFocus();
+    });
+
+    it("a failed change shows Rust's message and keeps the alert", async () => {
+      vi.mocked(ipc.saveAlert).mockRejectedValue({ kind: "internal", message: "Not changed." });
+      const user = userEvent.setup();
+      const list = await openAlerts(user);
+      await user.click(await within(list).findByRole("button", { name: /^Turn off alert: AAPL/ }));
+      expect(await within(list).findByRole("alert")).toHaveTextContent("Not changed.");
+      expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    });
+
+    it("loading, empty, and an error with Retry", async () => {
+      vi.mocked(ipc.listAlerts).mockReturnValue(new Promise(() => {}));
+      const user = userEvent.setup();
+      const first = renderPanel();
+      await user.click(screen.getByRole("button", { name: "Set an alert" }));
+      expect(screen.getByTestId("your-alerts-loading")).toBeInTheDocument();
+      first.unmount();
+
+      vi.mocked(ipc.listAlerts)
+        .mockRejectedValueOnce({ kind: "internal", message: "Can't read alerts." })
+        .mockResolvedValue([]);
+      renderPanel();
+      expect(await screen.findByText("Can't read alerts.")).toBeInTheDocument();
+      expect(screen.queryByText(NO_ALERTS_TEXT)).not.toBeInTheDocument();
+      await user.click(button("Retry"));
+      expect(await screen.findByText(NO_ALERTS_TEXT)).toBeInTheDocument();
+    });
+
+    it('a new alert joins the list; deleting it takes back "Alert saved"', async () => {
+      vi.mocked(ipc.listAlerts).mockResolvedValue([]);
+      const user = userEvent.setup();
+      renderPanel();
+      await suggest(user);
+      expect(await screen.findByText(NO_ALERTS_TEXT)).toBeInTheDocument();
+      await user.click(button("Review alert"));
+      vi.mocked(ipc.listAlerts).mockResolvedValue([SAVED]);
+      await user.click(await screen.findByRole("button", { name: "Save alert" }));
+      const del = await screen.findByRole("button", { name: /^Delete alert: AAPL/ });
+      expect(screen.getByText(/^Alert saved/)).toBeInTheDocument();
+      vi.mocked(ipc.listAlerts).mockResolvedValue([]);
+      await user.click(del);
+      await waitFor(() => expect(screen.queryByText(/^Alert saved/)).not.toBeInTheDocument());
+    });
   });
 });

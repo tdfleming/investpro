@@ -1974,11 +1974,20 @@ which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
 
 **As built (N5-04), alerts in words:** `src/features/alerts/AlertInWords.tsx`. `/alerts` is a Pro
 screen, so this is in the dock: a switch "Ask a question" / "Set an alert" (accessible name "What
-to do with the coach"), shown while the coach is on. Field "Describe your alert", placeholder
+to do with the coach"), always shown. Field "Describe your alert", placeholder
 "tell me if Apple drops below $180", button "Ask the coach". "Review alert" opens the normal alert
 form (§5.6) prefilled, in one column; only "Save alert" saves. Then "Alert saved: {SYM} ·
-{condition} · {repeat}" with the §5.6 line about alerts running only while the app is open.
-**Guided mode has no screen to see, turn off or delete a saved alert.**
+{condition} · {repeat}".
+- **"Your alerts"** (`YourAlerts.tsx`), below it: every saved alert, also ones made in Pro, as
+  "{SYM} {condition} · {repeat}", the status badge, "Turn off" / "Turn on" and "Delete", with the
+  wording, commands and native delete dialog of §5.6 (shared in `AlertControls.tsx`; keeping the
+  alert shows nothing), then the §5.6 line about alerts running only while the app is open.
+  Empty: "No alerts yet. Get notified when a price or P&L crosses a line." A failed read shows
+  the error with "Retry" above the last list.
+- Alerts run without the coach, so the switch and the list also work with the coach off, over its
+  limit or failing; only the field gives way to "Set up the coach", the limit message or the
+  error. The list makes no coach call. An alert can't be edited here: delete it and make a new
+  one.
 
 **As built (N5-05), rebalance:** `src/features/holdings/`.
 - "Rebalance…" ("The coach suggests orders that bring you closer to your own plan.") calls

@@ -4,7 +4,6 @@
 // row (`useAlertFired`, mounted in the Shell). Alerts only notify: they never trade.
 import { useState } from "react";
 import {
-  Badge,
   Button,
   Card,
   DataTable,
@@ -13,39 +12,25 @@ import {
   Skeleton,
   type DataTableColumn,
 } from "../../components";
-import { announce } from "../../lib/announce";
 import { toAppError, type AlertRule } from "../../lib/types";
 import { AlertForm } from "./AlertForm";
-import { conditionText, lastFiredText, repeatText, statusOf, subjectText } from "./alertFormat";
-import { useAlertHighlights, useAlerts, useDeleteAlert, useSaveAlert } from "./queries";
-import { toggledInput } from "./schema";
+import { AlertActionError, AlertButtons, AlertStatusBadge, useAlertActions } from "./AlertControls";
+import { alertName, conditionText, lastFiredText, repeatText, subjectText } from "./alertFormat";
+import { useAlertHighlights, useAlerts } from "./queries";
 
-export const NO_QUOTES_TEXT = "Can't get quotes";
-export const NO_QUOTES_HINT =
-  "ClearStreet isn't returning quotes for this symbol, so this alert can't fire. InvestPro keeps retrying.";
 export const NO_ALERTS_TEXT = "No alerts yet. Get notified when a price or P&L crosses a line.";
 export const RUNS_WHILE_OPEN_TEXT =
   "Alerts are checked while InvestPro is running and its window is open. With tray mode off they pause while the window is minimized or hidden; turn on tray mode in Settings to keep them running in the background.";
 
 type FormState = { mode: "closed" } | { mode: "new" } | { mode: "edit"; rule: AlertRule };
 
-function describe(rule: AlertRule): string {
-  return `${subjectText(rule)} ${conditionText(rule)}`;
-}
-
 export function AlertsPage() {
   const alerts = useAlerts();
-  const save = useSaveAlert();
-  const del = useDeleteAlert();
   const fired = useAlertHighlights((s) => s.fired);
   const [form, setForm] = useState<FormState>({ mode: "closed" });
-
-  // Delete asks in a native dialog (Rust); "Keep alert" rejects with cancelled_by_user,
-  // which isn't an error to show.
-  const rowError = [save.error, del.error]
-    .filter((e) => e !== null)
-    .map(toAppError)
-    .find((e) => e.kind !== "cancelled_by_user");
+  const actions = useAlertActions((rule) => {
+    if (form.mode === "edit" && form.rule.id === rule.id) setForm({ mode: "closed" });
+  });
 
   const columns: DataTableColumn<AlertRule>[] = [
     {
@@ -70,20 +55,7 @@ export function AlertsPage() {
     {
       key: "status",
       header: "Status",
-      cell: (r) => {
-        const s = statusOf(r);
-        return (
-          <span className="flex flex-wrap items-center gap-2">
-            <Badge tone={s.tone}>{s.label}</Badge>
-            {r.quoteUnavailable && (
-              <span className="text-[12px] text-loss-text" title={NO_QUOTES_HINT}>
-                {NO_QUOTES_TEXT}
-                <span className="sr-only">. {NO_QUOTES_HINT}</span>
-              </span>
-            )}
-          </span>
-        );
-      },
+      cell: (r) => <AlertStatusBadge rule={r} />,
     },
     {
       key: "lastFired",
@@ -99,40 +71,12 @@ export function AlertsPage() {
           <Button
             size="sm"
             variant="ghost"
-            aria-label={`Edit alert: ${describe(r)}`}
+            aria-label={`Edit alert: ${alertName(r)}`}
             onClick={() => setForm({ mode: "edit", rule: r })}
           >
             Edit
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={save.isPending}
-            aria-label={`${r.enabled ? "Turn off" : "Turn on"} alert: ${describe(r)}`}
-            onClick={() =>
-              save.mutate(toggledInput(r), {
-                onSuccess: () => announce(`Alert turned ${r.enabled ? "off" : "on"}.`),
-              })
-            }
-          >
-            {r.enabled ? "Turn off" : "Turn on"}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={del.isPending}
-            aria-label={`Delete alert: ${describe(r)}`}
-            onClick={() =>
-              del.mutate(r.id, {
-                onSuccess: () => {
-                  announce("Alert deleted.");
-                  if (form.mode === "edit" && form.rule.id === r.id) setForm({ mode: "closed" });
-                },
-              })
-            }
-          >
-            Delete
-          </Button>
+          <AlertButtons rule={r} actions={actions} />
         </div>
       ),
     },
@@ -188,11 +132,7 @@ export function AlertsPage() {
         />
       )}
 
-      {rowError && (
-        <p role="alert" className="text-[13px] font-medium text-loss-text">
-          {rowError.message}
-        </p>
-      )}
+      <AlertActionError error={actions.error} />
 
       <Card flush>{body}</Card>
     </section>
