@@ -1038,7 +1038,7 @@ impl ClearStreetApi for FakeApi {
             }
             // Instrument events and the market calendar aren't modelled: callers that
             // treat them as optional (guided_plan_order) see a 404.
-            ["v1", "instruments", _, "events"] | ["v1", "calendars", "market-hours"] => {
+            ["v1", "instruments", _, "events"] => {
                 Err(AppError::api("Not modelled by FakeApi").with_http_status(404))
             }
             ["v1", "calendars", "economic-events"] => {
