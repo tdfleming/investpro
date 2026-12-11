@@ -12,6 +12,7 @@ import { guidedUnavailable } from "../trade/availability";
 import { InstrumentTabs } from "../research/InstrumentTabs";
 import { researchPath } from "../research/paths";
 import { AddToWatchlist } from "../watchlists/AddToWatchlist";
+import { AnalystTarget } from "./guided/AnalystTarget";
 import { PlainEnglishCard } from "./guided/PlainEnglishCard";
 import { PlanFitCard } from "./guided/PlanFitCard";
 import { borrowLine, instrumentBadges, showsBorrowLine } from "./instrument";
@@ -73,6 +74,7 @@ function GuidedCards({ inst }: { inst: Instrument }) {
     <>
       <PlainEnglishCard inst={inst} />
       <PlanFitCard instrumentId={inst.id} />
+      <AnalystTarget instrumentId={inst.id} />
     </>
   );
 }
@@ -204,12 +206,13 @@ function Actions({ inst }: { inst: Instrument }) {
       )}
       <AddToWatchlist instrumentId={inst.id} />
       <OpenChartButton inst={inst} />
-      {!isOption && (
+      {/* Pro only (UI_SPEC §10.5): in Guided mode the research feeds the coach card. */}
+      {!guided && !isOption && (
         <Button onClick={() => navigate(`/options/${encodeURIComponent(inst.id)}`)}>
           Option chain
         </Button>
       )}
-      <Button onClick={() => navigate(researchPath(inst.id))}>Research</Button>
+      {!guided && <Button onClick={() => navigate(researchPath(inst.id))}>Research</Button>}
     </div>
   );
 }

@@ -21,6 +21,7 @@ import {
 } from "../../coach/testUtils";
 import { useModeStore } from "../../shell/modeStore";
 import { useSessionStore } from "../../shell/sessionStore";
+import { AnalystTarget } from "./AnalystTarget";
 import { PlainEnglishCard } from "./PlainEnglishCard";
 import { PlanFitCard } from "./PlanFitCard";
 
@@ -361,5 +362,45 @@ describe("How it fits your plan", () => {
     expect(screen.queryByText("You don't own any.")).not.toBeInTheDocument();
     await act(async () => pending.resolve(FIT));
     expect(await screen.findByText(/You own/)).toBeInTheDocument();
+  });
+});
+
+describe("Analysts' average target", () => {
+  const show = () =>
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <AnalystTarget instrumentId={INST} />
+      </QueryClientProvider>,
+    );
+  const analysts = (price_target: { average: string } | null) =>
+    vi.mocked(ipc.getResearch).mockResolvedValue({
+      kind: "analysts",
+      data: {
+        date: "2026-12-09",
+        distribution: null,
+        rating: null,
+        price_target: price_target && { high: "300", low: "200", currency: "USD", ...price_target },
+      },
+    });
+
+  it("names the source and the date", async () => {
+    analysts({ average: "250.50" });
+    show();
+    expect(await screen.findByTestId("analyst-target")).toHaveTextContent(
+      "Analysts' average target: $250.50 (from ClearStreet analyst data, Dec 9, 2026)",
+    );
+  });
+
+  it("shows nothing without a target or when the read fails", async () => {
+    analysts(null);
+    const first = show();
+    await settle();
+    expect(screen.queryByTestId("analyst-target")).not.toBeInTheDocument();
+    first.unmount();
+    vi.mocked(ipc.getResearch).mockRejectedValue(appError("network", "offline"));
+    show();
+    await settle();
+    expect(screen.queryByTestId("analyst-target")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

@@ -1572,8 +1572,9 @@ colours, built before the `--coach*` tokens). "Finish your plan" uses
     Research) are hidden; Research data feeds the coach card.
 
 **As built (N4-05):** `src/features/market/guided/{PlainEnglishCard,PlanFitCard}.tsx`, below
-the quote and above the buttons. Still to do: hiding Option chain and Research, and the
-analysts' target line.
+the quote and above the buttons, then the analysts' target line (`AnalystTarget.tsx`; nothing
+when there is no target or it can't be read). Option chain, Research and the "All research"
+link are hidden in Guided mode.
 - "In plain English": opening the page asks for the summary once per company, account and kind
   of money in each run of the app. After that only "Refresh" or "Try again" asks; a window
   focus, reconnect, remount, invalidation or failure never does, because each request can cost

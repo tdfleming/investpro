@@ -956,7 +956,7 @@ rule 8; TESTING.md §7).
 - **Depends on**: N4-04, N1-05
 - **Read**: IPC `coach_explain_term`, `coach_company_summary`; UI_SPEC §10.5, §10.16
 - **Files**: `src-tauri/src/coach/routes/{explain_term,company_summary}.rs`,
-  `src/features/instrument/guided/*`, `src/components/Term.tsx`
+  `src/features/market/guided/*`, `src/components/Term.tsx`
 - **Done when**: "Ask the coach about this" and the "In plain English" / "How it fits your
   plan" cards work on the mock with citations and figures, cached as specified, and fall
   back to non-AI content with the coach off. **Phase N4 done when** the coach answers

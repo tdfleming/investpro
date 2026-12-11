@@ -172,6 +172,10 @@ describe("InstrumentPage", () => {
 
     renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
     await screen.findByRole("button", { name: "Sell" });
+    // UI_SPEC §10.5: Pro-only ways out of the page are hidden.
+    expect(screen.queryByRole("button", { name: "Option chain" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Research" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^All research/ })).not.toBeInTheDocument();
     await user.keyboard("s");
     expect(
       await screen.findByText("Trade page /trade/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b?side=sell"),
