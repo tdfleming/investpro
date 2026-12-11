@@ -2314,6 +2314,15 @@ section per shared version). A failed item blocks sharing.
 - Lessons are linked where the idea comes up (glossary chips, facts in step 5, health
   reasons).
 
+As built (N6-01, N6-03, Rust): the 8 lessons are `src-tauri/resources/lessons/*.md` (drafts,
+awaiting the user's approval, D-N7); topics: 3 Basics, 1 Placing orders, 2 Risk, 2 Taxes basics.
+Unit tests (`learn.rs`) hold every lesson to §10.13 (banned list, "price target", hype words),
+§10.12 (no links, code, HTML, tokens), §10.0 (sentences of at most 20 words) and, for tax
+lessons, "may" and "check with a tax professional". Invented copy, from Rust: "That lesson
+doesn't exist."; graduation details "You've accepted a plan.", "No accepted plan yet.", "{n} of
+5 practice trades", "You've done a practice rebalance.", "No practice rebalance yet.", "{n} of
+{m} Basics lessons".
+
 ### 10.16 Glossary chips
 
 `Term` component: the term text with a 1 px dotted underline (`--muted`), focusable

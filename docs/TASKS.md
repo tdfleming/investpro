@@ -1030,6 +1030,10 @@ rule 8; TESTING.md §7).
 - **Done when**: the first 8 lessons are drafted (by the coach or the agent), pass the
   advice-language lint, and are **reviewed and approved by the user** before merge; Learn
   screens, quizzes, progress and lesson links work.
+- **As built, Rust**: 8 lesson drafts (not yet approved by the user), `0008_lessons.sql`,
+  `learn.rs` (own front-matter parser, grading), `commands/learn.rs` (`learn_lessons`,
+  `learn_lesson`, `learn_mark_done`), glossary `lessonId` links, coach `get_lesson`; IPC,
+  DB_SCHEMA, UI_SPEC §10.15 notes. The UI side is separate.
 
 #### N6-02 Monthly review and thesis revisit
 - **Depends on**: N4-04, N3-04
@@ -1044,6 +1048,8 @@ rule 8; TESTING.md §7).
 - **Files**: `src-tauri/src/commands/learn.rs` (`learn_graduation`), `src/features/practice/*`
 - **Done when**: the checklist reflects real progress; a new user can go first run →
   practice → first real trade (mock) guided end to end.
+- **As built, Rust**: `learn_graduation` (`learn::graduation`, `db::graduation_facts`), with a
+  test per item; IPC as-built note. The end-to-end run is not part of the Rust side.
 
 #### N6-04 Manual eval and the pre-share review
 - **Depends on**: N5-01, N6-01

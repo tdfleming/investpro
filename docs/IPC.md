@@ -1588,7 +1588,7 @@ As built (N4-03); a route gets only the tools in its row of the route table:
 | `get_journal` | up to 20 entries: date, symbol, bought/sold/note, reason, outcome, the user's notes | your journal |
 | `get_portfolio_history` | real money only: up to 12 end-of-day values | your portfolio history |
 | `get_daily_closes` | up to 12 closes and the change | past prices |
-| `get_lesson` | "no lessons yet" until N6 | the lesson |
+| `get_lesson` | the lesson's `title` and `text` (its body), never the quiz (N6-01) | the lesson |
 | `get_glossary_term` | the app's definition | the glossary |
 | `get_broad_funds` | the broad-fund list | broad funds |
 
@@ -1611,6 +1611,34 @@ terms of UI_SPEC §10.16), embedded at build time and parsed once by `learn::glo
 `id` is kebab-case (`"pe-ratio"`, `"gain-loss"`); file order is kept; `lessonId` is omitted
 while no lessons exist (N6 adds links). Unit tests check the 25 terms, unique ids, and the
 §10.13 banned phrases. The other `learn_*` commands are still planned (N6).
+
+**As built (N6-01, N6-03), Rust:** `learn.rs` (content, grading, checklist), `commands/learn.rs`
+(thin async wrappers on a blocking thread), `db.rs` (`lessons_done`, `save_lesson_attempt`,
+`graduation_facts`). Local only: no API call.
+- Lessons: `src-tauri/resources/lessons/<id>.md`, embedded with `include_str!` in UI_SPEC §10.15
+  order and parsed once by our own parser (no YAML library). Front matter is one `key: value` per
+  line between `---` lines (split at the first `": "`, no quoting): `title`, `minutes` (3–5),
+  `topic`, then per question `q1: text`, its options `q1.a: …`, `q1.b: …` (2–4) and
+  `q1.answer: b`; 2–3 questions. A repeated key is an error, so each question has exactly one
+  right answer. A broken file is a build mistake (unit tests parse every lesson): `internal`.
+- Ids: `what-is-a-stock`, `index-funds`, `diversification` (basics), `limit-vs-market-orders`
+  (orders), `earnings-day`, `price-drops` (risk), `short-vs-long-term-gains`, `wash-sale` (taxes).
+  Topic order and the list order are the file order; the UI groups by `topic`.
+- The right answers never leave Rust: `learn_lesson`'s quiz has `id`, `text` and `options` only.
+- `learn_mark_done`: missing `quizAnswers` = every question missing; keys that aren't question ids
+  are ignored; `wrong` is in quiz order. `done` in the result is this attempt's (`wrong` empty);
+  a lesson once done stays done in `learn_lessons` / `learn_lesson` even after a later wrong try.
+- `learn_graduation`: items always in the order `plan_accepted`, `practice_trades`,
+  `rebalance_done`, `basics_done`. Details: "You've accepted a plan." / "No accepted plan yet.";
+  "{n} of 5 practice trades" (`n` capped at 5); "You've done a practice rebalance." / "No
+  practice rebalance yet."; "{n} of {m} Basics lessons". Filled practice orders also count from
+  the journal after a practice reset (DB_SCHEMA `0008` note).
+- Coach `get_lesson`: the lesson as app content (like `get_glossary_term`): source `lesson`,
+  citation `label` = the lesson's title, `as_of` = the New York date; data `title` and `text`.
+  An unknown id is a "Wrong input" result listing the lesson ids. The tool's description and
+  schema didn't change, so `PROMPT_VERSION` stays.
+- Glossary links (`lessonId`): stock; fund, index fund, ETF; diversification, rebalancing; limit
+  order, market order, bid, ask, spread; earnings; volatility; unrealized; wash sale.
 
 ### `commands/history.rs` (N1): as built (N1-06)
 | Command | Args | Returns | Notes |

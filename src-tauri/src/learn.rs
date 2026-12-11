@@ -430,9 +430,9 @@ pub fn lesson_content(id: &str) -> Result<Option<LessonContent>, AppError> {
     Ok(lessons()?.into_iter().find(|l| l.id == id))
 }
 
-/// IPC.md says `not_found`, which isn't an error kind: an unknown id is `validation`.
+/// An unknown id (IPC.md N6 decisions).
 fn unknown_lesson() -> AppError {
-    const MSG: &str = "There's no such lesson.";
+    const MSG: &str = "That lesson doesn't exist.";
     AppError::new(ErrorKind::Validation, MSG)
         .with_details(BTreeMap::from([("id".to_owned(), MSG.to_owned())]))
 }
@@ -509,7 +509,7 @@ pub fn mark_done(
 // ---------------------------------------------------------------------------------------
 
 /// Practice trades the checklist asks for.
-pub const PRACTICE_TRADES: u32 = 3;
+pub const PRACTICE_TRADES: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1134,6 +1134,7 @@ mod tests {
             mark_done(&db, "no-such-lesson", None, now()).unwrap_err(),
         ] {
             assert_eq!(e.kind, ErrorKind::Validation);
+            assert_eq!(e.message, "That lesson doesn't exist.");
             assert!(e.details.expect("details").contains_key("id"));
         }
         assert!(db::lessons_done(&db).expect("done").is_empty());
@@ -1221,7 +1222,7 @@ mod tests {
             v,
             serde_json::json!({ "items": [
                 { "id": "plan_accepted", "done": false, "detail": "No accepted plan yet." },
-                { "id": "practice_trades", "done": false, "detail": "0 of 3 practice trades" },
+                { "id": "practice_trades", "done": false, "detail": "0 of 5 practice trades" },
                 { "id": "rebalance_done", "done": false, "detail": "No practice rebalance yet." },
                 { "id": "basics_done", "done": false, "detail": "0 of 3 Basics lessons" },
             ]})
@@ -1262,11 +1263,15 @@ mod tests {
         };
         filled_paper_order(&db, "pp-1");
         filled_paper_order(&db, "pp-2");
-        assert_eq!(trades(&db), (false, "2 of 3 practice trades".into()));
-        filled_paper_order(&db, "pp-3");
-        assert_eq!(trades(&db), (true, "3 of 3 practice trades".into()));
-        filled_paper_order(&db, "pp-4");
-        assert_eq!(trades(&db), (true, "3 of 3 practice trades".into()));
+        assert_eq!(trades(&db), (false, "2 of 5 practice trades".into()));
+        for id in ["pp-3", "pp-4"] {
+            filled_paper_order(&db, id);
+        }
+        assert_eq!(trades(&db), (false, "4 of 5 practice trades".into()));
+        filled_paper_order(&db, "pp-5");
+        assert_eq!(trades(&db), (true, "5 of 5 practice trades".into()));
+        filled_paper_order(&db, "pp-6");
+        assert_eq!(trades(&db), (true, "5 of 5 practice trades".into()));
     }
 
     #[test]
