@@ -1477,14 +1477,14 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `learn_lessons` / `learn_lesson` add `minutes`, `topic` (`'basics' | 'orders' | 'risk' |
   'taxes'`, UI_SPEC §10.15 groups) and `done` (TS `LessonSummary`, `Lesson`). Lessons are
   `src-tauri/resources/lessons/<id>.md` with front matter (title, minutes, topic, quiz), embedded
-  with `include_str!`. Unknown id → `not_found`.
+  with `include_str!`. Unknown id → `validation` "That lesson doesn't exist." (`details.id`).
 - `learn_mark_done(id, quizAnswers?)`: every quiz question needs a right answer for `done`;
   `wrong` lists the wrong or missing question ids. Progress is kept (`0008_lessons.sql`) per
   lesson, not per account or kind of money.
-- `learn_graduation`: `plan_accepted` (an accepted plan), `practice_trades` (at least 3 filled
-  practice orders), `rebalance_done` (a practice rebalance: a filled practice order with the
+- `learn_graduation`: `plan_accepted` (an accepted plan), `practice_trades` (at least 5 filled
+  practice orders, UI_SPEC §10.7), `rebalance_done` (a practice rebalance: a filled practice order with the
   reason `rebalancing`), `basics_done` (every "basics" lesson done). `detail` is a short sentence
-  ("2 of 3 practice trades"). A suggestion, never a gate.
+  ("2 of 5 practice trades"). A suggestion, never a gate.
 - `coach_monthly_review(month, refresh?)`: like the brief (cached per month, prompt version and
   model; events `route: 'monthly_review'`, no `conversationId`; `coach_cancel` stops it). A month
   that isn't finished, or is before the first journal entry → `validation` `details.month`.
