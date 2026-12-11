@@ -80,6 +80,11 @@ export type SearchBoxProps = {
   /** Width class for the wrapper. Default "w-64". */
   className?: string;
   disabled?: boolean;
+  /**
+   * Why a result can't be chosen here (e.g. Guided trade: "Not available in Guided mode"),
+   * or null. Such rows show the reason and are skipped by Enter and click.
+   */
+  unavailable?: (inst: InstrumentCore) => string | null;
 };
 
 export function SearchBox({
@@ -89,6 +94,7 @@ export function SearchBox({
   globalShortcut = true,
   className = "w-64",
   disabled = false,
+  unavailable,
 }: SearchBoxProps = {}) {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -131,6 +137,7 @@ export function SearchBox({
   const activeIndex = results.length > 0 ? Math.min(active, results.length - 1) : -1;
 
   function choose(inst: InstrumentCore) {
+    if (unavailable?.(inst)) return;
     setOpen(false);
     setText("");
     if (onSelect) {
@@ -229,26 +236,35 @@ export function SearchBox({
             hidden={results.length === 0}
             className="max-h-[420px] overflow-y-auto py-1"
           >
-            {results.map((inst, i) => (
-              <li
-                key={inst.id}
-                id={optionId(i)}
-                role="option"
-                aria-selected={i === activeIndex}
-                onMouseEnter={() => setActive(i)}
-                onClick={() => choose(inst)}
-                className={
-                  "flex h-9 cursor-pointer items-center gap-3 px-3 text-[13px] " +
-                  (i === activeIndex ? "bg-s3" : "")
-                }
-              >
-                <span className="shrink-0 font-num font-semibold whitespace-pre text-text tabular-nums">
-                  {inst.symbol}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-text-2">{inst.name ?? ""}</span>
-                <Badge tone="neutral">{instrumentTypeLabel(inst.instrument_type)}</Badge>
-              </li>
-            ))}
+            {results.map((inst, i) => {
+              const reason = unavailable?.(inst) ?? null;
+              return (
+                <li
+                  key={inst.id}
+                  id={optionId(i)}
+                  role="option"
+                  aria-selected={i === activeIndex}
+                  aria-disabled={reason ? true : undefined}
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => choose(inst)}
+                  className={
+                    "flex h-9 items-center gap-3 px-3 text-[13px] " +
+                    (reason ? "cursor-not-allowed " : "cursor-pointer ") +
+                    (i === activeIndex ? "bg-s3" : "")
+                  }
+                >
+                  <span className="shrink-0 font-num font-semibold whitespace-pre text-text tabular-nums">
+                    {inst.symbol}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-text-2">{inst.name ?? ""}</span>
+                  {reason ? (
+                    <span className="shrink-0 text-[12px] text-muted">{reason}</span>
+                  ) : (
+                    <Badge tone="neutral">{instrumentTypeLabel(inst.instrument_type)}</Badge>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
