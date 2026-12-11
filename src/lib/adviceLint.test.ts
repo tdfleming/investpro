@@ -160,6 +160,9 @@ describe("advice-language lint (UI_SPEC §10.13)", () => {
       expect(read).toContain(file);
     }
     expect(read.filter((f) => f.startsWith("src-tauri/resources/coach/prompts/")).length).toBe(13);
+    // The first 8 lessons (N6-01); new ones are picked up by the glob.
+    const lessons = read.filter((f) => f.startsWith("src-tauri/resources/lessons/"));
+    expect(lessons.length).toBeGreaterThanOrEqual(8);
     expect(read).not.toContain("src/lib/adviceLint.test.ts");
   });
 

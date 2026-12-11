@@ -1451,6 +1451,11 @@ impl Words {
         let Some(verb) = self.verb(i).filter(|v| v.gerund == gerund) else {
             return false;
         };
+        // "1 buy came on an up day" counts trades; "1. Buy AAPL" and "1) Buy" are list items.
+        if i > start && self.gap(i) == Gap::None && self.before(i, 1).chars().all(char::is_numeric)
+        {
+            return false;
+        }
         // "To buy a share, open the trade screen."
         if i > 0
             && self.before(i, 1) == "to"
