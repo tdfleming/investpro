@@ -113,6 +113,15 @@ struct Conversation {
 struct Running {
     cancel: Cancel,
     conversation_id: Option<String>,
+    /// Started by [`Chats::start_stream`].
+    stream: Option<(CoachRoute, Ticket)>,
+}
+
+/// [`Chats::start_stream`].
+pub enum StreamStart {
+    New(Run),
+    /// The same route already runs for the same money and account: its request id.
+    Running(String),
 }
 
 #[derive(Default)]
@@ -183,6 +192,15 @@ impl Chats {
         state.clears == ticket.clears && self.basis() == Some(ticket.basis)
     }
 
+    /// Whether what `ticket` was taken for is still so. For an answer that needed no request.
+    pub fn check(&self, ticket: &Ticket) -> Result<(), AppError> {
+        if self.is_current(&self.lock(), ticket) {
+            Ok(())
+        } else {
+            Err(CoachError::Cancelled.into())
+        }
+    }
+
     /// Drops every conversation and stops every running request.
     pub fn clear(&self) {
         self.lock().clear();
@@ -248,8 +266,31 @@ impl Chats {
         while state.conversations.len() > MAX_CONVERSATIONS {
             state.conversations.pop_front();
         }
-        let run = self.add_run(&mut state, ticket, Some((id, question)));
+        let mut run = self.add_run(&mut state, ticket, Some((id, question)), None);
+        run.events = Some(CoachRoute::Ask);
         Ok((run, history))
+    }
+
+    /// Starts a request without a conversation whose answer goes out as events. While one for
+    /// this route is running, no second one starts.
+    pub fn start_stream(
+        self: &Arc<Self>,
+        ticket: Ticket,
+        route: CoachRoute,
+    ) -> Result<StreamStart, AppError> {
+        let mut state = self.lock();
+        if !self.is_current(&state, &ticket) {
+            return Err(CoachError::Cancelled.into());
+        }
+        let stream = Some((route, ticket));
+        let mut running = state.running.iter();
+        if let Some((id, _)) = running.find(|(_, r)| r.stream == stream && !r.cancel.is_cancelled())
+        {
+            return Ok(StreamStart::Running(id.clone()));
+        }
+        let mut run = self.add_run(&mut state, ticket, None, stream);
+        run.events = Some(route);
+        Ok(StreamStart::New(run))
     }
 
     /// Starts a request whose answer the command returns itself: no events.
@@ -258,7 +299,7 @@ impl Chats {
         if !self.is_current(&state, &ticket) {
             return Err(CoachError::Cancelled.into());
         }
-        Ok(self.add_run(&mut state, ticket, None))
+        Ok(self.add_run(&mut state, ticket, None, None))
     }
 
     fn add_run(
@@ -266,12 +307,14 @@ impl Chats {
         state: &mut State,
         ticket: Ticket,
         ask: Option<(String, String)>,
+        stream: Option<(CoachRoute, Ticket)>,
     ) -> Run {
         let request_id = Uuid::now_v7().to_string();
         let cancel = Cancel::new();
         let running = Running {
             cancel: cancel.clone(),
             conversation_id: ask.as_ref().map(|(id, _)| id.clone()),
+            stream,
         };
         state.running.insert(request_id.clone(), running);
         Run {
@@ -279,6 +322,7 @@ impl Chats {
             request_id,
             ticket,
             cancel,
+            events: None,
             ask,
             finished: false,
         }
@@ -305,7 +349,9 @@ pub struct Run {
     request_id: String,
     ticket: Ticket,
     cancel: Cancel,
-    /// Conversation id and question of an `ask`, the route whose answer goes out as events.
+    /// The route in its events; `None` for a request whose command returns the answer.
+    events: Option<CoachRoute>,
+    /// Conversation id and question of an `ask`.
     ask: Option<(String, String)>,
     finished: bool,
 }
@@ -323,11 +369,11 @@ impl Run {
         &self.cancel
     }
 
-    fn event(&self, status: ResponseStatus) -> CoachResponseEvent {
+    fn event(&self, route: CoachRoute, status: ResponseStatus) -> CoachResponseEvent {
         CoachResponseEvent {
             request_id: self.request_id.clone(),
             conversation_id: self.conversation_id().map(str::to_owned),
-            route: CoachRoute::Ask,
+            route,
             status,
             text_delta: None,
             tool_label: None,
@@ -342,17 +388,17 @@ impl Run {
 
     /// Nothing goes out once the request is stopped or out of date.
     pub fn progress(&self, progress: RunEvent) {
-        if self.ask.is_none() {
+        let Some(route) = self.events else {
             return;
-        }
+        };
         let event = match progress {
             RunEvent::TextDelta(text) => CoachResponseEvent {
                 text_delta: Some(text),
-                ..self.event(ResponseStatus::Streaming)
+                ..self.event(route, ResponseStatus::Streaming)
             },
             RunEvent::Tool { label } => CoachResponseEvent {
                 tool_label: Some(label.to_owned()),
-                ..self.event(ResponseStatus::Tool)
+                ..self.event(route, ResponseStatus::Tool)
             },
         };
         let state = self.chats.lock();
@@ -362,8 +408,8 @@ impl Run {
     }
 
     /// Ends the request. Whatever `result` is, a request that was stopped or is out of date
-    /// ends as cancelled and leaves nothing behind. For an `ask` this emits the final event
-    /// and, after a good answer, adds the turn to the conversation.
+    /// ends as cancelled and leaves nothing behind. This emits the final event of a request
+    /// that has events and, after a good `ask` answer, adds the turn to the conversation.
     pub fn finish(
         mut self,
         result: Result<CoachAnswer, AppError>,
@@ -381,10 +427,10 @@ impl Run {
         } else {
             Err(CoachError::Cancelled.into())
         };
-        let Some((conversation_id, question)) = &self.ask else {
+        let Some(route) = self.events else {
             return result;
         };
-        if let Ok(answer) = &result {
+        if let (Ok(answer), Some((conversation_id, question))) = (&result, &self.ask) {
             let mut conversations = state.conversations.iter_mut();
             // Gone if newer conversations pushed it out.
             if let Some(c) = conversations.find(|c| c.id == *conversation_id) {
@@ -405,9 +451,11 @@ impl Run {
         let event = match &result {
             Ok(answer) => CoachResponseEvent {
                 answer: Some(answer.clone()),
-                ..self.event(ResponseStatus::Done)
+                ..self.event(route, ResponseStatus::Done)
             },
-            Err(e) if e.kind == ErrorKind::CancelledByUser => self.event(ResponseStatus::Cancelled),
+            Err(e) if e.kind == ErrorKind::CancelledByUser => {
+                self.event(route, ResponseStatus::Cancelled)
+            }
             Err(e) => {
                 // `AppError` has no kind of its own for a refusal (IPC.md § Errors); this
                 // text is ours and used for nothing else.
@@ -418,7 +466,7 @@ impl Run {
                 };
                 CoachResponseEvent {
                     error: Some(e.clone()),
-                    ..self.event(status)
+                    ..self.event(route, status)
                 }
             }
         };

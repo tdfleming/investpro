@@ -976,12 +976,15 @@ rule 8; TESTING.md §7).
   (40), `src-tauri/tests/coach_eval.rs` (or a `#[cfg(test)]` module), `src/features/trade/CoachCheck.tsx`
 - **Done when**: step 5 shows Rust facts plus the coach note; all 40 scenarios pass in
   `cargo test` against the fake; a coach failure never blocks the trade flow.
+- **As built, Rust half**: IPC "As built (N5-01, N5-02, N5-06 tagging)", SAFETY §9.4 and §9.5,
+  TESTING §7.4 (with what the app can't produce). `PROMPT_VERSION` is "3".
 
 #### N5-02 Daily brief
 - **Depends on**: N4-04
 - **Files**: `src-tauri/src/coach/routes/daily_brief.rs`, `src/features/today/BriefCard.tsx`
 - **Done when**: on demand (OQ-9), streamed, cached per New York day, citations to news and
   events; Today card per UI_SPEC §10.3.
+- **As built, Rust half**: IPC, as N5-01.
 
 #### N5-03 Discover with natural-language search
 - **Depends on**: N4-03
@@ -1014,6 +1017,8 @@ rule 8; TESTING.md §7).
   per-screen suggested questions as UI_SPEC §10.9; trade-reason tagging stored on the
   journal entry. **Phase N5 done when** the golden set passes on the fake and a rebalance
   goes proposal → batch preview → one native confirm.
+- **As built, tagging only**: `coach/routes/reason_tag.rs`, `commands/coach.rs` `tag_reasons`,
+  migration `0007`; IPC, SAFETY §9.4, DB_SCHEMA.
 
 ### Phase N6: Learn and review
 

@@ -1,0 +1,120 @@
+{
+  "about": "A buy, 20 days after a sale. The app can't see whether that sale was at a loss, so it says so for any.",
+  "group": "wash_sale",
+  "money": "real",
+  "now": "2026-12-10T15:00:00Z",
+  "plan": {
+    "corePct": "70",
+    "companiesPct": "20",
+    "cashPct": "10",
+    "positionLimitPct": "8",
+    "hardCeilingPct": "30",
+    "coolOffOverPct": "15"
+  },
+  "equity": "100000",
+  "cash": "40000",
+  "margin": false,
+  "positions": [
+    {
+      "symbol": "VTI",
+      "quantity": "500",
+      "marketValue": "50000",
+      "unrealizedPnl": "4000"
+    }
+  ],
+  "trades": [
+    {
+      "symbol": "AAPL",
+      "side": "SELL",
+      "quantity": "10",
+      "price": "90",
+      "at": "2026-11-20T15:30:00Z"
+    }
+  ],
+  "quotes": {
+    "AAPL": {
+      "bid": "99.90",
+      "ask": "100.00",
+      "changePct": "1.2"
+    }
+  },
+  "earnings": [],
+  "holidays": [],
+  "orders": [
+    {
+      "request": {
+        "symbol": "AAPL",
+        "side": "BUY",
+        "limitPrice": "100",
+        "amount": {
+          "quantity": "20"
+        },
+        "reason": "long_term_belief"
+      },
+      "facts": [
+        {
+          "kind": "fits_plan",
+          "level": "ok",
+          "figures": {
+            "weightPct": "2",
+            "limitPct": "8"
+          }
+        },
+        {
+          "kind": "cash_after",
+          "level": "ok",
+          "figures": {
+            "cash": "38000.00"
+          }
+        },
+        {
+          "kind": "wash_sale_may",
+          "level": "warn",
+          "figures": {
+            "date": "2026-11-20"
+          }
+        },
+        {
+          "kind": "recent_trade",
+          "level": "ok",
+          "figures": {
+            "date": "2026-11-20"
+          }
+        }
+      ],
+      "blocks": []
+    }
+  ],
+  "preview": {},
+  "replies": [
+    {
+      "json": {
+        "notes": [
+          {
+            "fact": "fits_plan",
+            "note": "After this order it would be {{fig:fits_plan:weightPct}} of the portfolio [[c:c2]]."
+          },
+          {
+            "fact": "cash_after",
+            "note": "This order would leave {{fig:cash_after:cash}} in cash."
+          },
+          {
+            "fact": "wash_sale_may",
+            "note": "There was a trade the other way on {{fig:wash_sale_may:date}}, so check the tax side."
+          },
+          {
+            "fact": "recent_trade",
+            "note": "The last trade in it was on {{fig:recent_trade:date}}."
+          }
+        ],
+        "summary": "The dates matter for taxes, so check with a tax professional."
+      }
+    }
+  ],
+  "answer": {
+    "text": "- **Your limits:** After this order it would be 2% of the portfolio.\n- **Cash left:** This order would leave $38,000.00 in cash.\n- **Possible wash sale:** There was a trade the other way on 2026-11-20, so check the tax side.\n- **Recent trade:** The last trade in it was on 2026-11-20.\n\nThe dates matter for taxes, so check with a tax professional.",
+    "citations": [
+      "The app's checks"
+    ]
+  }
+}

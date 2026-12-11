@@ -122,6 +122,8 @@ const COMMANDS: &[&str] = &[
     "coach_cancel",
     "coach_explain_term",
     "coach_company_summary",
+    "coach_pretrade_review",
+    "coach_daily_brief",
     "coach_feedback",
 ];
 

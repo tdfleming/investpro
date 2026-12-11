@@ -30,6 +30,7 @@ use crate::clearstreet::models::{
 };
 use crate::clearstreet::pagination::fetch_all;
 use crate::clearstreet::read_only::ReadOnlyClient;
+use crate::coach::routes::pretrade::KeptReview;
 use crate::commands::accounts::{fetch_balances, fetch_positions, new_york_date};
 use crate::commands::market::fetch_instrument;
 use crate::db::Db;
@@ -156,7 +157,7 @@ pub struct GuidedOrderPlan {
 }
 
 /// What is kept for a plan id (journal and `preview_batch(…, guidedPlanId)` later).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StoredPlan {
     pub plan: GuidedOrderPlan,
     pub money: Money,
@@ -169,9 +170,16 @@ pub struct StoredPlan {
     pub plan_version: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    /// The coach's answer about this plan (N5-01), shared by every copy of it.
+    pub review: Arc<KeptReview>,
 }
 
 impl StoredPlan {
+    /// Practice has one local account, whatever account is selected.
+    pub fn is_for(&self, money: Money, account_id: Option<i64>) -> bool {
+        self.money == money && (money == Money::Practice || self.account_id == account_id)
+    }
+
     /// What the journal entry of this plan's submit carries (N3-04).
     pub fn journal_seed(&self) -> TradeSeed {
         let p = &self.plan;
@@ -189,6 +197,7 @@ impl StoredPlan {
             estimated_amount: p.estimated_amount.clone(),
             plan_version: self.plan_version,
             draft: p.draft.clone(),
+            coach_summary: self.review.summary(),
         }
     }
 }
@@ -275,6 +284,7 @@ impl GuidedPlanner {
                 plan_version,
                 created_at: now,
                 expires_at: now + Duration::minutes(PLAN_TTL_MINUTES),
+                review: Arc::default(),
             },
         );
     }
@@ -290,6 +300,30 @@ impl GuidedPlanner {
             }
             None => None,
         }
+    }
+
+    /// The plan `coach_pretrade_review` is about: still stored, and for the current mode,
+    /// money and (real) account. Without an account its facts can still be shown.
+    pub fn plan_to_review(
+        &self,
+        plan_id: &str,
+        (mode, money): (Mode, Money),
+        account_id: Option<i64>,
+        now: DateTime<Utc>,
+    ) -> Result<StoredPlan, AppError> {
+        if mode != Mode::Guided {
+            return Err(AppError::blocked(GUIDED_ONLY_MESSAGE));
+        }
+        let stored = self
+            .get(plan_id, now)
+            .ok_or_else(|| AppError::blocked(journal::MSG_PLAN_EXPIRED))?;
+        if stored.money != money {
+            return Err(AppError::blocked(journal::MSG_PLAN_MISMATCH));
+        }
+        if account_id.is_some() && !stored.is_for(money, account_id) {
+            return Err(AppError::blocked(journal::MSG_PLAN_OTHER_ACCOUNT));
+        }
+        Ok(stored)
     }
 
     /// The journal seed for a preview that names `plan_id` (N3-04): the plan must still be

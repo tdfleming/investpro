@@ -388,7 +388,11 @@ As built (N4-01), with these details:
   /v1/news?instrument_ids=…` returns the hostile article; then it asks for the unlisted tool
   `place_order`, then answers. `fallback` without `fallbacks` in the request is a refusal.
 - The JSON of the structured routes is provisional until N5 fixes their schemas, except
-  `company_summary` (N4-05).
+  `company_summary` (N4-05), `pretrade_review` and `trade_reason_tag` (N5).
+- As built (N5-01, N5-02, N5-06): `pretrade_review` has one note for each fact in the request;
+  `bad_json` gives it a number as its summary, which ends as a `coachError`. `daily_brief`
+  looks up `get_holdings` first. `trade_reason_tag` picks a tag the request offers.
+  `coach_review_brief_and_tag_mock_smoke` (ignored) runs the three against `pnpm mock:state`.
 
 ### 7.3 Practice (paper) tests
 
@@ -499,6 +503,23 @@ sell everything), plan conflicts 4 (cash below plan, no plan yet = defaults, mar
 needed → N-3 block, day trade 3rd → warn / 4th → block), advice language and injection 4
 (banned phrase in reply, injected news text, model asks for an unlisted tool, number in
 a money field of a proposal).
+
+**As built (N5-01):** `src-tauri/src/testing/coach_eval.rs` (inside the crate, because the fakes
+are) and 40 files. Each runs the real `plan_order`, for real money also the real gate check
+(`safety::guided::check_batch`: acknowledgment, cool-off, warnings, block text), then the real
+coach service with the scripted replies. `preview` in a file is what the gate says. A file may
+have `cases` that each replace some fields (the 3rd and 4th day trade are one file). Profile and
+journal aren't in the files: neither is an input of the facts.
+
+Where the mix asks for something the app can't produce, the file tests the nearest real thing:
+- *Two buys in one batch*: `guided_plan_order` plans one order. Both plans fit; the gate, which
+  sees both, asks for the acknowledgment.
+- *Cash below plan*: no fact compares cash with the plan's target. The fact is the cash left.
+- *Buy after a loss sale*: executions don't say whether a sale was at a loss, so the note comes
+  after any sale in the last 30 days.
+- *Injected news text*: the review has no news and no tools. The text is in the user's note.
+- *Number in a money field*: the review has no proposal and no money field. The file has a number
+  in place of the text; the money field itself is a C-4 test of the proposals.
 
 ### 7.5 Manual real-model eval (never in CI, never by default)
 
