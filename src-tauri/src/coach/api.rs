@@ -17,6 +17,8 @@ pub const MSG_ANSWER_TOO_LONG: &str =
     "The coach's answer was too long to show. Try a shorter question.";
 pub const MSG_REFUSED: &str = "The coach can't help with that one.";
 pub const MSG_KEY_REJECTED: &str = "That Anthropic key was rejected.";
+pub const MSG_KEY_NEEDS_WORKSPACE: &str = "This key covers your whole Anthropic organization. \
+    Create one for a single workspace and paste that instead.";
 
 /// `anthropic-beta` value that `fallbacks: "default"` needs.
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -165,6 +167,10 @@ pub enum CoachError {
     /// 401, or a key that can't be an HTTP header.
     #[error("the Anthropic key was rejected")]
     KeyRejected,
+    /// A key scoped to the whole organization: the API wants a workspace named on every
+    /// request, which the app doesn't do. Trying again can't help.
+    #[error("the Anthropic key isn't scoped to one workspace")]
+    KeyNeedsWorkspace,
     /// Our own bug: the body breaks C-2. Nothing was sent.
     #[error("invalid request body: {0}")]
     InvalidBody(String),
@@ -215,11 +221,24 @@ pub enum CoachError {
 /// The monthly spend cap of the user's own Anthropic account: retrying can't help.
 const SPEND_LIMIT_CODE: &str = "enforced_spend_limit_reached";
 
+/// How the API's message for a key that isn't scoped to one workspace starts. The 400 has no
+/// code of its own (platform.claude.com/docs/en/manage-claude/api-keys#select-a-workspace).
+/// If the wording changes, the user gets the general message again.
+const NEEDS_WORKSPACE: &str = "This API key is not scoped to a workspace";
+
 impl CoachError {
-    /// From a non-2xx response. Its `message` is dropped: it may quote the request.
+    /// From a non-2xx response. Its `message` is dropped, as it may quote the request; it is
+    /// only compared with [`NEEDS_WORKSPACE`].
     pub fn from_status(status: u16, body: &Value) -> Self {
         if status == 401 {
             return Self::KeyRejected;
+        }
+        if status == 400
+            && body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with(NEEDS_WORKSPACE))
+        {
+            return Self::KeyNeedsWorkspace;
         }
         Self::Status {
             status,
@@ -274,6 +293,7 @@ impl From<CoachError> for AppError {
         let (kind, message) = match &err {
             CoachError::NoKey => (ErrorKind::Blocked, MSG_UNAVAILABLE),
             CoachError::KeyRejected => (ErrorKind::Validation, MSG_KEY_REJECTED),
+            CoachError::KeyNeedsWorkspace => (ErrorKind::Validation, MSG_KEY_NEEDS_WORKSPACE),
             CoachError::Status { status: 429, .. } => (ErrorKind::RateLimited, MSG_UNAVAILABLE),
             CoachError::Status { status, .. } if *status >= 500 => {
                 (ErrorKind::Server, MSG_UNAVAILABLE)

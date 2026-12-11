@@ -54,12 +54,13 @@ export const COACH_COPY = {
   turningOn: "Turning on…",
   nowOn: "The coach is on.",
   mockBuild: "Mock build: answers come from a fake coach, not Claude.",
+  fakeCoach: "Fake coach (mock build). Answers don't come from Claude.",
   keyHeading: "Your Anthropic API key",
   keyLabel: "Anthropic API key",
   keyHint:
-    "Create one at console.anthropic.com. It's stored in your system keychain and never shown again.",
+    "Create one at console.anthropic.com, for a single workspace. It's stored in your system keychain and never shown again.",
   keyFileHint:
-    "Create one at console.anthropic.com. It's stored in an encrypted file on this computer and never shown again.",
+    "Create one at console.anthropic.com, for a single workspace. It's stored in an encrypted file on this computer and never shown again.",
   keyEmpty: "Paste your Anthropic API key.",
   keySaved: "Your Anthropic API key is already saved.",
   passphrase: "Passphrase",

@@ -357,11 +357,11 @@ mod tests {
     use super::*;
     use crate::clearstreet::test_server::{Reply, TestServer};
     use crate::coach::api::{
-        CoachEffort, CoachModel, Finish, MSG_ANSWER_TOO_LONG, MSG_KEY_REJECTED, MSG_UNAVAILABLE,
-        MessagesRequest,
+        CoachEffort, CoachModel, Finish, MSG_ANSWER_TOO_LONG, MSG_KEY_NEEDS_WORKSPACE,
+        MSG_KEY_REJECTED, MSG_UNAVAILABLE, MessagesRequest,
     };
     use crate::coach::spend::Settlement;
-    use crate::error::AppError;
+    use crate::error::{AppError, ErrorKind};
     use crate::logging::test_support::{Buf, subscriber};
     use crate::testing::fake_anthropic;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -641,6 +641,44 @@ mod tests {
             Err(CoachError::KeyRejected)
         );
         assert_eq!(server.requests().len(), 2);
+    }
+
+    /// An organization-wide key is told apart from a passing problem, on the key check and on
+    /// a question; nothing is retried, and any other 400 keeps the general message.
+    #[tokio::test]
+    async fn c1_a_key_without_a_workspace_is_explained() {
+        let refused = |message: &str| {
+            Reply::json(
+                400,
+                json!({ "type": "error", "error": {
+                    "type": "invalid_request_error", "message": message
+                } }),
+            )
+        };
+        let no_workspace = "This API key is not scoped to a workspace, so this request must \
+            include the anthropic-workspace-id header with the ID of the workspace to use.";
+        let server = TestServer::start(vec![
+            refused(no_workspace),
+            refused(no_workspace),
+            refused("messages: This API key is not scoped to a workspace"),
+        ])
+        .await;
+        let client = client(&server);
+        let err = client
+            .validate_key(&KEY.to_owned().into())
+            .await
+            .expect_err("400");
+        assert_eq!(err, CoachError::KeyNeedsWorkspace);
+        let shown = AppError::from(err);
+        assert_eq!(shown.kind, ErrorKind::Validation);
+        assert_eq!(shown.message, MSG_KEY_NEEDS_WORKSPACE);
+        let ask = || client.messages(body(CoachModel::Opus), REQUEST_TIMEOUT);
+        let asked = ask().await;
+        assert_eq!(Settlement::of(&asked), Settlement::Release, "not billed");
+        assert_eq!(asked.expect_err("400"), CoachError::KeyNeedsWorkspace);
+        let other = AppError::from(ask().await.expect_err("400"));
+        assert_eq!(other.message, MSG_UNAVAILABLE);
+        assert_eq!(server.requests().len(), 3, "a 400 isn't retried");
     }
 
     #[tokio::test]
@@ -1081,6 +1119,10 @@ mod tests {
         assert_eq!(
             client.validate_key(&"bad".to_owned().into()).await,
             Err(CoachError::KeyRejected)
+        );
+        assert_eq!(
+            client.validate_key(&"org".to_owned().into()).await,
+            Err(CoachError::KeyNeedsWorkspace)
         );
         for model in CoachModel::ALL {
             assert!(client.count_tokens(body(model)).await.expect("count") > 0);
