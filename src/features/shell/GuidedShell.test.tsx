@@ -52,6 +52,8 @@ vi.mock("../discover/DiscoverPage", () => ({ DiscoverPage: () => <h1>Discover</h
 vi.mock("../holdings/HoldingsPage", () => ({ HoldingsPage: () => <h1>Holdings</h1> }));
 vi.mock("../trade/TradePage", () => ({ TradePage: () => <h1>Trade</h1> }));
 vi.mock("../journal/JournalPage", () => ({ JournalPage: () => <h1>Journal</h1> }));
+vi.mock("../learn/LearnPage", () => ({ LearnPage: () => <h1>Learn</h1> }));
+vi.mock("../learn/LessonPage", () => ({ LessonPage: () => <h1>Lesson</h1> }));
 
 const GUIDED_PRACTICE: ModeState = {
   mode: "guided",
@@ -130,7 +132,8 @@ describe("Guided routes (UI_SPEC §10.3)", () => {
     ["/trade", "Trade"],
     ["/trade/inst-1", "Trade"],
     ["/journal", "Journal"],
-    ["/learn/lesson-1", "Learn"],
+    ["/learn", "Learn"],
+    ["/learn/lesson-1", "Lesson"],
     ["/plan", "My plan"],
     ["/practice", "Practice"],
     ["/instrument/inst-1", "Instrument"],

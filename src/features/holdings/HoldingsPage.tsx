@@ -1,7 +1,8 @@
 // Holdings (`/holdings`, docs/UI_SPEC.md §10.5): the mix against the plan with "Rebalance…"
 // (the coach), and the plain-language holdings table. The coach is asked only by a press of
 // "Rebalance…"; its suggestion becomes orders only through "Review orders" and the normal
-// preview, native dialog and submit (`RebalanceReview`).
+// preview, native dialog and submit (`RebalanceReview`). Rows that moved a lot offer
+// "Revisit why you bought it" (`Revisit`), asked for only by its button.
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -9,6 +10,7 @@ import { Button, Card, ErrorState, PracticeBadge, Skeleton } from "../../compone
 import { coachProposalToDrafts } from "../../lib/ipc";
 import { toAppError, type CoachProposalOf } from "../../lib/types";
 import { CoachGate } from "../coach/CoachGate";
+import { useCoachStatus } from "../coach/queries";
 import { COACH_COPY } from "../coach/copy";
 import { SuggestionCard } from "../coach/SuggestionCard";
 import { RealMoneyChip } from "../shell/ModeChips";
@@ -20,11 +22,17 @@ import { usePlanCurrent, usePlanHealth } from "../today/queries";
 import { useHoldings, useHoldingsCard } from "../today/useHoldings";
 import { HOLDINGS_COPY } from "./copy";
 import { RebalanceResults, RebalanceReview } from "./RebalanceReview";
+import { Revisit, useRevisitable } from "./Revisit";
 import { rebalanceSuggestion, useRebalanceStore } from "./rebalanceStore";
 
 export function HoldingsPage() {
-  const practice = useModeStore((s) => s.state?.money === "practice");
+  const money = useModeStore((s) => s.state?.money);
+  const practice = money === "practice";
   const { card } = useHoldingsCard(useHoldings());
+  const coach = useCoachStatus().data;
+  const health = usePlanHealth().data;
+  const reasons = health && health.money === money ? health.reasons : NO_REASONS;
+  const offered = useRevisitable(card.rows, money, reasons, coach?.enabled === true);
   const { hash } = useLocation();
   const mixRef = useRef<HTMLElement>(null);
 
@@ -56,10 +64,19 @@ export function HoldingsPage() {
         <RebalanceReview />
         <RebalanceResults />
       </section>
-      <HoldingsCard {...card} />
+      <HoldingsCard
+        {...card}
+        belowRow={(r) =>
+          coach?.enabled ? (
+            <Revisit row={r} status={coach} offered={offered.includes(r.position.instrument_id)} />
+          ) : null
+        }
+      />
     </section>
   );
 }
+
+const NO_REASONS: never[] = [];
 
 function MixCard() {
   const health = usePlanHealth();

@@ -606,8 +606,7 @@ async fn run(
         "get_journal" => get_journal(src, book, input).await,
         "get_portfolio_history" => get_portfolio_history(src, book, text(input, "range")).await,
         "get_daily_closes" => get_daily_closes(src, book, input).await,
-        // N6-01 adds the lessons; until then the answer is always this one.
-        "get_lesson" => Err(ToolError::Nothing("The app has no lessons yet.")),
+        "get_lesson" => get_lesson(src, book, text(input, "lesson_id")),
         "get_glossary_term" => get_glossary_term(src, book, text(input, "term")),
         "get_broad_funds" => get_broad_funds(src, book),
         _ => Err(ToolError::Nothing("There is no such tool.")),
@@ -1776,6 +1775,22 @@ fn get_glossary_term(src: &Sources<'_>, book: &mut FactBook, wanted: &str) -> To
     e.set("term", json!(t.term));
     e.set("short", json!(t.short));
     e.set("long", json!(t.long));
+    Ok(e.finish())
+}
+
+/// A shipped lesson: app content like the glossary, cited as "Lesson". The quiz isn't sent.
+fn get_lesson(src: &Sources<'_>, book: &mut FactBook, wanted: &str) -> ToolResult {
+    let Some(lesson) = learn::lesson_content(wanted.trim())? else {
+        let known: Vec<String> = learn::lessons()?.into_iter().map(|l| l.id).collect();
+        return Err(ToolError::Input(format!(
+            "the app has only these lessons: {}",
+            known.join(", ")
+        )));
+    };
+    let at = new_york_date(src.now).to_string();
+    let mut e = Evidence::new(book, &src.scope, Source::Lesson, &lesson.title, at, None);
+    e.set("title", json!(lesson.title));
+    e.set("text", json!(lesson.body));
     Ok(e.finish())
 }
 

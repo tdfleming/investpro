@@ -1477,14 +1477,14 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `learn_lessons` / `learn_lesson` add `minutes`, `topic` (`'basics' | 'orders' | 'risk' |
   'taxes'`, UI_SPEC §10.15 groups) and `done` (TS `LessonSummary`, `Lesson`). Lessons are
   `src-tauri/resources/lessons/<id>.md` with front matter (title, minutes, topic, quiz), embedded
-  with `include_str!`. Unknown id → `not_found`.
+  with `include_str!`. Unknown id → `validation` "That lesson doesn't exist." (`details.id`).
 - `learn_mark_done(id, quizAnswers?)`: every quiz question needs a right answer for `done`;
   `wrong` lists the wrong or missing question ids. Progress is kept (`0008_lessons.sql`) per
   lesson, not per account or kind of money.
-- `learn_graduation`: `plan_accepted` (an accepted plan), `practice_trades` (at least 3 filled
-  practice orders), `rebalance_done` (a practice rebalance: a filled practice order with the
+- `learn_graduation`: `plan_accepted` (an accepted plan), `practice_trades` (at least 5 filled
+  practice orders, UI_SPEC §10.7), `rebalance_done` (a practice rebalance: a filled practice order with the
   reason `rebalancing`), `basics_done` (every "basics" lesson done). `detail` is a short sentence
-  ("2 of 3 practice trades"). A suggestion, never a gate.
+  ("2 of 5 practice trades"). A suggestion, never a gate.
 - `coach_monthly_review(month, refresh?)`: like the brief (cached per month, prompt version and
   model; events `route: 'monthly_review'`, no `conversationId`; `coach_cancel` stops it). A month
   that isn't finished, or is before the first journal entry → `validation` `details.month`.
@@ -1494,6 +1494,36 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
   The UI shows "Revisit why you bought it" on Guided Holdings rows with a journal buy when the
   day move is at least 5% either way, the gain or loss on the position is at least 20%, or
   earnings are within 7 days (when the screen already has the date).
+
+**As built (N6-02), Rust:** `coach/routes/{monthly_review,thesis_revisit}.rs`, `coach/service.rs`.
+- Both check in the N4 order: coach on (`blocked`), input, connected (`not_connected`), then the
+  journal.
+- `coach_monthly_review`: the result has the brief's shape. `month` errors are `validation`
+  `details.month`: not "YYYY-MM" → "Use a month like 2026-12."; this New York month or later →
+  "You can review a month once it has ended."; no journal entry of the current money (and, for
+  real money, account) up to the month's end → "There's nothing in your journal from that
+  month.". A finished month after the first entry may be empty: it is reviewed (the counts are
+  zero). Errors after that (the cap included) are the final event, like the brief. A second call
+  for the **same month** while its review runs (with or without `refresh`) returns that
+  `requestId`; another month starts its own request. The stored review is kept 365 days, keyed by
+  month, money, account, plan version, prompt version and model; it is served at the cap.
+- Sent: the month's journal entries (up to 60, oldest first: date, symbol, buy/sell/note, reason
+  label, outcome, the user's words in `<untrusted_data source="journal">`; never price, quantity
+  or amount), "Habits the app counted" (figures `habit:<key>` and `habit:reason:<reason>`: trades,
+  buys, sells, notes, not sent, sells on down days of sells with the day's move known, buys on up
+  days of buys with it known, trades over a plan limit (`over_limit`/`core_over_target` in the
+  stored checks), trades with any warning, trades without the user's own words, days with a
+  trade, most trades on one day, trades per reason), and with real money the portfolio value at
+  the start and end of the month (read when the request starts; left out if ClearStreet has no
+  day of it). A day is down or up from the stored `panic_sell`/`chasing` check, else from
+  `priceAtTime` against the last recorded close before that New York day; otherwise unknown.
+  Tools: `get_journal`, `get_holdings`, `get_portfolio_history`, `get_plan`.
+- `coach_thesis_revisit`: a "journal buy" is any entry with `kind: 'trade'` and side BUY for the
+  instrument in the current money (real money: this account or none), whatever its outcome. The
+  newest 10 are sent ("Why you bought it": date, reason label, outcome, the user's words
+  wrapped). A bad id → `validation` `details.instrumentId` "That isn't a valid instrument id.".
+  Over the cap → `blocked` with C-10's text. Not stored: each call sends again.
+
 **As built (N5-01, N5-02, N5-06 tagging), Rust:** `coach/routes/{pretrade,daily_brief,reason_tag}.rs`.
 - `coach_pretrade_review` rejects with the journal's texts: plan gone or expired, plan for the
   other kind of money, or (real money) for another account; and "Guided trades are only
@@ -1588,7 +1618,7 @@ As built (N4-03); a route gets only the tools in its row of the route table:
 | `get_journal` | up to 20 entries: date, symbol, bought/sold/note, reason, outcome, the user's notes | your journal |
 | `get_portfolio_history` | real money only: up to 12 end-of-day values | your portfolio history |
 | `get_daily_closes` | up to 12 closes and the change | past prices |
-| `get_lesson` | "no lessons yet" until N6 | the lesson |
+| `get_lesson` | the lesson's `title` and `text` (its body), never the quiz (N6-01) | the lesson |
 | `get_glossary_term` | the app's definition | the glossary |
 | `get_broad_funds` | the broad-fund list | broad funds |
 
@@ -1611,6 +1641,34 @@ terms of UI_SPEC §10.16), embedded at build time and parsed once by `learn::glo
 `id` is kebab-case (`"pe-ratio"`, `"gain-loss"`); file order is kept; `lessonId` is omitted
 while no lessons exist (N6 adds links). Unit tests check the 25 terms, unique ids, and the
 §10.13 banned phrases. The other `learn_*` commands are still planned (N6).
+
+**As built (N6-01, N6-03), Rust:** `learn.rs` (content, grading, checklist), `commands/learn.rs`
+(thin async wrappers on a blocking thread), `db.rs` (`lessons_done`, `save_lesson_attempt`,
+`graduation_facts`). Local only: no API call.
+- Lessons: `src-tauri/resources/lessons/<id>.md`, embedded with `include_str!` in UI_SPEC §10.15
+  order and parsed once by our own parser (no YAML library). Front matter is one `key: value` per
+  line between `---` lines (split at the first `": "`, no quoting): `title`, `minutes` (3–5),
+  `topic`, then per question `q1: text`, its options `q1.a: …`, `q1.b: …` (2–4) and
+  `q1.answer: b`; 2–3 questions. A repeated key is an error, so each question has exactly one
+  right answer. A broken file is a build mistake (unit tests parse every lesson): `internal`.
+- Ids: `what-is-a-stock`, `index-funds`, `diversification` (basics), `limit-vs-market-orders`
+  (orders), `earnings-day`, `price-drops` (risk), `short-vs-long-term-gains`, `wash-sale` (taxes).
+  Topic order and the list order are the file order; the UI groups by `topic`.
+- The right answers never leave Rust: `learn_lesson`'s quiz has `id`, `text` and `options` only.
+- `learn_mark_done`: missing `quizAnswers` = every question missing; keys that aren't question ids
+  are ignored; `wrong` is in quiz order. `done` in the result is this attempt's (`wrong` empty);
+  a lesson once done stays done in `learn_lessons` / `learn_lesson` even after a later wrong try.
+- `learn_graduation`: items always in the order `plan_accepted`, `practice_trades`,
+  `rebalance_done`, `basics_done`. Details: "You've accepted a plan." / "No accepted plan yet.";
+  "{n} of 5 practice trades" (`n` capped at 5); "You've done a practice rebalance." / "No
+  practice rebalance yet."; "{n} of {m} Basics lessons". Filled practice orders also count from
+  the journal after a practice reset (DB_SCHEMA `0008` note).
+- Coach `get_lesson`: the lesson as app content (like `get_glossary_term`): source `lesson`,
+  citation `label` = the lesson's title, `as_of` = the New York date; data `title` and `text`.
+  An unknown id is a "Wrong input" result listing the lesson ids. The tool's description and
+  schema didn't change, so `PROMPT_VERSION` stays.
+- Glossary links (`lessonId`): stock; fund, index fund, ETF; diversification, rebalancing; limit
+  order, market order, bid, ask, spread; earnings; volatility; unrealized; wash sale.
 
 ### `commands/history.rs` (N1): as built (N1-06)
 | Command | Args | Returns | Notes |

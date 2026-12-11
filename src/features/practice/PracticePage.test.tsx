@@ -21,6 +21,8 @@ vi.mock("../../lib/ipc", () => ({
   paperCreateAccount: vi.fn(),
   paperResetAccount: vi.fn(),
   paperCancelOrder: vi.fn(),
+  learnGraduation: vi.fn(),
+  modeSetMoney: vi.fn(),
 }));
 
 const ACCOUNT: PaperAccount = {
@@ -83,6 +85,7 @@ function happy() {
     Promise.resolve(f.status === "open" ? [OPEN] : [OPEN, FILLED]),
   );
   vi.mocked(ipc.paperListFills).mockResolvedValue({ items: [FILL] });
+  vi.mocked(ipc.learnGraduation).mockResolvedValue({ items: [] });
 }
 
 function renderPage() {
@@ -156,6 +159,8 @@ describe("PracticePage", () => {
     expect(within(row).getByText("210.14")).toBeInTheDocument();
     expect(within(row).getByText("4")).toBeInTheDocument();
     expect(screen.getByText(PRACTICE_COPY.settle)).toBeInTheDocument();
+    // N6-03: the graduation card (its own tests: GraduationCard.test.tsx).
+    expect(card("Graduate to real money")).toBeInTheDocument();
     expect(unnamedControls()).toEqual([]);
   });
 

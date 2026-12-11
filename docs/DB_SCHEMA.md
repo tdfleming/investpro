@@ -148,7 +148,7 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
 
 ## Novice redesign migrations (N-phases)
 
-**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006` as built (N4-02, `user_version` = 6); `0007` as built (N5-06, `user_version` = 7); `0008` planned.** Each file
+**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006` as built (N4-02, `user_version` = 6); `0007` as built (N5-06, `user_version` = 7); `0008` as built (N6-01, `user_version` = 8).** Each file
 lands with the phase in brackets (`TASKS.md` § Novice redesign). Numbering continues from
 `0002`; `PRAGMA user_version` follows the file number as today. Same rules: TEXT
 timestamps (RFC 3339 UTC), TEXT decimal strings for money/quantity/percent, INTEGER 0/1
@@ -491,17 +491,29 @@ As built (N5-06): `set_journal_reason_tag` fills in an empty tag only, and only 
 with the reason `other` of the given money and account (`updated_at` moves too). Migration test
 `migration_7_keeps_v6_rows_and_adds_the_reason_tag`.
 
-### `0008_lessons.sql` (N6)
+### `0008_lessons.sql` (N6): as built (N6-01)
 
 ```sql
 CREATE TABLE lesson_progress (
   lesson_id     TEXT PRIMARY KEY,              -- static lesson id, e.g. "index-funds"
-  done          INTEGER NOT NULL DEFAULT 0,
-  quiz_json     TEXT,                          -- last answers
-  completed_at  TEXT,
+  done          INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+  quiz_json     TEXT,                          -- last answers: {"q1":"b",…}
+  completed_at  TEXT,                          -- first time it was done
   updated_at    TEXT NOT NULL
 );
 ```
+
+As built (N6-01): one row per lesson, written by `learn_mark_done` (`db::save_lesson_attempt`,
+an upsert). Every attempt replaces `quiz_json` with that attempt's answers, keeping only known
+question ids with a known option id (anything else isn't stored). `done` never goes back to 0
+(a later wrong attempt doesn't undo it) and `completed_at` keeps the first completion. Rows for
+ids no shipped lesson has are ignored. `learn_graduation` reads `plan_versions` (a row with
+status `accepted`), `paper_orders` and `journal_entries` (`db::graduation_facts`): filled
+practice orders are the ledger's `filled` orders plus the client ids of practice trade entries
+with outcome `filled` (so a practice reset doesn't lose them), each id counted once; a practice
+rebalance is a practice trade entry with reason `rebalancing` whose outcome is `filled` or one
+of whose orders is `filled` in the ledger. Migration test
+`migration_8_keeps_v7_rows_and_adds_lesson_progress`.
 
 ### Retention (planned)
 - `plan_versions`, `journal_entries`, `investor_profile`, `lesson_progress`: kept.

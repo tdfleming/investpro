@@ -1,4 +1,4 @@
-import { useContext, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useContext, type KeyboardEvent, type ReactNode } from "react";
 import { cx } from "./cx";
 import { DensityContext, effectiveDensity, type DataTableDensity } from "./density";
 
@@ -41,6 +41,8 @@ export type DataTableProps<T> = {
   rowLabel?: (row: T) => string;
   /** Extra classes for a row, e.g. a highlight; replaces the zebra background when set. */
   rowClassName?: (row: T) => string | undefined;
+  /** Content for a full-width row under a row (not clickable); null for none. */
+  belowRow?: (row: T) => ReactNode;
   className?: string;
 };
 
@@ -58,6 +60,7 @@ export function DataTable<T>({
   maxHeight,
   rowLabel,
   rowClassName,
+  belowRow,
   className,
 }: DataTableProps<T>) {
   const density = effectiveDensity(useContext(DensityContext), requested);
@@ -99,33 +102,42 @@ export function DataTable<T>({
         <tbody>
           {rows.map((row) => {
             const extra = rowClassName?.(row);
+            const below = belowRow?.(row) ?? null;
             return (
-              <tr
-                key={rowKey(row)}
-                tabIndex={onRowClick ? 0 : undefined}
-                aria-label={onRowClick && rowLabel ? rowLabel(row) : undefined}
-                onClick={onRowClick ? () => onRowClick(row) : undefined}
-                onKeyDown={onRowClick ? (e) => handleKeyDown(e, row) : undefined}
-                className={cx(
-                  rowHeight,
-                  "border-b border-line-soft",
-                  extra ?? "odd:bg-s1 even:bg-row-alt",
-                  onRowClick &&
-                    "cursor-pointer transition-colors duration-150 ease-out hover:bg-s2 focus-visible:-outline-offset-2",
+              <Fragment key={rowKey(row)}>
+                <tr
+                  tabIndex={onRowClick ? 0 : undefined}
+                  aria-label={onRowClick && rowLabel ? rowLabel(row) : undefined}
+                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  onKeyDown={onRowClick ? (e) => handleKeyDown(e, row) : undefined}
+                  className={cx(
+                    rowHeight,
+                    "border-b border-line-soft",
+                    extra ?? "odd:bg-s1 even:bg-row-alt",
+                    onRowClick &&
+                      "cursor-pointer transition-colors duration-150 ease-out hover:bg-s2 focus-visible:-outline-offset-2",
+                  )}
+                >
+                  {columns.map((c) => (
+                    <td
+                      key={c.key}
+                      className={cx(
+                        "px-3 whitespace-nowrap text-text",
+                        c.numeric && "text-right font-num tabular-nums",
+                      )}
+                    >
+                      {c.cell(row)}
+                    </td>
+                  ))}
+                </tr>
+                {below !== null && (
+                  <tr className="border-b border-line-soft bg-s1">
+                    <td colSpan={columns.length} className="px-3 py-2 text-text">
+                      {below}
+                    </td>
+                  </tr>
                 )}
-              >
-                {columns.map((c) => (
-                  <td
-                    key={c.key}
-                    className={cx(
-                      "px-3 whitespace-nowrap text-text",
-                      c.numeric && "text-right font-num tabular-nums",
-                    )}
-                  >
-                    {c.cell(row)}
-                  </td>
-                ))}
-              </tr>
+              </Fragment>
             );
           })}
         </tbody>

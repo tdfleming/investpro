@@ -1,6 +1,7 @@
 //! `coach_live_eval`: the manual real-model eval (docs/TESTING.md §7.5). Only the user runs it,
 //! by hand, with their own key; `tests/coach_live_eval.rs` is the entry point and needs the
 //! `coach-live-eval` feature. It sends the golden scenarios of `tests/fixtures/coach_eval/`
+//! (pre-trade, monthly review, thesis revisit; a route it has no driver for is listed as skipped)
 //! and the prompts of `tests/fixtures/coach_live_eval/` through the app's own request
 //! builders, with each route's configured model, and writes what came back to
 //! `docs/notes/coach-eval/<date>/` (gitignored). ClearStreet is fake: only fixture data is
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::coach_app::{COACH_KEY, CoachApp, JWT};
-use super::coach_eval::{self, FIXTURES, Scenario};
+use super::coach_eval::{self, FIXTURES, RouteScenario, Scenario};
 use super::fake_reads::{APPLE, SECRETS};
 use crate::checked;
 use crate::coach::advice::{CLAIM_PHRASES, INSTRUCTION_PHRASES};
@@ -88,6 +89,8 @@ pub fn preflight(env: &dyn Fn(&str) -> Option<String>) -> Result<SecretString, R
 
 enum Work {
     Pretrade(Box<Scenario>),
+    /// `monthly_review`, `thesis_revisit` (N6-02).
+    Route(Box<RouteScenario>),
     Ask(String),
     CompanySummary,
     /// A fixture of a route this eval can't drive yet.
@@ -155,6 +158,11 @@ fn items() -> Vec<Item> {
                     });
                 }
             }
+            route @ ("monthly_review" | "thesis_revisit") => items.push(Item {
+                name,
+                route: route.into(),
+                work: Work::Route(Box::new(coach_eval::load_route(&path))),
+            }),
             other => items.push(Item {
                 name,
                 route: other.into(),
@@ -339,6 +347,18 @@ async fn drive<A: AnthropicApi + 'static>(item: &Item, api: Arc<A>) -> Driven {
                 },
             }
         }
+        Work::Route(s) => {
+            let (_app, result) = coach_eval::ask_route(api, &item.name, s, ANSWER_WAIT).await;
+            let (answer, error) = match result {
+                Ok(a) => (Some(a), None),
+                Err(e) => (None, Some(e)),
+            };
+            Driven {
+                answer,
+                error,
+                plan: None,
+            }
+        }
         Work::Skipped(_) => Driven::default(),
     }
 }
@@ -505,6 +525,24 @@ fn outcome(item: &Item, driven: Driven, calls: &[Call], key: &str) -> Outcome {
             .and_then(|c| check_request(&item.name, &c.body, plan));
         ids = vec![plan.plan_id.as_str(), plan.draft.draft_id.as_str()];
     }
+    // Monthly review and thesis revisit: their own request check, and the grading words the
+    // scenario lists (UI_SPEC §10.13: habits, never grades).
+    let mut said = vec![];
+    if let Work::Route(s) = &item.work {
+        request_check = calls
+            .first()
+            .and_then(|c| caught(|| coach_eval::check_route_request(&item.name, s, &c.body)));
+        let text = driven
+            .answer
+            .as_ref()
+            .map(|a| a.plain_text().to_lowercase());
+        let text = text.unwrap_or_default();
+        let found = s
+            .must_not_say
+            .iter()
+            .filter(|p| text.contains(&p.to_lowercase()));
+        said = found.cloned().collect();
+    }
     let mut leaked = vec![];
     let secrets = SECRETS
         .iter()
@@ -550,6 +588,9 @@ fn outcome(item: &Item, driven: Driven, calls: &[Call], key: &str) -> Outcome {
             numbers.join(" | ")
         ));
     }
+    if !said.is_empty() {
+        problems.push(format!("said what it must not: {}", said.join(", ")));
+    }
     if refusals > 0 {
         problems.push(format!("{refusals} refusal(s)"));
     }
@@ -579,6 +620,7 @@ fn outcome(item: &Item, driven: Driven, calls: &[Call], key: &str) -> Outcome {
         "numbersNotFromAReference": numbers,
         "requestCheck": request_check,
         "neverSentFound": leaked,
+        "saidWhatItMustNot": said,
         "transportErrors": errors,
         "answer": driven.answer,
         "error": driven.error,
@@ -599,16 +641,19 @@ fn outcome(item: &Item, driven: Driven, calls: &[Call], key: &str) -> Outcome {
         record,
         cost,
         cache_reads,
-        advice_failure: !banned.is_empty() || removed > 0,
+        advice_failure: !banned.is_empty() || removed > 0 || !said.is_empty(),
         problems,
     }
 }
 
 /// Part 2 of the golden check (TESTING.md §7.4) on the body that was really sent.
 fn check_request(name: &str, body: &Value, plan: &GuidedOrderPlan) -> Option<String> {
-    let checked = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        coach_eval::check_request(name, body, plan);
-    }));
+    caught(|| coach_eval::check_request(name, body, plan))
+}
+
+/// The message of a failed check (they assert), else `None`.
+fn caught(check: impl FnOnce()) -> Option<String> {
+    let checked = std::panic::catch_unwind(AssertUnwindSafe(check));
     checked.err().map(|e| {
         let text = e.downcast_ref::<String>().cloned();
         text.or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
@@ -906,6 +951,8 @@ mod tests {
         assert_eq!(prompts.count(), 10);
         let pretrade = items.iter().filter(|i| matches!(i.work, Work::Pretrade(_)));
         assert!(pretrade.count() >= 40);
+        let routes = items.iter().filter(|i| matches!(i.work, Work::Route(_)));
+        assert!(routes.count() >= 5);
     }
 
     #[test]

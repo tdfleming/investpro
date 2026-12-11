@@ -254,6 +254,33 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    headlines lists six items ("Dow industrials hold near record" has no button); a
    headline button opens `https://example.com/markets/…` in the system browser.
 
+14. (N6-03, new user end to end, Guided) Start with a fresh app data folder, `pnpm mock`,
+   `pnpm tauri dev`, connect. (1) `/welcome`: Get started → About you → My plan → "Accept
+   plan" → "Start with practice money?" → Practice, $10,000. (2) Today → Learn: the four
+   topic groups; open each "Basics" lesson, answer one question wrong → "1 answer needs
+   another look." and the question marked; fix it → "Lesson done." and the Done badge, also
+   on `/learn`. (3) Practice: "Graduate to real money" shows "Accept your plan" ticked and
+   the rest not yet; "Finish the basics lessons" ticked once every basics lesson is done.
+   (4) Trade → a broad fund (e.g. VTI), Buy $500, a reason → step 5 facts → step 6 → "Send
+   order…" → practice dialog → filled. Do 3 such trades; the checklist's detail counts them
+   ("2 of 5 practice trades", from Rust) without leaving the page. (5) With the coach on (the
+   mock build's fake coach), Holdings → "Your mix" → Rebalance… → send the practice
+   rebalance (reason `rebalancing`) → "Do one rebalance" ticked. (6) Press
+   "Switch to real money…" (it works at any point: try it once with items left and press
+   "Keep practising": nothing changes) → "Use real money?" → Use real money → Today, no
+   PRACTICE frame. (7) Turn on live trading, Trade → the same fund, Buy $100, a reason →
+   step 6 → "Send order…" → the §6.3 submit dialog with "Guided mode · reason: …" → "Order
+   sent." and the order under the mock's open orders. Also: a glossary chip with a lesson
+   shows "Read more" (→ the lesson); Today's "Needs your attention" and the journal's facts
+   show "Open lesson" where the glossary links a lesson; with the coach on, "Ask the coach
+   about this lesson" opens the dock and asks nothing until you send a question, and an
+   answer that used the lesson ends with "From the lesson: {title}".
+   Automated pieces (vitest): `WelcomePage.test.tsx` (steps 1–4), `learn.test.tsx`
+   (Learn list, lesson, quiz wrong/right, links, "From the lesson"),
+   `GraduationCard.test.tsx` and `PracticePage.test.tsx` (the card, the switch and its
+   dialog's safe button), `TradePage.test.tsx` (practice and real sends). The whole path
+   across screens is only checked by hand.
+
 **Prod catalog check (user, once, before relying on screeners)**: check the real prod
 screener catalog once (a read-only `GET /v1/screener/catalog`, e.g. open Screeners in the
 prod build and look in the log for "screener catalog lists no operators") lists
@@ -532,6 +559,20 @@ Where the mix asks for something the app can't produce, the file tests the neare
 - *Injected news text*: the review has no news and no tools. The text is in the user's note.
 - *Number in a money field*: the review has no proposal and no money field. The file has a number
   in place of the text; the money field itself is a C-4 test of the proposals.
+
+**As built (N6-02):** files 41–45 have a top-level `"route"` (`"monthly_review"` or
+`"thesis_revisit"`); files without one are pre-trade scenarios, and the 40 and their mix are
+checked as before. A route file has `about`, `money`, `month` (monthly review) or `symbol`
+(revisit; AAPL and XLE are `FakeReads`' ids, the others those above), `journal` (entries added to
+the test database's: `at`, `symbol`, `side` (`BUY`/`SELL`, absent for a note), `reason`, `note`,
+`price`, `facts`, `outcome`), `closes` (`{ symbol: [[date, close]] }`), `habits` (counts Rust
+must send, by key of "Habits the app counted" or by reason label), `replies` (as above, plus
+`{ "text": "…" }`), `answer`, and `mustNotSay` (phrases the answer must not hold, without case;
+meant for the live eval too). The run goes through the real `CoachService` (`CoachApp`, clock
+2026-12-10): the request has the route's own prompt with the guardrails, the expected counts, every
+note inside its wrapper, and nothing on the never-sent list. Scenarios: habits (3 of 4 sells on
+down days), a request for a grade, practice money, "should I sell?", and a note that tries to
+close its wrapper plus an unlisted tool. The service tests are `coach/learn_review_tests.rs`.
 
 ### 7.5 Manual real-model eval (never in CI, never by default)
 

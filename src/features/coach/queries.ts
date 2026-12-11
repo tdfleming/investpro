@@ -23,6 +23,7 @@ import {
   coachDailyBrief,
   coachExplainTerm,
   coachGetSettings,
+  coachMonthlyReview,
   coachPlanDraft,
   coachPretradeReview,
   coachStatus,
@@ -121,7 +122,12 @@ function announceEnd(turn: CoachTurn | undefined): void {
   if (!turn || isRunning(turn)) return;
   if (turn.phase === "cancelled") announce(COACH_COPY.stopped);
   else {
-    const ready = turn.kind === "brief" ? COACH_COPY.briefReady : COACH_COPY.answered;
+    const ready =
+      turn.kind === "brief"
+        ? COACH_COPY.briefReady
+        : turn.kind === "review"
+          ? COACH_COPY.reviewReady
+          : COACH_COPY.answered;
     announce(turnProblem(turn) ?? ready);
   }
 }
@@ -211,13 +217,40 @@ function requestFailed(queryClient: QueryClient, id: string, e: unknown): AppErr
  * brief lives in the store: leaving Today neither stops it nor asks again.
  */
 export async function askBrief(queryClient: QueryClient, shown: CoachAnswer | null): Promise<void> {
+  await askStored(queryClient, { kind: "brief" }, shown, (refresh) =>
+    refresh ? coachDailyBrief(true) : coachDailyBrief(),
+  );
+}
+
+/**
+ * "Review {Month}", or "Refresh" when `shown` is that month's review on screen (UI_SPEC §10.8).
+ * Like the brief, it lives in the store: leaving the Journal neither stops it nor asks again.
+ */
+export async function askMonthlyReview(
+  queryClient: QueryClient,
+  month: string,
+  shown: CoachAnswer | null,
+): Promise<void> {
+  await askStored(queryClient, { kind: "review", month }, shown, (refresh) =>
+    refresh ? coachMonthlyReview(month, true) : coachMonthlyReview(month),
+  );
+}
+
+/** The brief or the review: a stored answer at once, or a stream in `coach-response`. */
+async function askStored(
+  queryClient: QueryClient,
+  turn: { kind: "brief" | "review"; month?: string },
+  shown: CoachAnswer | null,
+  call: (refresh: boolean) => Promise<{ cached: CoachAnswer } | { requestId: string }>,
+): Promise<void> {
   const store = useCoachStore.getState();
-  if (store.brief && isRunning(store.brief)) return;
-  const id = store.begin({ kind: "brief", question: "" });
+  const current = turn.kind === "brief" ? store.brief : store.review;
+  if (current && isRunning(current)) return;
+  const id = store.begin({ ...turn, question: "" });
   // Kept until a new one is done, so a failed refresh loses nothing.
   store.patch(id, { answer: shown });
   try {
-    const result = shown ? await coachDailyBrief(true) : await coachDailyBrief();
+    const result = await call(shown !== null);
     if ("requestId" in result) {
       await requestStarted(queryClient, id, result);
     } else if (findTurn(id)) {
@@ -251,6 +284,15 @@ export async function stopCoach(turnId: string): Promise<void> {
   }
 }
 
+/** Opens the coach dock at its question box. Asks nothing by itself. */
+export function openCoachDock(): void {
+  if (useOmniStore.getState().view === "consent") useOmniStore.getState().showChat();
+  useOmniStore.getState().setOpen(true);
+  const store = useCoachStore.getState();
+  store.selectTab("coach");
+  store.focusComposer();
+}
+
 /** "Ask the coach about this" on a glossary term: the answer shows in the coach dock. */
 export async function explainTerm(
   queryClient: QueryClient,
@@ -258,11 +300,8 @@ export async function explainTerm(
   term: string,
   context: CoachScreenContext,
 ): Promise<void> {
-  if (useOmniStore.getState().view === "consent") useOmniStore.getState().showChat();
-  useOmniStore.getState().setOpen(true);
+  openCoachDock();
   const store = useCoachStore.getState();
-  store.selectTab("coach");
-  store.focusComposer();
   if (store.turns.some((t) => t.termId === termId && isRunning(t))) return;
   const id = store.begin({ kind: "term", termId, question: COACH_COPY.explain(term) });
   try {

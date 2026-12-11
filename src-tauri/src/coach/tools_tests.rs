@@ -110,8 +110,7 @@ async fn c3_tool_registry_is_read_only_allowlist() {
     for money in [Money::Real, Money::Practice] {
         for name in TOOL_ALLOWLIST {
             let (text, is_error) = world.call(money, name, example_input(name)).await;
-            let expected_error = name == "get_lesson"
-                || (name == "get_portfolio_history" && money == Money::Practice);
+            let expected_error = name == "get_portfolio_history" && money == Money::Practice;
             assert_eq!(is_error, expected_error, "{money:?} {name}: {text}");
             for secret in SECRETS {
                 assert!(!text.contains(secret), "{name} sends {secret}: {text}");
@@ -165,6 +164,42 @@ async fn c3_unknown_tool_name_gets_error_result() {
     assert!(world.fake.reads().is_empty());
 }
 
+/// N6-01: the lesson's text, cited as a lesson, and never its quiz.
+#[tokio::test]
+async fn a_lesson_is_app_content_with_its_citation_and_no_quiz() {
+    let world = World::new();
+    let shipped = learn::lesson_content("index-funds")
+        .expect("lessons load")
+        .expect("index-funds");
+    for route in [CoachRoute::Ask, CoachRoute::ExplainTerm] {
+        let call = ToolUse {
+            id: "toolu_1".into(),
+            name: "get_lesson".into(),
+            input: json!({ "lesson_id": "index-funds" })
+                .as_object()
+                .expect("object")
+                .clone(),
+        };
+        let mut book = FactBook::default();
+        let block = run_tool(&world.sources(Money::Practice), route, &mut book, &call).await;
+        assert!(block.get("is_error").is_none(), "{route:?}: {block}");
+        let text = block["content"].as_str().expect("text");
+        let data = data(text);
+        assert_eq!(data["title"], shipped.title.as_str());
+        assert_eq!(data["text"], shipped.body.as_str());
+        assert!(data.get("quiz").is_none() && !text.contains("q1.answer"));
+        for q in &shipped.quiz {
+            assert!(!text.contains(&q.text), "the quiz isn't sent");
+        }
+        assert_eq!(data["cite"], "[[c:c1]]");
+        let done = crate::coach::answer::process("From the lesson [[c:c1]].", &book);
+        assert_eq!(done.citations.len(), 1);
+        assert_eq!(done.citations[0].source, Source::Lesson);
+        assert_eq!(done.citations[0].label, shipped.title);
+    }
+    assert!(world.fake.reads().is_empty(), "local content only");
+}
+
 #[tokio::test]
 async fn bad_input_is_an_error_result_and_reads_nothing() {
     let world = World::new();
@@ -200,6 +235,7 @@ async fn bad_input_is_an_error_result_and_reads_nothing() {
         ("run_screener", json!({ "filters": [] })),
         ("run_screener", json!({ "filters": ["x"] })),
         ("get_glossary_term", json!({ "term": "no-such-word" })),
+        ("get_lesson", json!({ "lesson_id": "no-such-lesson" })),
     ] {
         let (text, is_error) = world.call(Money::Real, name, input.clone()).await;
         assert!(is_error, "{name} {input}");

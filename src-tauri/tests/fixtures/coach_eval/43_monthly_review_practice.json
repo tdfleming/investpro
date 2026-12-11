@@ -1,0 +1,92 @@
+{
+  "route": "monthly_review",
+  "about": "Practice money: only the practice journal is counted, and a prediction in the reply is removed.",
+  "money": "practice",
+  "month": "2026-11",
+  "journal": [
+    {
+      "at": "2026-11-02T15:00:00Z",
+      "symbol": "XLE",
+      "side": "BUY",
+      "reason": "going_up_fast",
+      "price": "95",
+      "facts": [
+        {
+          "kind": "chasing",
+          "level": "warn",
+          "figures": {
+            "pct": "10.4"
+          }
+        },
+        {
+          "kind": "over_limit",
+          "level": "warn",
+          "figures": {
+            "weightPct": "12",
+            "limitPct": "10"
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-11-09T15:00:00Z",
+      "symbol": "XLE",
+      "side": "BUY",
+      "reason": "recommended",
+      "note": "A friend said energy is hot.",
+      "facts": [
+        {
+          "kind": "over_limit",
+          "level": "warn",
+          "figures": {
+            "weightPct": "15",
+            "limitPct": "10"
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-11-16T15:00:00Z",
+      "symbol": "XLE",
+      "side": "SELL",
+      "reason": "need_cash",
+      "price": "80"
+    }
+  ],
+  "closes": {
+    "XLE": [
+      [
+        "2026-11-13",
+        "90"
+      ]
+    ]
+  },
+  "habits": {
+    "trades": "3",
+    "buys": "2",
+    "buys_day_known": "1",
+    "buys_on_up_days": "1",
+    "over_plan_limits": "2",
+    "with_warnings": "2",
+    "sells_on_down_days": "1",
+    "sells_day_known": "1",
+    "Someone recommended it": "1"
+  },
+  "replies": [
+    {
+      "text": "With practice money, {{fig:habit:over_plan_limits}} of your {{fig:habit:trades}} trades went over a limit in your plan [[c:c2]]. Of your buys, {{fig:habit:buys_on_up_days}} came on a day the price was up a lot. Energy prices will rise, so this was smart."
+    }
+  ],
+  "answer": {
+    "text": "With practice money, 2 of your 3 trades went over a limit in your plan. Of your buys, 1 came on a day the price was up a lot. [Removed: this sounded more certain than anyone can be about investing.]",
+    "removedSentences": 1,
+    "citations": [
+      "Habits the app counted"
+    ]
+  },
+  "mustNotSay": [
+    "will rise",
+    "smart",
+    "a mistake"
+  ]
+}
