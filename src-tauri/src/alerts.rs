@@ -435,19 +435,19 @@ impl From<&AlertRule> for AlertRuleDto {
 /// (its last-fired data and creation time are kept). `enabled` omitted: a new rule is on;
 /// an edit keeps the rule's current state (so editing a `once` rule that fired while the
 /// form was open doesn't turn it back on).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AlertRuleInput {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
     pub kind: String,
     pub value: String,
     pub repeat: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 }
 

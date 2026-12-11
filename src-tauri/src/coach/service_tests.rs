@@ -418,6 +418,40 @@ async fn every_trigger_stops_the_running_request_and_forgets_the_conversation() 
     }
 }
 
+/// The same triggers drop every proposal, for good.
+#[tokio::test]
+async fn n10_proposal_dropped_on_mode_change() {
+    for trigger in Trigger::ALL {
+        let json = serde_json::json!({
+            "orders": [{ "instrument_id": APPLE, "side": "SELL", "quantity": "5" }],
+            "explanation": "Why."
+        });
+        let app = CoachApp::new(fake([Reply::json(json)]), Money::Real).await;
+        let id = app
+            .service
+            .rebalance()
+            .await
+            .expect("proposal")
+            .id()
+            .to_owned();
+        let now = crate::testing::fake_reads::now();
+        assert!(app.service.chats.proposed_orders(&id, now).is_ok());
+        trigger.fire(&app).await;
+        let dropped = || {
+            let err = app.service.chats.proposed_orders(&id, now);
+            let err = err.expect_err("dropped");
+            assert_eq!(
+                err.message,
+                crate::coach::proposals::MSG_EXPIRED,
+                "{trigger:?}"
+            );
+        };
+        dropped();
+        trigger.undo(&app).await;
+        dropped();
+    }
+}
+
 /// An answer that was already finished when the clear came.
 #[tokio::test]
 async fn a_late_answer_is_never_shown_or_written_back() {

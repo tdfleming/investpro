@@ -35,6 +35,23 @@ fn real_seed() -> TradeSeed {
     test_seed("plan-1", Money::Real, &aapl_draft())
 }
 
+/// The entry of a batch with one trade.
+fn write_trade(
+    db: &Db,
+    seed: &TradeSeed,
+    account_id: Option<i64>,
+    ids: Vec<String>,
+    now: DateTime<Utc>,
+) -> Result<String, AppError> {
+    let ready: Vec<_> = ids
+        .into_iter()
+        .map(|id| (seed.draft.draft_id.clone(), id))
+        .collect();
+    let written = write_trades(db, std::slice::from_ref(seed), account_id, &ready, now)?;
+    assert_eq!(written.len(), 1);
+    Ok(written[0].id.clone())
+}
+
 fn entry(db: &Db, id: &str) -> JournalRow {
     db::get_journal_entry(db, id).expect("get").expect("exists")
 }

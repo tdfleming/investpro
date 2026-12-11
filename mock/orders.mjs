@@ -112,8 +112,9 @@ export function createOrderRoutes(ctx) {
    */
   function findInstrument(ref) {
     if (typeof ref !== "string" || ref === "") return null;
-    const { instruments, optionContracts } = getState();
-    const contract = optionContracts.find((c) => c.id === ref || c.symbol === ref);
+    const state = getState();
+    const instruments = [...state.instruments, ...state.marketInstruments];
+    const contract = state.optionContracts.find((c) => c.id === ref || c.symbol === ref);
     const inst = instruments.find((i) => i.id === ref) ?? instruments.find((i) => i.symbol === ref);
     if (inst) {
       return { ...inst, underlying_instrument_id: contract?.underlying_instrument_id ?? null };

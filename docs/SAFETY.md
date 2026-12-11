@@ -432,8 +432,8 @@ as the S-tests.
 ### 9.1 Mode state and plan limits
 
 As built (N1-03, `src-tauri/src/mode.rs`): mode state, the change side effects and N-8
-below. Paper preview tokens and coach proposals don't exist yet; their drop is added by
-the tasks that build them (N2, N4). Guided limits are N1-04/N3.
+below. The drop of paper preview tokens came with N2 and that of coach proposals with N5-05
+(§9.4). Guided limits are N1-04/N3.
 
 - `ModeState` (IPC.md) = `mode` (`guided` | `pro`) + `money` (`practice` | `real`). Held
   in Rust app state behind a `Mutex` and persisted in SQLite `kv` key `mode_state`
@@ -887,7 +887,9 @@ mode: `gate_starts_guided_and_follows_mode` (`safety/money.rs`),
   `m1_overflowing_exposure_is_an_error_not_a_panic`,
   `m1_overflowing_percentages_are_an_error_not_a_panic`, and `checked.rs`'s own tests.
 - N-10: `n10_coach_order_proposal_blocked_draft_not_added`,
-  `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`.
+  `n10_coach_rebalance_rechecked_at_preview`, `n10_proposal_dropped_on_mode_change`. As built
+  (N5-05): the first two in `commands/rebalance_tests.rs`, the last in
+  `coach/service_tests.rs` (all seven triggers that also end a conversation).
 - Conversion: `guided_dollars_to_whole_shares_rounds_down`,
   `guided_dollars_to_fractional_four_places`, `guided_protected_limit_collar_and_tick`,
   `guided_amount_below_one_share_is_validation`.
@@ -1112,6 +1114,33 @@ a connection error before that is retried at most twice (honouring `retry-after`
   money and account whose reason is `other` and whose tag is empty. The coach itself still can't
   write to the journal (C-3).
 
+**As built (N5-03…N5-06), proposals: `coach/proposals.rs`, `coach/routes/`,
+`commands/rebalance.rs`.**
+- **Kinds.** Rebalance, alert, search and plan draft. There is no order proposal (IPC.md), so
+  the types are `CoachProposal` and `RequestedOrder`, not the five structs of C-4. All of them
+  come from `output_config.format`.
+- **Store.** In memory next to the conversations, under the same lock, at most 20, for 30
+  minutes. A proposal holds the money, mode epoch, account and opt-out count it was made for.
+  These are checked when it is stored, when drafts are made and when they are previewed.
+- **Malformed means all of it.** A number where text belongs, a quantity of 0 or less, an
+  unknown side, an id that ClearStreet doesn't know, more than 50 orders or the same
+  instrument twice → "Unsupported suggestion.". Nothing is repaired.
+- **Money from the sells isn't there yet.** N-3 uses settled cash and takes off earlier buys;
+  it never adds a sell of the same batch. So the buys of a rebalance must fit in the cash the
+  account has now. The prompt says so, and what doesn't fit is "Not added".
+- **Drafts.** Sells first, then buys, in the coach's order. Each goes through
+  `guided_plan_order`'s checks with fresh data, then through the N-rules together with the
+  drafts already kept. Two more reasons to leave one out: "This trade wouldn't bring you closer
+  to your plan." (the mix moves away from the target; trimming a company above its own limit
+  is always allowed) and "This would put {SYM} above your limit of {n}% for one company." (the
+  user may go above it after an acknowledgment, N-5; the coach doesn't suggest it).
+- **Preview.** `preview_batch` and `paper_preview` check everything again, as for any batch.
+- **Journal.** One entry per order, written together after the dialog and before the request.
+  If one can't be written, none is and nothing is sent. Orders refused at preview get none.
+  Each entry then gets its own order's outcome.
+- **Can't show.** The `explanation` is plain text, so amounts that Rust couldn't check (C-5) are
+  not marked in it. The prompts tell the coach to leave numbers to the app.
+
 ### 9.5 Required tests (C-rules)
 
 - C-1: `c1_anthropic_key_not_in_logs` (capture `tracing` during a request: no key, no
@@ -1138,6 +1167,8 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - C-4: `c4_proposal_number_money_field_is_unsupported`, `c4_proposal_unknown_fields_dropped`,
   `c4_proposal_other_account_refused`, `c4_rebalance_over_50_orders_refused`,
   `c4_alert_proposal_uses_save_alert_validation`, `c4_proposals_only_from_structured_output`.
+  As built (N5): `coach/proposals_tests.rs`, `coach/routes/nl_alert.rs` and, for the other
+  account, `commands/rebalance_tests.rs`.
 - C-5: `c5_figure_refs_replaced_from_data`, `c5_unknown_figure_ref_removed`,
   `c5_prose_money_marked_unverified`, `c5_unknown_citation_stripped`. As built (N4-03):
   `coach/answer.rs`; also `c5_invented_whole_numbers_marked_unverified`,

@@ -1673,7 +1673,16 @@ pub fn known_account_ids(db: &Db) -> Result<Vec<i64>, AppError> {
 
 /// Inserts one journal entry (trade or note).
 pub fn insert_journal_entry(db: &Db, row: &JournalRow) -> Result<(), AppError> {
-    db.conn()?.execute(
+    insert_journal_entries(db, std::slice::from_ref(row))
+}
+
+/// All of `rows` or, when one fails, none.
+pub fn insert_journal_entries(db: &Db, rows: &[JournalRow]) -> Result<(), AppError> {
+    db.with_transaction(|tx| rows.iter().try_for_each(|row| insert_journal_row(tx, row)))
+}
+
+fn insert_journal_row(conn: &Connection, row: &JournalRow) -> Result<(), AppError> {
+    conn.execute(
         &format!(
             "INSERT INTO journal_entries ({JOURNAL_COLUMNS})
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,

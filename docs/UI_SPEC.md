@@ -1956,6 +1956,14 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   question", footer spend meter "This month: {spent} of {cap}" (12 px `--muted`; `--live`
   at ≥ 80 %).
 
+**As built (N5, Rust texts of the proposals).** No "SUGGESTED ORDER" card: the coach proposes
+no single orders (IPC.md). `lines` read "SELL 5 AAPL". Strings the spec didn't have:
+"Unsupported suggestion.", "This suggestion has expired. Ask the coach again.", "These orders
+don't match the suggestion. Ask the coach again.", "This trade wouldn't bring you closer to
+your plan.", "This would put {SYM} above your limit of {n}% for one company.", "Couldn't check
+which of your holdings are broad funds. Try again.", "Type what you're looking for.", "Use 500
+characters or fewer.", "Include the price or percent the alert should use, like $180 or 5%.".
+
 **As built (N4-04, without proposal cards, N5):** `src/features/coach/` (`CoachDock`,
 `CoachPanel`, `coachStore.ts`, `queries.ts`, `copy.ts`) in `src/features/omni/DockFrame.tsx`,
 which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.

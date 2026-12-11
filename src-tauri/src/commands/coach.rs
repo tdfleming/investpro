@@ -12,6 +12,7 @@ use crate::coach::answer::CoachAnswer;
 use crate::coach::consent::{CoachConsent, consent_text};
 use crate::coach::context::CoachScreenContext;
 use crate::coach::gate::CoachStatus;
+use crate::coach::proposals::CoachProposal;
 use crate::coach::routes::ask::{AskRequest, AskStarted};
 use crate::coach::routes::daily_brief::DailyBrief;
 use crate::coach::routes::pretrade::PretradeReview;
@@ -160,6 +161,35 @@ pub async fn coach_daily_brief(
         .coach_answers
         .daily_brief(refresh.unwrap_or(false))
         .await
+}
+
+/// Never searches: the user runs the filters.
+#[tauri::command]
+pub async fn coach_nl_screener(
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<CoachProposal, AppError> {
+    state.coach_answers.nl_screener(text).await
+}
+
+/// Never saves: the user saves the alert.
+#[tauri::command]
+pub async fn coach_nl_alert(
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<CoachProposal, AppError> {
+    state.coach_answers.nl_alert(text).await
+}
+
+#[tauri::command]
+pub async fn coach_rebalance(state: State<'_, AppState>) -> Result<CoachProposal, AppError> {
+    state.coach_answers.rebalance().await
+}
+
+/// Works without the coach: then it is the rules-based template.
+#[tauri::command]
+pub async fn coach_plan_draft(state: State<'_, AppState>) -> Result<CoachProposal, AppError> {
+    state.coach_answers.plan_draft().await
 }
 
 /// Local only: nothing is sent anywhere.

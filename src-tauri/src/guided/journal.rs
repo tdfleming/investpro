@@ -183,6 +183,29 @@ impl TradeSeed {
     }
 }
 
+/// [`TradeSeed::check_drafts`] for a whole batch: `drafts` must be exactly the seeds'
+/// drafts, in the same order. A Guided trade has one; a coach rebalance one per order.
+pub fn check_batch_drafts(
+    seeds: &[TradeSeed],
+    money: Money,
+    drafts: &[OrderDraft],
+) -> Result<(), AppError> {
+    if seeds.is_empty() || seeds.len() != drafts.len() {
+        return Err(AppError::blocked(MSG_PLAN_MISMATCH));
+    }
+    seeds
+        .iter()
+        .zip(drafts)
+        .try_for_each(|(s, d)| s.check_drafts(money, std::slice::from_ref(d)))
+}
+
+/// A trade entry written for a batch, and the client ids of the orders it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenTrade {
+    pub id: String,
+    pub client_order_ids: Vec<String>,
+}
+
 fn side_text(side: Side) -> Result<&'static str, AppError> {
     match side {
         Side::Buy => Ok("BUY"),
@@ -206,19 +229,40 @@ fn money_db(m: Money) -> JournalMoney {
     }
 }
 
-/// Writes one trade entry for a confirmed Guided submit, **before** its request, and
-/// returns its id. The caller treats a failure like a failed audit row: nothing is sent.
-pub fn write_trade(
+/// Writes the trade entries of a confirmed Guided submit, **before** its request: one per
+/// seed, with the orders of its draft. `ready` is (draft id, client order id) of every order
+/// about to be sent; a seed without one was rejected at preview and gets no entry. All
+/// entries are written or none, and the caller treats a failure like a failed audit row:
+/// nothing is sent.
+pub fn write_trades(
     db: &Db,
-    seed: &TradeSeed,
+    seeds: &[TradeSeed],
     account_id: Option<i64>,
-    client_order_ids: Vec<String>,
+    ready: &[(String, String)],
     now: DateTime<Utc>,
-) -> Result<String, AppError> {
-    let row = seed.trade_row(account_id, client_order_ids, now)?;
-    db::insert_journal_entry(db, &row)?;
-    tracing::info!(entry = %row.id, plan = %seed.plan_id, "journal trade entry written");
-    Ok(row.id)
+) -> Result<Vec<WrittenTrade>, AppError> {
+    let mut rows = Vec::with_capacity(seeds.len());
+    for seed in seeds {
+        let ids: Vec<String> = ready
+            .iter()
+            .filter(|(draft, _)| *draft == seed.draft.draft_id)
+            .map(|(_, client)| client.clone())
+            .collect();
+        if !ids.is_empty() {
+            rows.push(seed.trade_row(account_id, ids, now)?);
+        }
+    }
+    db::insert_journal_entries(db, &rows)?;
+    for row in &rows {
+        tracing::info!(entry = %row.id, "journal trade entry written");
+    }
+    Ok(rows
+        .into_iter()
+        .map(|r| WrittenTrade {
+            id: r.id,
+            client_order_ids: r.client_order_ids,
+        })
+        .collect())
 }
 
 /// A sent trade whose reason is "other" and that has a note (N5-06).

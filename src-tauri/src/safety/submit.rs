@@ -39,7 +39,7 @@ use crate::clearstreet::models::{OrderType, Side};
 use crate::clearstreet::{ClearStreetApi, Envelope};
 use crate::db::{self, AuditAction, Db, UnknownOrder, UnknownState};
 use crate::error::{AppError, ErrorKind};
-use crate::guided::journal::{self, TradeReason};
+use crate::guided::journal::{self, TradeReason, WrittenTrade};
 use crate::guided::rules::{ACK_CONFIRM_LABEL, ACK_SAFE_LABEL, ACK_TITLE};
 use crate::orders::summary::fmt_money;
 use crate::safety::audit;
@@ -437,17 +437,17 @@ async fn settle_pending(db: &Arc<Db>, known: Vec<String>, unknown: Vec<String>) 
     })
 }
 
-/// A journal entry was written but the request never left the app: `not_sent` (logged).
-async fn journal_not_sent(db: &Arc<Db>, entry: Option<&str>) {
-    let Some(id) = entry.map(str::to_owned) else {
-        return;
-    };
-    let db = db.clone();
-    let done =
-        tokio::task::spawn_blocking(move || journal::mark_not_sent(&db, &id, chrono::Utc::now()))
-            .await;
-    if !matches!(done, Ok(Ok(_))) {
-        tracing::error!("couldn't mark the journal entry not sent");
+/// Journal entries were written but the request never left the app: `not_sent` (logged).
+async fn journal_not_sent(db: &Arc<Db>, entries: &[WrittenTrade]) {
+    for entry in entries {
+        let (db, id) = (db.clone(), entry.id.clone());
+        let done = tokio::task::spawn_blocking(move || {
+            journal::mark_not_sent(&db, &id, chrono::Utc::now())
+        })
+        .await;
+        if !matches!(done, Ok(Ok(_))) {
+            tracing::error!("couldn't mark the journal entry not sent");
+        }
     }
 }
 
@@ -476,7 +476,7 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
         return Err(AppError::blocked(MSG_NOTHING_READY));
     }
     // 4. S-4: native dialog, raised from Rust on a blocking thread.
-    let guided_reason = batch.journal.as_ref().map(|j| j.reason);
+    let guided_reason = batch.journal.first().map(|j| j.reason);
     let copy = match submit_dialog_copy_guided(deps.account, &ready, guided_reason) {
         Ok(copy) => copy,
         Err(e) => {
@@ -584,21 +584,23 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     // 5. Single use; then the audit row before anything is sent (S-16).
     let batch = deps.previews.consume(token, account_id)?;
     let ready = batch.ready_orders();
-    // N3-04: the Guided trade's journal entry, after the dialog and before anything is
-    // sent. If it can't be written, nothing is sent (like the audit row).
-    let entry = match &batch.journal {
-        Some(seed) => {
-            let (db, seed, ids) = (deps.db.clone(), seed.clone(), ids.clone());
-            let now = chrono::Utc::now();
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    journal::write_trade(&db, &seed, Some(account_id), ids, now)
-                })
-                .await
-                .map_err(AppError::from)??,
-            )
-        }
-        None => None,
+    // N3-04: the Guided trade's journal entry (a coach rebalance: one per order), after the
+    // dialog and before anything is sent. If it can't be written, nothing is sent (like the
+    // audit row).
+    let entries = if batch.journal.is_empty() {
+        vec![]
+    } else {
+        let (db, seeds) = (deps.db.clone(), batch.journal.clone());
+        let ready: Vec<(String, String)> = ready
+            .iter()
+            .map(|o| (o.draft_id.clone(), o.client_order_id.clone()))
+            .collect();
+        let now = chrono::Utc::now();
+        tokio::task::spawn_blocking(move || {
+            journal::write_trades(&db, &seeds, Some(account_id), &ready, now)
+        })
+        .await
+        .map_err(AppError::from)??
     };
     let started = match audit::start(
         &deps.db,
@@ -614,7 +616,7 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     {
         Ok(id) => id,
         Err(e) => {
-            journal_not_sent(&deps.db, entry.as_deref()).await;
+            journal_not_sent(&deps.db, &entries).await;
             return Err(e);
         }
     };
@@ -623,7 +625,7 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     // sent (like the audit row).
     if let Err(e) = write_pending(&deps.db, pending_rows(account_id, &ready)).await {
         tracing::error!(error = %e.message, "couldn't record orders before sending; nothing sent");
-        journal_not_sent(&deps.db, entry.as_deref()).await;
+        journal_not_sent(&deps.db, &entries).await;
         audit::finish(
             &deps.db,
             started,
@@ -656,10 +658,13 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     // 7. Map, reconcile unknowns, audit.
     let result = map_response(&ready, response);
     // The journal follows the result before reconciliation can start (N3-04).
-    if let Some(id) = entry {
-        let outcome = journal::real_outcome(result.accepted.len(), result.unknown.len());
-        let brokers: Vec<String> = result.accepted.iter().map(|a| a.order_id.clone()).collect();
-        let db = deps.db.clone();
+    for entry in entries {
+        let mine = |id: &String| entry.client_order_ids.contains(id);
+        let accepted = result.accepted.iter().filter(|a| mine(&a.client_order_id));
+        let brokers: Vec<String> = accepted.map(|a| a.order_id.clone()).collect();
+        let unknown = result.unknown.iter().filter(|u| mine(&u.client_order_id));
+        let outcome = journal::real_outcome(brokers.len(), unknown.count());
+        let (db, id) = (deps.db.clone(), entry.id.clone());
         let done = tokio::task::spawn_blocking(move || {
             journal::record_real_result(&db, &id, outcome, &brokers, chrono::Utc::now())
         })
@@ -2044,7 +2049,7 @@ mod tests {
             .preview_seeded(std::slice::from_ref(&d), seed_for(&d))
             .await
             .expect("preview");
-        assert!(peek(&h, &res.token).journal.is_none(), "ignored in Pro");
+        assert!(peek(&h, &res.token).journal.is_empty(), "ignored in Pro");
         let dialog = Arc::new(FakeDialog::answers([true]));
         h.submit(dialog.clone(), &res.token).await.expect("sent");
         assert!(h.journal().is_empty());

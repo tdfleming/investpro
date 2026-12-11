@@ -353,6 +353,10 @@ impl GuidedPlanner {
         Ok(seed)
     }
 
+    pub(super) fn calendar(&self) -> &TradingCalendar {
+        &self.calendar
+    }
+
     fn reads(&self) -> MutexGuard<'_, ReadCache> {
         self.reads.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -468,7 +472,11 @@ impl GuidedPlanner {
     }
 
     /// Today and the trading days before it, [`facts::DAY_TRADE_WINDOW`] in all.
-    async fn day_trade_window(&self, api: &dyn ClearStreetApi, today: NaiveDate) -> Vec<NaiveDate> {
+    pub(super) async fn day_trade_window(
+        &self,
+        api: &dyn ClearStreetApi,
+        today: NaiveDate,
+    ) -> Vec<NaiveDate> {
         let mut days = vec![today];
         for step in 1..=MAX_CALENDAR_STEPS {
             if days.len() >= facts::DAY_TRADE_WINDOW {
@@ -1084,33 +1092,24 @@ pub struct PlanDeps<'a> {
     pub now: DateTime<Utc>,
 }
 
-/// `guided_plan_order`: Guided mode only. Reads (GET only) the instrument, a fresh
-/// snapshot, the holdings (real or practice), events, executions and the calendar, then
-/// converts and computes the facts, stores the plan for 10 minutes and returns it.
-/// Sends nothing; previews nothing.
-pub async fn plan_order(
-    deps: &PlanDeps<'_>,
-    req: &GuidedOrderRequest,
-) -> Result<GuidedOrderPlan, AppError> {
-    let (mode, money) = deps.mode;
-    if mode != Mode::Guided {
-        return Err(AppError::blocked(GUIDED_ONLY_MESSAGE));
-    }
-    let checked_req = check_request(req)?;
-    let api = deps.api.as_ref();
-    let now = deps.now;
-
-    let portfolio = match money {
+/// The holdings a plan or a rebalance is about, read now.
+pub(super) async fn portfolio_of(deps: &PlanDeps<'_>) -> Result<PlanPortfolio, AppError> {
+    match deps.mode.1 {
         Money::Real => {
             let account = deps.account.ok_or_else(AppError::not_connected)?;
-            real_portfolio(api, deps.planner, account, now).await?
+            real_portfolio(deps.api.as_ref(), deps.planner, account, deps.now).await
         }
-        Money::Practice => practice(deps.db, deps.api.clone(), now).await?,
-    };
-    let instrument = fetch_instrument(api, &req.instrument_id).await?;
-    // The instrument, plus every open BUY priced at the last price (a MARKET order or one
-    // without a limit price), as `check_batch` does.
-    let mut ids = vec![instrument.id.clone()];
+        Money::Practice => practice(deps.db, deps.api.clone(), deps.now).await,
+    }
+}
+
+/// Fresh snapshots of `ids`, plus every open BUY priced at the last price (a MARKET order or
+/// one without a limit price), as `check_batch` does.
+pub(super) async fn snapshots_for(
+    api: &dyn ClearStreetApi,
+    portfolio: &PlanPortfolio,
+    mut ids: Vec<String>,
+) -> Result<Vec<MarketDataSnapshot>, AppError> {
     ids.extend(
         portfolio
             .open_buys
@@ -1130,7 +1129,28 @@ pub async fn plan_order(
     );
     ids.sort();
     ids.dedup();
-    let snapshots = fetch_snapshots(api, &ids).await?;
+    fetch_snapshots(api, &ids).await
+}
+
+/// `guided_plan_order`: Guided mode only. Reads (GET only) the instrument, a fresh
+/// snapshot, the holdings (real or practice), events, executions and the calendar, then
+/// converts and computes the facts, stores the plan for 10 minutes and returns it.
+/// Sends nothing; previews nothing.
+pub async fn plan_order(
+    deps: &PlanDeps<'_>,
+    req: &GuidedOrderRequest,
+) -> Result<GuidedOrderPlan, AppError> {
+    let (mode, money) = deps.mode;
+    if mode != Mode::Guided {
+        return Err(AppError::blocked(GUIDED_ONLY_MESSAGE));
+    }
+    let checked_req = check_request(req)?;
+    let api = deps.api.as_ref();
+    let now = deps.now;
+
+    let portfolio = portfolio_of(deps).await?;
+    let instrument = fetch_instrument(api, &req.instrument_id).await?;
+    let snapshots = snapshots_for(api, &portfolio, vec![instrument.id.clone()]).await?;
 
     let db = deps.db.clone();
     let accepted = tokio::task::spawn_blocking(move || plan::get_plans(&db))

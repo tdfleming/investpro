@@ -309,8 +309,9 @@ pub struct PaperBatch {
     /// your plan's limit?" acknowledgment (N-5) `paper_submit` enforces.
     pub guided: GuidedCheck,
     /// The Guided plan's journal part (`guidedPlanId`, N3-04): `paper_submit` writes the
-    /// trade entry from it after the dialogs, before placing the orders.
-    pub journal: Option<TradeSeed>,
+    /// trade entries from it after the dialogs, before placing the orders. One for a Guided
+    /// trade, one per draft for a coach rebalance (N5-05), else empty.
+    pub journal: Vec<TradeSeed>,
 }
 
 impl PaperBatch {
@@ -1378,10 +1379,11 @@ impl PaperEngine {
     pub async fn preview_checked(
         &self,
         drafts: &[OrderDraft],
-        journal: Option<TradeSeed>,
+        journal: impl IntoIterator<Item = TradeSeed>,
         unchanged: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Arc<PaperBatch>, AppError> {
-        let guided_plan_id = journal.as_ref().map(|j| j.plan_id.clone());
+        let journal: Vec<TradeSeed> = journal.into_iter().collect();
+        let guided_plan_id = journal.first().map(|j| j.plan_id.clone());
         // Before any await: a reset or mode change from here on refuses the store.
         let epoch = self.token_epoch.load(Ordering::SeqCst);
         let now = self.now();

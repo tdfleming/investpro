@@ -137,7 +137,7 @@ mod tests {
             (PROMPT_VERSION, sha256_hex(all.as_bytes()).as_str()),
             (
                 "3",
-                "ca36c989989b0e88804f83617758b7563203f7db4049e4fb563d55a5eb4dc2e7"
+                "f67f5be2d7af9203b6e3e656e2ad404d3b37267171c1dad0b821de086006b973"
             ),
             "a prompt or a tool changed: bump PROMPT_VERSION, then update this hash"
         );

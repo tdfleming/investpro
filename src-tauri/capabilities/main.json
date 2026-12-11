@@ -132,6 +132,11 @@
     "allow-coach-company-summary",
     "allow-coach-pretrade-review",
     "allow-coach-daily-brief",
-    "allow-coach-feedback"
+    "allow-coach-feedback",
+    "allow-coach-nl-screener",
+    "allow-coach-nl-alert",
+    "allow-coach-rebalance",
+    "allow-coach-proposal-to-drafts",
+    "allow-coach-plan-draft"
   ]
 }

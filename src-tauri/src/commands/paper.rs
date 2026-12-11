@@ -28,6 +28,7 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::commands::coach::tag_reasons_later;
+use crate::commands::rebalance::journal_seeds;
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
 use crate::guided::journal::{self, TradeSeed};
@@ -148,7 +149,7 @@ pub async fn preview(
     engine: &PaperEngine,
     mode: ModeStamp<'_>,
     drafts: &[OrderDraft],
-    journal: Option<TradeSeed>,
+    journal: impl IntoIterator<Item = TradeSeed>,
 ) -> Result<PreviewResult, AppError> {
     let before = mode();
     require_practice(&|| before.0)?;
@@ -205,13 +206,18 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
         return Err(e);
     }
     let batch = deps.engine.consume(token)?;
-    // N3-04: the Guided trade's journal entry, after the dialogs and before anything is
-    // placed. If it can't be written, nothing is placed (like the real gate's audit row).
-    if let Some(seed) = batch.journal.clone() {
-        let ids: Vec<String> = batch.ready_orders().iter().map(|o| o.id.clone()).collect();
-        let db = deps.db.clone();
+    // N3-04: the Guided trade's journal entry (a coach rebalance: one per order), after the
+    // dialogs and before anything is placed. If it can't be written, nothing is placed (like
+    // the real gate's audit row).
+    if !batch.journal.is_empty() {
+        let (db, seeds) = (deps.db.clone(), batch.journal.clone());
+        let ready: Vec<(String, String)> = batch
+            .ready_orders()
+            .iter()
+            .map(|o| (o.draft_id.clone(), o.id.clone()))
+            .collect();
         let now = chrono::Utc::now();
-        tokio::task::spawn_blocking(move || journal::write_trade(&db, &seed, None, ids, now))
+        tokio::task::spawn_blocking(move || journal::write_trades(&db, &seeds, None, &ready, now))
             .await
             .map_err(AppError::from)??;
     }
@@ -357,11 +363,18 @@ pub async fn paper_preview(
     require_practice(&money_of(&state))?;
     let journal = guided_plan_id
         .map(|id| {
-            state
-                .guided_plans
-                .seed_for(&id, Money::Practice, None, &drafts, chrono::Utc::now())
+            journal_seeds(
+                &state.guided_plans,
+                &state.coach_answers.chats,
+                &id,
+                Money::Practice,
+                None,
+                &drafts,
+                chrono::Utc::now(),
+            )
         })
-        .transpose()?;
+        .transpose()?
+        .unwrap_or_default();
     preview(&state.paper, &mode, &drafts, journal).await
 }
 

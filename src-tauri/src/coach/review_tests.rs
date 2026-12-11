@@ -393,8 +393,11 @@ async fn the_answer_goes_to_the_journal_and_a_submit_never_waits_for_it() {
     let task = start_review(&app, &plan);
     anthropic.started.notified().await;
     let summary_of = |order: &str| {
-        let id = journal::write_trade(&app.db, &seed, Some(ACCOUNT), vec![order.into()], now());
-        let row = db::get_journal_entry(&app.db, &id.expect("written")).expect("get");
+        let ready = [(seed.draft.draft_id.clone(), order.to_owned())];
+        let seeds = std::slice::from_ref(&seed);
+        let written = journal::write_trades(&app.db, seeds, Some(ACCOUNT), &ready, now());
+        let id = &written.expect("written")[0].id;
+        let row = db::get_journal_entry(&app.db, id).expect("get");
         let entry = journal::JournalEntry::of(row.expect("row")).expect("entry");
         entry.coach_summary
     };
