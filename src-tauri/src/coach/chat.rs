@@ -117,14 +117,14 @@ struct Conversation {
 struct Running {
     cancel: Cancel,
     conversation_id: Option<String>,
-    /// Started by [`Chats::start_stream`].
-    stream: Option<(CoachRoute, Ticket)>,
+    /// Started by [`Chats::start_stream`], with what it is about.
+    stream: Option<(CoachRoute, Ticket, String)>,
 }
 
 /// [`Chats::start_stream`].
 pub enum StreamStart {
     New(Run),
-    /// The same route already runs for the same money and account: its request id.
+    /// The same route already runs for the same money, account and input: its request id.
     Running(String),
 }
 
@@ -278,17 +278,19 @@ impl Chats {
     }
 
     /// Starts a request without a conversation whose answer goes out as events. While one for
-    /// this route is running, no second one starts.
+    /// this route and `input` (the month of a review; `""` for the brief) is running, no
+    /// second one starts.
     pub fn start_stream(
         self: &Arc<Self>,
         ticket: Ticket,
         route: CoachRoute,
+        input: &str,
     ) -> Result<StreamStart, AppError> {
         let mut state = self.lock();
         if !self.is_current(&state, &ticket) {
             return Err(CoachError::Cancelled.into());
         }
-        let stream = Some((route, ticket));
+        let stream = Some((route, ticket, input.to_owned()));
         let mut running = state.running.iter();
         if let Some((id, _)) = running.find(|(_, r)| r.stream == stream && !r.cancel.is_cancelled())
         {
@@ -313,7 +315,7 @@ impl Chats {
         state: &mut State,
         ticket: Ticket,
         ask: Option<(String, String)>,
-        stream: Option<(CoachRoute, Ticket)>,
+        stream: Option<(CoachRoute, Ticket, String)>,
     ) -> Run {
         let request_id = Uuid::now_v7().to_string();
         let cancel = Cancel::new();

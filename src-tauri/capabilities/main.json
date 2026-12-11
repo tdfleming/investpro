@@ -136,6 +136,8 @@
     "allow-coach-company-summary",
     "allow-coach-pretrade-review",
     "allow-coach-daily-brief",
+    "allow-coach-monthly-review",
+    "allow-coach-thesis-revisit",
     "allow-coach-feedback",
     "allow-coach-nl-screener",
     "allow-coach-nl-alert",

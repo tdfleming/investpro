@@ -841,6 +841,8 @@ pub fn run() {
             commands::coach::coach_company_summary,
             commands::coach::coach_pretrade_review,
             commands::coach::coach_daily_brief,
+            commands::coach::coach_monthly_review,
+            commands::coach::coach_thesis_revisit,
             commands::coach::coach_nl_screener,
             commands::coach::coach_nl_alert,
             commands::coach::coach_rebalance,

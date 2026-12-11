@@ -1494,6 +1494,36 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
   The UI shows "Revisit why you bought it" on Guided Holdings rows with a journal buy when the
   day move is at least 5% either way, the gain or loss on the position is at least 20%, or
   earnings are within 7 days (when the screen already has the date).
+
+**As built (N6-02), Rust:** `coach/routes/{monthly_review,thesis_revisit}.rs`, `coach/service.rs`.
+- Both check in the N4 order: coach on (`blocked`), input, connected (`not_connected`), then the
+  journal.
+- `coach_monthly_review`: the result has the brief's shape. `month` errors are `validation`
+  `details.month`: not "YYYY-MM" → "Use a month like 2026-12."; this New York month or later →
+  "You can review a month once it has ended."; no journal entry of the current money (and, for
+  real money, account) up to the month's end → "There's nothing in your journal from that
+  month.". A finished month after the first entry may be empty: it is reviewed (the counts are
+  zero). Errors after that (the cap included) are the final event, like the brief. A second call
+  for the **same month** while its review runs (with or without `refresh`) returns that
+  `requestId`; another month starts its own request. The stored review is kept 365 days, keyed by
+  month, money, account, plan version, prompt version and model; it is served at the cap.
+- Sent: the month's journal entries (up to 60, oldest first: date, symbol, buy/sell/note, reason
+  label, outcome, the user's words in `<untrusted_data source="journal">`; never price, quantity
+  or amount), "Habits the app counted" (figures `habit:<key>` and `habit:reason:<reason>`: trades,
+  buys, sells, notes, not sent, sells on down days of sells with the day's move known, buys on up
+  days of buys with it known, trades over a plan limit (`over_limit`/`core_over_target` in the
+  stored checks), trades with any warning, trades without the user's own words, days with a
+  trade, most trades on one day, trades per reason), and with real money the portfolio value at
+  the start and end of the month (read when the request starts; left out if ClearStreet has no
+  day of it). A day is down or up from the stored `panic_sell`/`chasing` check, else from
+  `priceAtTime` against the last recorded close before that New York day; otherwise unknown.
+  Tools: `get_journal`, `get_holdings`, `get_portfolio_history`, `get_plan`.
+- `coach_thesis_revisit`: a "journal buy" is any entry with `kind: 'trade'` and side BUY for the
+  instrument in the current money (real money: this account or none), whatever its outcome. The
+  newest 10 are sent ("Why you bought it": date, reason label, outcome, the user's words
+  wrapped). A bad id → `validation` `details.instrumentId` "That isn't a valid instrument id.".
+  Over the cap → `blocked` with C-10's text. Not stored: each call sends again.
+
 **As built (N5-01, N5-02, N5-06 tagging), Rust:** `coach/routes/{pretrade,daily_brief,reason_tag}.rs`.
 - `coach_pretrade_review` rejects with the journal's texts: plan gone or expired, plan for the
   other kind of money, or (real money) for another account; and "Guided trades are only

@@ -1906,6 +1906,9 @@ a gate). States: skeleton rows; `ErrorState` + Retry inside the card.
   `coach_monthly_review` (streamed). Tone rule: learning, never a grade (§10.13).
 - Holding rows with big moves or earnings show "Revisit why you bought it" →
   `coach_thesis_revisit`.
+  As built (N6-02, Rust strings): "You can review a month once it has ended." and "There's
+  nothing in your journal from that month." (`details.month`); the revisit's "There's no
+  reason saved for this one yet." is IPC's.
 - Empty: "No trades yet. Your reasons will show up here after your first trade."
 
 **As built (N3-05, without the coach parts):** `src/features/journal/` (`JournalPage`,

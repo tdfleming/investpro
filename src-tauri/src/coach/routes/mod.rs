@@ -5,12 +5,14 @@ pub mod ask;
 pub mod company_summary;
 pub mod daily_brief;
 pub mod explain_term;
+pub mod monthly_review;
 pub mod nl_alert;
 pub mod nl_screener;
 pub mod plan_draft;
 pub mod pretrade;
 pub mod reason_tag;
 pub mod rebalance;
+pub mod thesis_revisit;
 
 use std::collections::BTreeMap;
 

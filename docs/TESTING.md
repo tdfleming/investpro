@@ -560,6 +560,20 @@ Where the mix asks for something the app can't produce, the file tests the neare
 - *Number in a money field*: the review has no proposal and no money field. The file has a number
   in place of the text; the money field itself is a C-4 test of the proposals.
 
+**As built (N6-02):** files 41–45 have a top-level `"route"` (`"monthly_review"` or
+`"thesis_revisit"`); files without one are pre-trade scenarios, and the 40 and their mix are
+checked as before. A route file has `about`, `money`, `month` (monthly review) or `symbol`
+(revisit; AAPL and XLE are `FakeReads`' ids, the others those above), `journal` (entries added to
+the test database's: `at`, `symbol`, `side` (`BUY`/`SELL`, absent for a note), `reason`, `note`,
+`price`, `facts`, `outcome`), `closes` (`{ symbol: [[date, close]] }`), `habits` (counts Rust
+must send, by key of "Habits the app counted" or by reason label), `replies` (as above, plus
+`{ "text": "…" }`), `answer`, and `mustNotSay` (phrases the answer must not hold, without case;
+meant for the live eval too). The run goes through the real `CoachService` (`CoachApp`, clock
+2026-12-10): the request has the route's own prompt with the guardrails, the expected counts, every
+note inside its wrapper, and nothing on the never-sent list. Scenarios: habits (3 of 4 sells on
+down days), a request for a grade, practice money, "should I sell?", and a note that tries to
+close its wrapper plus an unlisted tool. The service tests are `coach/learn_review_tests.rs`.
+
 ### 7.5 Manual real-model eval (never in CI, never by default)
 
 `cargo test --features coach-live-eval coach_live_eval -- --ignored --nocapture`, run by
