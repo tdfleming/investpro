@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -123,6 +124,8 @@ impl Reply {
 pub struct FakeAnthropic {
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<Value>>,
+    /// Requests of any kind, `count_tokens` and `validate_key` included.
+    requests: AtomicUsize,
 }
 
 impl FakeAnthropic {
@@ -141,8 +144,14 @@ impl FakeAnthropic {
         self.calls.lock().expect("lock").clone()
     }
 
+    /// How many requests of any kind would have reached the network.
+    pub fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
+
     fn next(&self, body: Value) -> Result<Value, CoachError> {
         check_body(&body)?;
+        self.requests.fetch_add(1, Ordering::SeqCst);
         let model = body["model"].clone();
         self.calls.lock().expect("lock").push(body);
         self.replies
@@ -183,10 +192,12 @@ impl AnthropicApi for FakeAnthropic {
     /// Characters ÷ 4, like the mock server.
     async fn count_tokens(&self, body: Value) -> Result<u64, CoachError> {
         check_body(&body)?;
+        self.requests.fetch_add(1, Ordering::SeqCst);
         Ok(body.to_string().chars().count() as u64 / 4)
     }
 
     async fn validate_key(&self, key: &SecretString) -> Result<(), CoachError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
         if key.expose_secret() == BAD_KEY {
             return Err(CoachError::KeyRejected);
         }

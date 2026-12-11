@@ -1615,3 +1615,64 @@ export type JournalPage = { items: JournalEntry[]; nextPageToken?: string };
 export type JournalNewNote = { money: Money; instrumentId?: string; note: string };
 /** `journal_update`: only the user's own text; any other field is refused. */
 export type JournalPatch = { outcomeNote?: string; note?: string };
+
+// --- Novice redesign: coach (IPC.md `commands/coach.rs`, N4-02) ---
+
+export type CoachModel = "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5";
+export type CoachEffort = "low" | "medium" | "high" | "xhigh" | "max";
+export type CoachRoute =
+  | "explain_term"
+  | "ask"
+  | "company_summary"
+  | "pretrade_review"
+  | "daily_brief"
+  | "monthly_review"
+  | "nl_screener"
+  | "nl_alert"
+  | "rebalance"
+  | "plan_draft"
+  | "trade_reason_tag"
+  | "thesis_revisit";
+
+/** IPC.md `CoachStatus`. Never holds any part of the key. */
+export type CoachStatus = {
+  /** Consent to the current text, a key, and not opted out. */
+  enabled: boolean;
+  consentedVersion: number | null;
+  currentConsentVersion: number;
+  keySet: boolean;
+  optedOut: boolean;
+  /** Local calendar month, "2026-12". */
+  month: string;
+  /** USD, rounded up to a cent. */
+  spent: string;
+  cap: string;
+  capReached: boolean;
+  build: "mock" | "prod";
+};
+/** What the consent screen lists (UI_SPEC §10.10). `detail` is "" when there is none. */
+export type CoachConsent = {
+  version: number;
+  sent: { item: string; detail: string }[];
+  neverSent: string[];
+  provider: string;
+  retentionNote: string;
+};
+export type CoachRouteSettings = { model: CoachModel; effort: CoachEffort };
+export type CoachSettings = {
+  /** "1.00" to "100.00" */
+  monthlyCap: string;
+  routes: Record<CoachRoute, CoachRouteSettings>;
+};
+/** `coach_update_settings`: only the routes given change. */
+export type CoachSettingsPatch = {
+  monthlyCap?: string;
+  routes?: Partial<Record<CoachRoute, CoachRouteSettings>>;
+};
+export type CoachUsage = {
+  month: string;
+  spent: string;
+  cap: string;
+  requests: number;
+  byRoute: { route: CoachRoute; requests: number; spent: string }[];
+};

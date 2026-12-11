@@ -139,6 +139,7 @@ impl AnthropicClient {
         build: impl Fn() -> Result<RequestBuilder, CoachError>,
     ) -> Result<Response, CoachError> {
         let mut attempt = 0;
+        let mut dropped = false;
         loop {
             let request = build()?;
             let (err, retry_after) = match tokio::time::timeout(limit, send_once(path, request))
@@ -147,6 +148,12 @@ impl AnthropicClient {
             {
                 Ok(response) => return Ok(response),
                 Err(failure) => failure,
+            };
+            // An earlier attempt may have been billed: don't end on "nothing was sent".
+            dropped |= err == CoachError::Dropped;
+            let err = match err {
+                CoachError::Network if dropped => CoachError::Dropped,
+                err => err,
             };
             let wait = retry_after.unwrap_or_else(|| self.backoff(attempt));
             if attempt >= MAX_RETRIES || !err.is_retryable() || wait > MAX_RETRY_AFTER {
@@ -227,7 +234,12 @@ async fn send_once(
     let response = request.send().await.map_err(|e| {
         // The error text holds the URL and the cause, never a header or the body.
         tracing::warn!(path, error = %e, "coach request failed");
-        (CoachError::Network, None)
+        let err = if e.is_connect() {
+            CoachError::Network
+        } else {
+            CoachError::Dropped
+        };
+        (err, None)
     })?;
     let status = response.status();
     if status.is_success() {
@@ -684,8 +696,20 @@ mod tests {
         let r = client_at(&url)
             .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
             .await;
-        assert_eq!(r.expect_err("dropped"), CoachError::Network);
+        assert_eq!(r.expect_err("dropped"), CoachError::Dropped);
         assert_eq!(hits.load(Ordering::SeqCst), 3);
+    }
+
+    /// Nothing listens there: the request never went out, so it can't have been billed.
+    #[tokio::test]
+    async fn a_refused_connection_is_network_not_dropped() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        drop(listener);
+        let r = client_at(&url)
+            .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
+            .await;
+        assert_eq!(r.expect_err("refused"), CoachError::Network);
     }
 
     #[tokio::test]

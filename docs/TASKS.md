@@ -923,6 +923,9 @@ rule 8; TESTING.md §7).
   (per-route model/effort, cap), usage rows and the meter work; cost is Decimal from
   `usage` incl. cache tokens and `usage.iterations`; the C-10 tests and C-1 storage tests
   pass.
+- **As built**: SAFETY §9.4 "As built (N4-02)" and §9.5, IPC "As built (N4-02)", DB_SCHEMA
+  `0006`. Also `coach/{gate,key}.rs`: N4-03 to N4-05 send only through `CoachGate::messages`
+  / `messages_stream`. TypeScript types and `ipc.ts` wrappers are in; no screens.
 
 #### N4-03 Tools, context, prompts and answer processing
 - **Depends on**: N4-01, N2-01

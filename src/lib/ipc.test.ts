@@ -574,3 +574,36 @@ describe("journal wrappers (N3-04)", () => {
     ]);
   });
 });
+
+describe("coach wrappers (N4-02)", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("use the IPC.md command names and camelCase arguments", async () => {
+    invoke.mockResolvedValue({});
+    const ask = { model: "claude-sonnet-5-5", effort: "low" } as const;
+    await ipc.coachStatus();
+    await ipc.coachConsentText();
+    await ipc.coachConsentAccept(1);
+    await ipc.coachOptOut();
+    await ipc.coachSetKey("test-key");
+    await ipc.coachSetKey("test-key", "long passphrase");
+    await ipc.coachForgetKey();
+    await ipc.coachGetSettings();
+    await ipc.coachUpdateSettings({ monthlyCap: "25.00", routes: { ask } });
+    await ipc.coachUsage();
+    await ipc.coachUsage("2026-11");
+    expect(invoke.mock.calls).toEqual([
+      ["coach_status"],
+      ["coach_consent_text"],
+      ["coach_consent_accept", { version: 1 }],
+      ["coach_opt_out"],
+      ["coach_set_key", { key: "test-key", passphrase: undefined }],
+      ["coach_set_key", { key: "test-key", passphrase: "long passphrase" }],
+      ["coach_forget_key"],
+      ["coach_get_settings"],
+      ["coach_update_settings", { patch: { monthlyCap: "25.00", routes: { ask } } }],
+      ["coach_usage", { month: undefined }],
+      ["coach_usage", { month: "2026-11" }],
+    ]);
+  });
+});

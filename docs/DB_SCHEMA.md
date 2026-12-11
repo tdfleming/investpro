@@ -148,7 +148,7 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
 
 ## Novice redesign migrations (N-phases)
 
-**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006`–`0007` planned.** Each file
+**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006` as built (N4-02, `user_version` = 6); `0007` planned.** Each file
 lands with the phase in brackets (`TASKS.md` § Novice redesign). Numbering continues from
 `0002`; `PRAGMA user_version` follows the file number as today. Same rules: TEXT
 timestamps (RFC 3339 UTC), TEXT decimal strings for money/quantity/percent, INTEGER 0/1
@@ -452,6 +452,19 @@ CREATE INDEX idx_coach_usage_month ON coach_usage(month);
 New `kv` keys: `coach_consent` (`{"version":1,"acceptedAt":"…"}` or `{"optedOut":true}`),
 `coach_settings` (`CoachSettings` JSON). The key itself: keychain only (C-1). No prompt
 or answer text is logged; `coach_usage` holds counts and cost only.
+
+As built (N4-02):
+- A `coach_usage` row is written before its request, with the worst-case cost, 0 tokens, the
+  requested model and `stop_reason` `reserved`, then settled (SAFETY.md §9.4). A request that
+  wasn't billed leaves no row.
+- `stop_reason` is the API's (`end_turn`, `refusal`, …), or ours when the usage isn't known
+  and `cost_usd` stays the worst case: `cancelled`, `timeout`, `connection_lost`,
+  `interrupted`, `stream_error`, `bad_response`, `no_usage`, or `unsettled` (dropped, or the
+  app stopped: `reserved` rows become this at startup). `none`: usage but no stop reason.
+- Token counts are totals over `usage.iterations`. `request_id` stays NULL for now (the
+  client doesn't return the header).
+- `coach_cache` is created empty; N4-03 fills it.
+- Migration test `migration_6_keeps_v5_rows_and_adds_the_coach_tables`.
 
 ### `0007_lessons.sql` (N6)
 
