@@ -1909,12 +1909,53 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   next?" + "Save" → `journal_update(id, {outcomeNote})` only, then "Saved."; Rust's
   `details.outcomeNote` shows under the field. A note entry expands to its text.
 - States: skeletons, `ErrorState` + Retry, the empty sentence above.
-- Not built: "Monthly review" and "Revisit why you bought it" (coach, N6).
 - N5-06: under "Your note: …", "The coach read your note as: {reason label}" when the entry has a
   `reasonTag` (invented). The tag `other` says nothing new and isn't shown.
 - Invented copy: "Show", "Note", "Your note", "Cancel", "Saved.", "Note added.", "Show
   more", "Checks at the time", "No checks were shown.", "Coach note at the time", "Your
   note: …", the price/amount line, "Plan version {n}".
+
+**As built (N6-02, UI):** `src/features/journal/{MonthlyReviewCard.tsx,months.ts}`,
+`src/features/holdings/{Revisit.tsx,revisitRule.ts,revisitStore.ts}`.
+- "Monthly review" card, between the filter / "Add a note" and the list. A "Month" select of the
+  finished New York months of the entries the page has loaded **for the money in use** (newest
+  first; the current month never), then "Review {Month}" ("Review November 2026") →
+  `coach_monthly_review(month)`. It works like Today's brief: only the button asks; a stored
+  review shows at once with "Review of {Month} · prepared {date}"; a new one streams as plain
+  text from `coach-response` events with `route: 'monthly_review'` (the chat's and the brief's
+  never mix in), with the "working" line and Stop; Rust's errors and a refusal show under it;
+  then "Refresh" (`refresh: true`, off at the limit) keeps the old review until a new one is
+  done. The review lives in the coach store (`review`), so leaving the Journal neither stops it
+  nor asks again, and a money, account, mode or session change cancels and clears it. While it
+  runs the select is off. Picking another month hides the review; picking it again shows it.
+  At the limit: the cap line and "Open Settings"; a stored review still opens. Coach off:
+  `CoachOff` with the sentence below. Disclaimer always.
+- Scope: when the filter isn't the money in use, "Reviews cover only your {practice|real-money}
+  trades."; when it shows only the other money there are no months to choose, and it adds
+  "Show All or {Practice|Real} to choose a month.". Months come only from loaded pages, so a
+  month older than the last loaded page shows after "Show more".
+- "Revisit why you bought it" is on Guided `/holdings` rows (not on the Journal): a
+  full-width row under the holding row (not clickable, so it never opens the company page),
+  shown only while the coach is on. Rule (IPC.md N6 decisions), all with exact decimals: a day
+  move of at least 5% either way (`instrument_price` against `closing_price`, as Rust's
+  `big_move`; else `daily_unrealized_pnl_pct`; or a `big_move` plan-health reason), or
+  `unrealized_pnl_pct` at least 20% either way, or an `earnings_soon` plan-health reason dated
+  0 to 7 New York days ahead (the only earnings date the screen has; Rust doesn't produce it
+  yet); and a `BUY` trade entry for the instrument in the money in use (`journal_list({
+  instrumentId, money })`, read only for rows that moved enough; the first page, newest 50).
+  The press calls `coach_thesis_revisit` once; "The coach is reading why you bought it. It can
+  take a minute." while it runs; then the answer (`Answer`: RichText, sources, feedback,
+  disclaimer) and "Dismiss". Errors, the `blocked` "There's no reason saved for this one yet."
+  included, show under the button with the request id; the button stays for another try. At
+  the limit the cap line and "Open Settings" replace the button. Answers are kept per
+  instrument in memory and dropped (a reply on its way too) whenever the coach is cleared.
+- Invented copy: "Month", "The coach can look back at a finished month of your trades and
+  describe your habits." (coach off), "You can review a month once it's over and has trades in
+  your journal." (no finished month), the two scope sentences above, "Review of {Month} ·
+  prepared {date}", "Makes a new review. It counts toward your monthly limit." (Refresh's
+  title), "Your monthly review is ready." (announced), "The coach is reading why you bought it.
+  It can take a minute.", "Why you bought {Name (SYMBOL)}" (the accessible name of the part
+  under a row).
 
 ### 10.9 Coach dock
 

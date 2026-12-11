@@ -11,6 +11,7 @@ import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { Instrument, JournalEntry } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
+import { NEW } from "../coach/testUtils";
 import { useModeStore } from "../shell/modeStore";
 import { JOURNAL_COPY } from "./copy";
 import { JournalPage } from "./JournalPage";
@@ -24,6 +25,7 @@ vi.mock("../../lib/ipc", () => ({
   journalAdd: vi.fn(),
   journalUpdate: vi.fn(),
   getInstrument: vi.fn(),
+  coachStatus: vi.fn(),
 }));
 
 const AAPL = "0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b";
@@ -100,6 +102,7 @@ describe("JournalPage", () => {
       .mockResolvedValue({ items: [NOTE, TRADE, REAL_SELL] });
     vi.mocked(ipc.journalAdd).mockReset();
     vi.mocked(ipc.journalUpdate).mockReset();
+    vi.mocked(ipc.coachStatus).mockReset().mockResolvedValue(NEW);
     vi.mocked(ipc.getInstrument)
       .mockReset()
       .mockResolvedValue({ id: AAPL, symbol: "AAPL", name: "Apple Inc." } as Instrument);
