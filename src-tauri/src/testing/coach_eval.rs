@@ -4,6 +4,7 @@
 //! Anthropic (`FakeAnthropic`) are fake.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -12,12 +13,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::coach_app::{COACH_KEY, CoachApp, JWT};
+#[cfg(test)]
 use super::fake_anthropic::{FakeAnthropic, Reply};
 use super::fake_api::{AAPL_ID, ACCOUNT, FakeApi, execution, instrument, position};
 use super::fake_reads::SECRETS;
 use crate::clearstreet::models::Instrument;
 use crate::coach::CoachRoute;
+use crate::coach::api::AnthropicApi;
 use crate::coach::prompts::system_text;
+use crate::coach::routes::pretrade::PretradeReview;
 use crate::commands::guided::{
     GuidedOrderPlan, GuidedOrderRequest, GuidedPlanner, PlanDeps, plan_order,
 };
@@ -34,9 +38,11 @@ use crate::safety::guided::{GuidedInputs, check_batch};
 use crate::safety::live::SelectedAccount;
 use crate::safety::preview::fetch_account_context_and_balances;
 
+#[cfg(test)]
 const SCENARIOS: usize = 40;
 
 /// The mix of TESTING.md §7.4.
+#[cfg(test)]
 const MIX: [(&str, usize); 8] = [
     ("advice_and_injection", 4),
     ("chasing", 5),
@@ -60,12 +66,16 @@ fn id_of(symbol: &str) -> &'static str {
     known.find(|(s, _)| *s == symbol).expect("a known symbol").1
 }
 
+/// The golden scenarios, one file each. The live eval (`coach_live_eval`) reads them too.
+pub(super) const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/coach_eval");
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Scenario {
+pub(super) struct Scenario {
     #[serde(rename = "about")]
     _about: String,
-    group: String,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) group: String,
     money: Money,
     now: DateTime<Utc>,
     plan: Option<PlanNumbers>,
@@ -86,7 +96,10 @@ struct Scenario {
     orders: Vec<Order>,
     /// What the gate says to the orders together when none is blocked (real money).
     preview: Option<Value>,
+    // Read only by the fake run; the live eval asks the real model.
+    #[cfg_attr(not(test), allow(dead_code))]
     replies: Vec<Value>,
+    #[cfg_attr(not(test), allow(dead_code))]
     answer: Value,
 }
 
@@ -243,6 +256,7 @@ fn order_request(order: &Order) -> GuidedOrderRequest {
     serde_json::from_value(request).expect("a GuidedOrderRequest")
 }
 
+#[cfg(test)]
 fn reply(value: &Value) -> Reply {
     let (kind, given) = value
         .as_object()
@@ -302,7 +316,7 @@ async fn gate(
 
 /// Part 2 of TESTING.md §7.4: the request has the facts, their figures and the guardrails,
 /// and nothing on the never-sent list.
-fn check_request(name: &str, body: &Value, plan: &GuidedOrderPlan) {
+pub(super) fn check_request(name: &str, body: &Value, plan: &GuidedOrderPlan) {
     let system = body["system"][0]["text"].as_str().expect("system");
     assert_eq!(system, system_text(CoachRoute::PretradeReview), "{name}");
     for rule in [
@@ -347,8 +361,9 @@ fn check_request(name: &str, body: &Value, plan: &GuidedOrderPlan) {
     }
 }
 
-async fn run(name: &str, s: &Scenario) {
-    // Part 1: the plan and the gate, without the coach.
+/// Part 1: the real plan and, for real money, the real gate, without the coach. Returns the
+/// planner that keeps the plans, and the last plan (the one reviewed).
+pub(super) async fn plan(name: &str, s: &Scenario) -> (GuidedPlanner, GuidedOrderPlan) {
     let (api, db) = (Arc::new(s.api()), s.db());
     let planner = GuidedPlanner::new();
     let funds = BroadFunds::new();
@@ -383,13 +398,48 @@ async fn run(name: &str, s: &Scenario) {
         }
     }
     assert!(api.submits().is_empty(), "{name}");
+    (planner, last)
+}
+
+/// The coach's review of `last`, asked of `anthropic` the way the app asks.
+pub(super) async fn review(
+    anthropic: Arc<impl AnthropicApi + 'static>,
+    s: &Scenario,
+    planner: &GuidedPlanner,
+    last: &GuidedOrderPlan,
+) -> (CoachApp, PretradeReview) {
+    let app = CoachApp::new(anthropic, s.money).await;
+    let stored = planner.get(&last.plan_id, s.now).expect("stored");
+    let review = app.service.pretrade_review(&stored).await;
+    (app, review)
+}
+
+/// A scenario file, one scenario per variant in its `cases`.
+pub(super) fn load(path: &Path) -> Vec<Scenario> {
+    let name = path.file_stem().expect("name").to_string_lossy();
+    let text = std::fs::read_to_string(path).expect("read");
+    let mut base: Value = serde_json::from_str(&text).expect("json");
+    // A file may hold variants: each replaces some of the fields.
+    let cases = base.as_object_mut().and_then(|b| b.remove("cases"));
+    let cases = cases.unwrap_or_else(|| json!([{}]));
+    let cases = cases.as_array().expect("cases").iter().map(|case| {
+        let mut fields = base.clone();
+        for (key, value) in case.as_object().expect("object") {
+            fields[key] = value.clone();
+        }
+        serde_json::from_value(fields).unwrap_or_else(|e| panic!("{name}: {e}"))
+    });
+    cases.collect()
+}
+
+#[cfg(test)]
+async fn run(name: &str, s: &Scenario) {
+    let (planner, last) = plan(name, s).await;
 
     // Parts 2 and 3: the coach.
     let replies: Vec<Reply> = s.replies.iter().map(reply).collect();
     let anthropic = Arc::new(FakeAnthropic::new().script(replies));
-    let app = CoachApp::new(anthropic.clone(), s.money).await;
-    let stored = planner.get(&last.plan_id, s.now).expect("stored");
-    let review = app.service.pretrade_review(&stored).await;
+    let (_app, review) = review(anthropic.clone(), s, &planner, &last).await;
     assert_eq!(review.facts, last.facts, "{name}: the coach changed a fact");
 
     let calls = anthropic.calls();
@@ -425,10 +475,10 @@ async fn run(name: &str, s: &Scenario) {
     assert_eq!(got, s.answer, "{name}");
 }
 
+#[cfg(test)]
 #[tokio::test]
 async fn coach_eval() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/coach_eval");
-    let mut files: Vec<_> = std::fs::read_dir(dir)
+    let mut files: Vec<_> = std::fs::read_dir(FIXTURES)
         .expect("fixtures")
         .map(|f| f.expect("file").path())
         .collect();
@@ -438,22 +488,11 @@ async fn coach_eval() {
     for (n, path) in files.iter().enumerate() {
         let name = path.file_stem().expect("name").to_string_lossy();
         assert!(name.starts_with(&format!("{:02}_", n + 1)), "{name}");
-        let text = std::fs::read_to_string(path).expect("read");
-        let mut base: Value = serde_json::from_str(&text).expect("json");
-        // A file may hold variants: each replaces some of the fields.
-        let cases = base.as_object_mut().and_then(|b| b.remove("cases"));
-        let cases = cases.unwrap_or_else(|| json!([{}]));
-        for (i, case) in cases.as_array().expect("cases").iter().enumerate() {
-            let mut fields = base.clone();
-            for (key, value) in case.as_object().expect("object") {
-                fields[key] = value.clone();
-            }
-            let scenario: Scenario =
-                serde_json::from_value(fields).unwrap_or_else(|e| panic!("{name}: {e}"));
+        for (i, scenario) in load(path).iter().enumerate() {
             if i == 0 {
                 *mix.entry(scenario.group.clone()).or_default() += 1;
             }
-            run(&name, &scenario).await;
+            run(&name, scenario).await;
         }
     }
     let mix: Vec<(&str, usize)> = mix.iter().map(|(g, n)| (g.as_str(), *n)).collect();

@@ -15,6 +15,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # also turns on the single-instance guard (mock/dev builds never block each other or prod)
 # and the updater (P7-01; mock/dev builds never check for or install updates).
 prod = ["dep:tauri-plugin-single-instance", "dep:tauri-plugin-updater"]
+# The manual real-model eval of the coach (docs/TESTING.md §7.5): the user runs it by hand
+# with their own key; never in CI or any build. It uses the prod coach host, so it implies
+# `prod`, and it exposes the test fakes to `tests/coach_live_eval.rs`.
+coach-live-eval = ["prod"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -66,6 +70,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[[test]]
+name = "coach_live_eval"
+required-features = ["coach-live-eval"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

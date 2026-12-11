@@ -71,7 +71,7 @@ impl Db {
     }
 
     /// Runs raw SQL (tests only, e.g. to simulate an unreadable table).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "coach-live-eval"))]
     pub(crate) fn execute_batch_for_test(&self, sql: &str) -> Result<(), AppError> {
         self.conn()?.execute_batch(sql)?;
         Ok(())

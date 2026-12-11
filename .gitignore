@@ -28,3 +28,6 @@ pnpm-debug.log*
 
 # Generated from the proprietary spec by scripts/gen-api.mjs
 src/api-types/clearstreet.ts
+
+# Coach live eval transcripts (TESTING.md §7.5): fixture data, but the user's own run
+docs/notes/coach-eval/

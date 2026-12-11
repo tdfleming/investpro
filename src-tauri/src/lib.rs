@@ -26,8 +26,9 @@ pub mod safety;
 pub mod session;
 pub mod settings;
 pub mod state;
-#[cfg(test)]
-pub(crate) mod testing;
+#[cfg(any(test, feature = "coach-live-eval"))]
+#[doc(hidden)]
+pub mod testing;
 pub mod tray;
 pub mod updater;
 

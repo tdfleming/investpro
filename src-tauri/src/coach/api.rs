@@ -425,6 +425,12 @@ impl MessagesResponse {
         short_code(&json!(self.stop_reason))
     }
 
+    /// The content blocks as sent, for the live eval's transcripts. Use
+    /// [`MessagesResponse::finish`] for the answer.
+    pub fn content(&self) -> &[Value] {
+        &self.content
+    }
+
     /// C-9: `stop_reason` first, content second. `route` is only for the log line.
     pub fn finish(&self, route: &str) -> Result<Finish, CoachError> {
         match self.stop_reason.as_deref() {
