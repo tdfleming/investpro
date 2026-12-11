@@ -41,7 +41,7 @@ export const GRADUATION_COPY = {
   items: {
     plan_accepted: "Accept your plan",
     // The spec says 5; Rust counts 3 (IPC.md N6 decisions), so the label follows Rust.
-    practice_trades: "Make 3 practice trades with a reason",
+    practice_trades: "Make 5 practice trades with a reason",
     rebalance_done: "Do one rebalance",
     basics_done: "Finish the basics lessons",
   } satisfies Record<GraduationItemId, string>,

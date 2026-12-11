@@ -20,7 +20,7 @@ vi.mock("../../lib/ipc", () => ({
 const SOME: Graduation = {
   items: [
     { id: "plan_accepted", done: true, detail: "You accepted your plan." },
-    { id: "practice_trades", done: false, detail: "2 of 3 practice trades" },
+    { id: "practice_trades", done: false, detail: "2 of 5 practice trades" },
     { id: "rebalance_done", done: false, detail: "No practice rebalance yet." },
     { id: "basics_done", done: true, detail: "2 of 2 basics lessons" },
   ],
@@ -55,12 +55,12 @@ describe("GraduationCard", () => {
       items.map((li) => li.firstElementChild?.nextElementSibling?.firstElementChild?.textContent),
     ).toEqual([
       "Accept your plan (Done)",
-      "Make 3 practice trades with a reason (Not yet)",
+      "Make 5 practice trades with a reason (Not yet)",
       "Do one rebalance (Not yet)",
       "Finish the basics lessons (Done)",
     ]);
     expect(items.map((li) => li.dataset.done)).toEqual(["true", "false", "false", "true"]);
-    expect(within(list).getByText("2 of 3 practice trades")).toBeInTheDocument();
+    expect(within(list).getByText("2 of 5 practice trades")).toBeInTheDocument();
     expect(
       within(card()).getByText("This is a suggestion. You decide when you're ready."),
     ).toBeInTheDocument();

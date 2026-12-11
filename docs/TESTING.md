@@ -263,7 +263,7 @@ Write a short `mock/README.md` listing the control endpoints with `curl` example
    the rest not yet; "Finish the basics lessons" ticked once every basics lesson is done.
    (4) Trade → a broad fund (e.g. VTI), Buy $500, a reason → step 5 facts → step 6 → "Send
    order…" → practice dialog → filled. Do 3 such trades; the checklist's detail counts them
-   ("2 of 3 practice trades", from Rust) without leaving the page. (5) With the coach on (the
+   ("2 of 5 practice trades", from Rust) without leaving the page. (5) With the coach on (the
    mock build's fake coach), Holdings → "Your mix" → Rebalance… → send the practice
    rebalance (reason `rebalancing`) → "Do one rebalance" ticked. (6) Press
    "Switch to real money…" (it works at any point: try it once with items left and press

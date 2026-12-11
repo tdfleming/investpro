@@ -1888,8 +1888,8 @@ safe button (`cancelled_by_user`) shows nothing, other errors show under the car
 stores the new mode (the `/practice` route then goes to Today). The button never waits on the
 list: it works while the list loads, after an error, and with items left (a suggestion, never
 a gate). States: skeleton rows; `ErrorState` + Retry inside the card.
-- The second item reads "Make 3 practice trades with a reason": the spec above says 5, but
-  Rust counts 3 filled practice orders (IPC.md N6 decisions), so the label follows Rust.
+- The second item reads "Make 5 practice trades with a reason"; Rust counts 5 filled practice
+  orders (IPC.md N6 decisions).
 - Invented copy: the lead "Some things to try with pretend money first." and the hidden
   "Done" / "Not yet".
 
