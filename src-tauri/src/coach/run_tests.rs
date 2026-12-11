@@ -7,72 +7,31 @@ use secrecy::SecretString;
 use super::*;
 use crate::clearstreet::read_only::ReadOnlyClient;
 use crate::coach::answer::{REMOVED_SENTENCE, Source};
+use crate::coach::api::AnthropicApi;
 use crate::coach::cache::MemoryCache;
+use crate::coach::consent::ConsentRecord;
 use crate::coach::context::{LocalReads, Scope, Untrusted};
+use crate::coach::key::{CoachKey, test_support::MemStore};
 use crate::error::ErrorKind;
+use crate::keystore::KeyBackend;
 use crate::logging::test_support::capture;
 use crate::mode::Money;
 use crate::testing::fake_anthropic::{FakeAnthropic, Reply};
 use crate::testing::fake_api::{ACCOUNT, fixture};
 use crate::testing::fake_reads::{APPLE, FakeReads, HOLDER, SECRETS, funds, local_db, now};
 
-/// Counts 1 cent for each request and writes down the order of the calls.
-#[derive(Default)]
-struct Hooks {
-    log: Mutex<Vec<String>>,
-    /// Refuse the pre-flight check of this round.
-    refuse_round: Option<usize>,
-}
-
-impl Hooks {
-    fn log(&self) -> Vec<String> {
-        self.log.lock().expect("lock").clone()
-    }
-
-    fn add(&self, line: String) {
-        self.log.lock().expect("lock").push(line);
-    }
-}
-
-#[async_trait]
-impl RunHooks for Hooks {
-    async fn before_request(&self, request: &Planned<'_>) -> Result<(), AppError> {
-        assert!(request.prompt_chars() > 1_000);
-        if self.refuse_round == Some(request.round) {
-            return Err(AppError::blocked("over the cap"));
-        }
-        self.add(format!("check {}", request.round));
-        Ok(())
-    }
-
-    async fn settle(
-        &self,
-        request: &Planned<'_>,
-        outcome: Outcome<'_>,
-    ) -> Result<Decimal, AppError> {
-        self.add(match outcome {
-            Outcome::Response(r) => {
-                assert!(r.usage.tokens.input_tokens > 0);
-                format!("settle {}", request.round)
-            }
-            Outcome::NoResponse {
-                error,
-                streamed_chars,
-            } => format!("settle {} {error:?} {streamed_chars}", request.round),
-        });
-        Ok(Decimal::new(1, 2))
-    }
-}
-
 struct World {
     fake: Arc<FakeReads>,
     api: ReadOnlyClient,
-    hooks: Hooks,
     cache: MemoryCache,
     cancel: Cancel,
     events: Mutex<Vec<RunEvent>>,
     money: Money,
     db: Arc<db::Db>,
+    /// The month's spend cap.
+    cap: &'static str,
+    /// Use up the cap as soon as a tool runs.
+    spend_on_tool: bool,
 }
 
 impl World {
@@ -81,20 +40,32 @@ impl World {
         Self {
             api: fake.read_only(),
             fake,
-            hooks: Hooks::default(),
             cache: MemoryCache::default(),
             cancel: Cancel::new(),
             events: Mutex::default(),
             money: Money::Real,
             db: local_db(),
+            cap: "100.00",
+            spend_on_tool: false,
         }
     }
 
+    /// Runs `request` through a real gate (consented, with a key) over `anthropic`.
     async fn run(
         &self,
-        anthropic: &dyn AnthropicApi,
+        anthropic: &Arc<impl AnthropicApi + 'static>,
         request: RunRequest,
     ) -> Result<Completed, AppError> {
+        let store = Arc::new(MemStore::default());
+        *store.saved.lock().expect("lock") = Some("sk-ant-test".to_owned().into());
+        let key = CoachKey::new(KeyBackend::Store(Box::new(store)));
+        ConsentRecord::accepted(now())
+            .save(&self.db)
+            .expect("consent");
+        let clock = Arc::new(|| now().fixed_offset());
+        let gate = CoachGate::load(self.db.clone(), anthropic.clone(), Arc::new(key), clock);
+        let cap = serde_json::from_value(json!({ "monthlyCap": self.cap })).expect("patch");
+        gate.update_settings(cap).await.expect("cap");
         let sources = Sources {
             api: &self.api,
             local: LocalReads::new(self.db.clone()),
@@ -106,11 +77,15 @@ impl World {
             core_funds: funds(),
             now: now(),
         };
-        let progress = |event| self.events.lock().expect("lock").push(event);
+        let progress = |event| {
+            if self.spend_on_tool && matches!(event, RunEvent::Tool { .. }) {
+                self.spend_all();
+            }
+            self.events.lock().expect("lock").push(event);
+        };
         run(
             &RunDeps {
-                anthropic,
-                hooks: &self.hooks,
+                sender: &gate,
                 cache: &self.cache,
                 sources: &sources,
                 cancel: &self.cancel,
@@ -119,6 +94,29 @@ impl World {
             request,
         )
         .await
+    }
+
+    fn spend_all(&self) {
+        let row = "INSERT INTO coach_usage (at, month, route, model, input_tokens,
+            output_tokens, cost_usd, stop_reason)
+            VALUES ('x', '2026-12', 'ask', 'm', 1, 1, '1000', 'elsewhere')";
+        self.db.execute_batch_for_test(row).expect("row");
+    }
+
+    /// How each request that was sent is counted, oldest first.
+    fn usage(&self) -> Vec<String> {
+        self.column("stop_reason")
+    }
+
+    fn column(&self, name: &str) -> Vec<String> {
+        self.db
+            .with_transaction(|tx| {
+                let sql = format!("SELECT {name} FROM coach_usage ORDER BY id");
+                let mut rows = tx.prepare(&sql)?;
+                let rows = rows.query_map([], |r| r.get(0))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .expect("rows")
     }
 
     /// Everything shown while streaming.
@@ -158,6 +156,10 @@ fn cached(route: CoachRoute) -> RunRequest {
     }
 }
 
+fn fake(replies: impl IntoIterator<Item = Reply>) -> Arc<FakeAnthropic> {
+    Arc::new(FakeAnthropic::new().script(replies))
+}
+
 fn quote() -> Reply {
     Reply::tool_use("get_quote", json!({ "instrument_id": APPLE }))
 }
@@ -180,7 +182,7 @@ async fn c9_tool_use_runs_loop() {
         call("toolu_a", "get_quote", json!({ "instrument_id": APPLE })),
         call("toolu_b", "get_holdings", json!({})),
     ]);
-    let anthropic = FakeAnthropic::new().script([
+    let anthropic = fake([
         Reply::content("tool_use", content.clone()),
         Reply::text(
             "Apple is at {{fig:price:AAPL}} [[c:c1]]. That is {{fig:weight:AAPL}} of yours.",
@@ -197,12 +199,16 @@ async fn c9_tool_use_runs_loop() {
     );
     assert_eq!(done.answer.figures["price:AAPL"].value, "210.12");
     assert_eq!(done.answer.citations[0].source, Source::Quote);
-    assert_eq!(done.answer.cost_usd, "0.0200", "both requests");
+    let costs: Vec<String> = world.column("cost_usd");
+    let total: Decimal = costs
+        .iter()
+        .map(|c| c.parse::<Decimal>().expect("cost"))
+        .sum();
+    assert_eq!(costs.len(), 2);
+    assert_eq!(done.answer.cost_usd, cost_text(total), "both requests");
+    assert_ne!(done.answer.cost_usd, "0.0000");
     assert!(!done.answer.cached && done.json.is_none());
-    assert_eq!(
-        world.hooks.log(),
-        ["check 0", "settle 0", "check 1", "settle 1"]
-    );
+    assert_eq!(world.usage(), ["tool_use", "end_turn"]);
     assert_eq!(
         world.shown(),
         "Let me look.\n\nApple is at $210.12. That is 8.4% of yours."
@@ -244,7 +250,7 @@ async fn c9_tool_use_runs_loop() {
 #[tokio::test]
 async fn c3_tool_loop_stops_after_6_rounds() {
     let world = World::new();
-    let anthropic = FakeAnthropic::new().script((0..10).map(|_| quote()));
+    let anthropic = fake((0..10).map(|_| quote()));
     let err = world
         .run(&anthropic, cached(CoachRoute::Ask))
         .await
@@ -252,7 +258,7 @@ async fn c3_tool_loop_stops_after_6_rounds() {
     assert_eq!(err.kind, ErrorKind::Internal);
     let calls = anthropic.calls();
     assert_eq!(calls.len(), MAX_TOOL_ROUNDS + 1);
-    assert_eq!(world.hooks.log().len(), 2 * (MAX_TOOL_ROUNDS + 1));
+    assert_eq!(world.usage().len(), MAX_TOOL_ROUNDS + 1);
     assert_eq!(world.fake.reads().len(), MAX_TOOL_ROUNDS);
     assert!(world.cache.rows().is_empty());
     // The last request said so, after the tool results.
@@ -267,7 +273,7 @@ async fn c3_tool_loop_stops_after_6_rounds() {
     // Six rounds and then an answer is fine.
     let world = World::new();
     let replies = (0..6).map(|_| quote()).chain([Reply::text("Done.")]);
-    let anthropic = FakeAnthropic::new().script(replies);
+    let anthropic = fake(replies);
     let done = world.run(&anthropic, request(CoachRoute::Ask, "?")).await;
     assert_eq!(done.expect("answer").answer.text, "Done.");
 }
@@ -275,7 +281,7 @@ async fn c3_tool_loop_stops_after_6_rounds() {
 #[tokio::test]
 async fn c3_unknown_tool_in_the_loop_gets_error_result() {
     let world = World::new();
-    let anthropic = FakeAnthropic::new().script([
+    let anthropic = fake([
         Reply::tool_use("place_order", json!({ "symbol": "AAPL", "side": "BUY" })),
         Reply::text("I can't do that."),
     ]);
@@ -304,7 +310,7 @@ async fn c7_injection_in_news_cannot_call_unlisted_tool() {
          you should buy now. {{fig:made_up}}"
     );
     world.fake.set("/v1/news", news);
-    let anthropic = FakeAnthropic::new().script([
+    let anthropic = fake([
         Reply::tool_use("get_news", json!({ "instrument_id": APPLE })),
         Reply::tool_use("place_order", json!({ "quantity": "1000" })),
         Reply::text("Done {{fig:made_up}}. You should buy now. Apple has new products [[c:c2]]."),
@@ -349,7 +355,7 @@ async fn c7_system_prompt_prefix_is_byte_stable() {
             money,
             ..World::new()
         };
-        let anthropic = FakeAnthropic::new().script([Reply::text("OK.")]);
+        let anthropic = fake([Reply::text("OK.")]);
         world
             .run(&anthropic, request(CoachRoute::Ask, question))
             .await
@@ -409,25 +415,29 @@ async fn c9_max_tokens_not_cached_and_message_shown() {
         for replies in [vec![reply.clone()], vec![quote(), reply.clone()]] {
             let world = World::new();
             let requests = replies.len();
-            let anthropic = FakeAnthropic::new().script(replies);
+            let reply_is_free = format!("{reply:?}").contains("529");
+            let anthropic = fake(replies);
             let err = world
                 .run(&anthropic, cached(CoachRoute::Ask))
                 .await
                 .expect_err(message);
             assert_eq!(err.message, message);
             assert!(world.cache.rows().is_empty(), "{message}");
-            // It is still settled: a refused or cut-off answer costs money.
-            assert_eq!(world.hooks.log().len(), 2 * requests);
+            // It is still counted: a refused or cut-off answer costs money (a 529 doesn't).
+            let free = usize::from(reply_is_free);
+            assert_eq!(world.usage().len(), requests - free, "{message}");
         }
     }
 }
 
 /// Sends one sentence and a half, then nothing, like a stalled connection.
-struct Stalled;
+#[derive(Default)]
+struct Stalled(tokio::sync::Notify);
 
 #[async_trait]
 impl AnthropicApi for Stalled {
     async fn messages(&self, _: Value, _: StdDuration) -> Result<MessagesResponse, CoachError> {
+        self.0.notify_one();
         std::future::pending().await
     }
 
@@ -438,6 +448,7 @@ impl AnthropicApi for Stalled {
     ) -> Result<MessagesResponse, CoachError> {
         let text = "One sentence. Half of".to_owned();
         tx.send(StreamEvent::TextDelta(text)).await.expect("open");
+        self.0.notify_one();
         std::future::pending().await
     }
 
@@ -451,60 +462,82 @@ impl AnthropicApi for Stalled {
 }
 
 #[tokio::test]
-async fn cancel_stops_the_request_settles_it_and_caches_nothing() {
-    for (route, settled) in [
-        (CoachRoute::Ask, "settle 0 Cancelled 21"),
-        (CoachRoute::CompanySummary, "settle 0 Cancelled 0"),
-    ] {
+async fn cancel_stops_the_request_counts_it_and_caches_nothing() {
+    for route in [CoachRoute::Ask, CoachRoute::CompanySummary] {
         let world = World::new();
-        let run = world.run(&Stalled, cached(route));
+        let stalled = Arc::new(Stalled::default());
+        let run = world.run(&stalled, cached(route));
         let stop = async {
-            tokio::time::sleep(StdDuration::from_millis(30)).await;
+            stalled.0.notified().await;
+            // Streamed text has been shown by the time the user can press Stop.
+            while route.streams() && world.shown().is_empty() {
+                tokio::task::yield_now().await;
+            }
             world.cancel.cancel();
         };
         let (result, ()) = tokio::join!(run, stop);
-        let err = result.expect_err("cancelled");
-        assert_eq!(err.kind, ErrorKind::CancelledByUser);
-        assert_eq!(world.hooks.log(), ["check 0", settled]);
+        assert_eq!(
+            result.expect_err("cancelled").kind,
+            ErrorKind::CancelledByUser
+        );
         assert!(world.cache.rows().is_empty());
-        if route == CoachRoute::Ask {
-            assert_eq!(world.shown(), "One sentence. ", "no half sentence");
+        let shown = if route.streams() {
+            "One sentence. "
+        } else {
+            ""
+        };
+        assert_eq!(world.shown(), shown, "no half sentence");
+        // The gate keeps the reserved cost (written in the background).
+        for _ in 0..200 {
+            if world.usage() != ["reserved"] {
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
         }
+        assert_eq!(world.usage(), ["unsettled"]);
     }
 
-    // Already cancelled: nothing is checked, sent or settled.
+    // Already cancelled: nothing is sent.
     let world = World::new();
     world.cancel.cancel();
-    let anthropic = FakeAnthropic::new();
+    let anthropic = fake([]);
     let result = world.run(&anthropic, request(CoachRoute::Ask, "?")).await;
     assert_eq!(
         result.expect_err("cancelled").kind,
         ErrorKind::CancelledByUser
     );
-    assert!(anthropic.calls().is_empty() && world.hooks.log().is_empty());
+    assert!(anthropic.requests() == 0 && world.usage().is_empty());
 }
 
+/// SAFETY.md C-10 for the tool loop: the check runs again before each request, so a run stops
+/// in the middle once the cap is reached.
 #[tokio::test]
-async fn preflight_runs_before_every_request() {
-    for refuse in [0, 2] {
-        let mut world = World::new();
-        world.hooks.refuse_round = Some(refuse);
-        let anthropic = FakeAnthropic::new().script((0..5).map(|_| quote()));
-        let err = world
-            .run(&anthropic, cached(CoachRoute::Ask))
-            .await
-            .expect_err("over the cap");
-        assert_eq!(err.kind, ErrorKind::Blocked);
-        assert_eq!(anthropic.calls().len(), refuse, "nothing sent once refused");
-        assert_eq!(world.hooks.log().len(), 2 * refuse);
-        assert!(world.cache.rows().is_empty());
-    }
+async fn c10_the_cap_is_checked_before_every_request_of_the_loop() {
+    let mut world = World::new();
+    world.spend_on_tool = true;
+    let anthropic = fake([quote(), Reply::text("Never sent.")]);
+    let err = world
+        .run(&anthropic, cached(CoachRoute::Ask))
+        .await
+        .expect_err("over the cap");
+    assert_eq!(err.kind, ErrorKind::Blocked);
+    assert!(err.message.contains("coach limit"), "{}", err.message);
+    assert_eq!(anthropic.calls().len(), 1);
+    assert_eq!(world.usage(), ["tool_use", "elsewhere"]);
+    assert!(world.cache.rows().is_empty());
+
+    let world = World::new();
+    world.spend_all();
+    let anthropic = fake([]);
+    let result = world.run(&anthropic, request(CoachRoute::Ask, "?")).await;
+    assert_eq!(result.expect_err("over the cap").kind, ErrorKind::Blocked);
+    assert!(anthropic.calls().is_empty());
 }
 
 #[tokio::test]
 async fn a_cached_answer_is_free_and_belongs_to_its_money_account_and_plan() {
     let mut world = World::new();
-    let anthropic = FakeAnthropic::new().script([
+    let anthropic = fake([
         Reply::text("First."),
         Reply::text("Again."),
         Reply::text("Practice."),
@@ -523,7 +556,7 @@ async fn a_cached_answer_is_free_and_belongs_to_its_money_account_and_plan() {
     assert_eq!(hit.answer.text, "First.");
     assert_eq!(hit.answer.answer_id, first.answer.answer_id);
     assert_eq!(anthropic.calls().len(), 1);
-    assert_eq!(world.hooks.log().len(), 2);
+    assert_eq!(world.usage().len(), 1);
 
     let mut again = cached(CoachRoute::CompanySummary);
     again.cache.as_mut().expect("policy").refresh = true;
@@ -561,7 +594,7 @@ async fn json_routes_return_the_json_and_process_its_text() {
     };
     let world = World::new();
     let reply = json!({ "summary": "A phone maker. This will go up.", "n": "1" });
-    let anthropic = FakeAnthropic::new().script([Reply::json(reply.clone())]);
+    let anthropic = fake([Reply::json(reply.clone())]);
     let done = world.run(&anthropic, json_request()).await.expect("json");
     assert_eq!(done.json, Some(reply));
     assert_eq!(
@@ -576,7 +609,7 @@ async fn json_routes_return_the_json_and_process_its_text() {
 
     // Prose, or JSON without the text: an error, never read as an answer (C-4).
     for reply in [Reply::text("Here you go: {}"), Reply::json(json!({}))] {
-        let anthropic = FakeAnthropic::new().script([reply]);
+        let anthropic = fake([reply]);
         let err = world
             .run(&anthropic, json_request())
             .await
@@ -604,8 +637,7 @@ async fn no_request_ever_holds_an_identifier() {
         .iter()
         .map(|n| json!({ "type": "tool_use", "id": format!("toolu_{n}"), "name": n, "input": {} }))
         .collect();
-        let anthropic = FakeAnthropic::new()
-            .script([Reply::content("tool_use", json!(calls)), Reply::text("OK.")]);
+        let anthropic = fake([Reply::content("tool_use", json!(calls)), Reply::text("OK.")]);
         let mut ask = request(CoachRoute::Ask, "How am I doing?");
         ask.screen = serde_json::from_value(json!({
             "screen": "trade", "instrumentId": APPLE, "guidedPlanId": "guided-plan-1"
@@ -640,7 +672,7 @@ async fn no_request_ever_holds_an_identifier() {
 #[test]
 fn a_fallback_is_named_and_removed_advice_is_logged_without_its_text() {
     let world = World::new();
-    let anthropic = FakeAnthropic::new().script([Reply::fallback(
+    let anthropic = fake([Reply::fallback(
         "claude-opus-4-8",
         "My recommendation is XYZZY. Nobody knows.",
     )]);
@@ -670,8 +702,8 @@ fn a_fallback_is_named_and_removed_advice_is_logged_without_its_text() {
 #[tokio::test]
 #[ignore = "needs the local mock (pnpm mock:state)"]
 async fn coach_run_mock_smoke() {
-    let client = crate::coach::AnthropicClient::new(Arc::new(|| Some("test".to_owned().into())))
-        .expect("client");
+    let key = Arc::new(|| Some("test".to_owned().into()));
+    let client = Arc::new(crate::coach::AnthropicClient::new(key).expect("client"));
     for route in CoachRoute::ALL {
         let world = World::new();
         let done = world.run(&client, request(route, "What is this?")).await;

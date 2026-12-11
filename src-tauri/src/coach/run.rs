@@ -6,8 +6,9 @@
 //!              ↑ tools (≤ 6 rounds) ←─────────┘ tool_use
 //! ```
 //!
-//! The consent, cap and usage code plugs in through [`RunHooks`]: nothing is sent without a
-//! pre-flight check, and whatever was sent is settled, also when it failed or was cancelled.
+//! Requests go out only through [`CoachSend`], which is [`CoachGate`] in the app: it checks
+//! consent, key and spend cap before every request, those of the tool loop included, and
+//! counts every request afterwards, also one that failed or was cancelled.
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -20,15 +21,17 @@ use tokio::sync::{mpsc, watch};
 
 use super::answer::{CoachAnswer, FactBook, StreamFilter, process};
 use super::api::{
-    AnthropicApi, CoachEffort, CoachError, CoachModel, Finish, MessagesRequest, MessagesResponse,
-    StreamEvent,
+    CoachEffort, CoachError, CoachModel, Finish, MessagesRequest, MessagesResponse, StreamEvent,
 };
 use super::cache::{self, CacheKey, CoachCache};
 use super::client::REQUEST_TIMEOUT;
 use super::context::{CoachScreenContext, RouteData, Turn, history_messages, user_content};
+use super::gate::CoachGate;
 use super::prompts;
 use super::route::CoachRoute;
+use super::spend::Settlement;
 use super::tools::{self, Sources};
+use crate::checked;
 use crate::commands::accounts::new_york_date;
 use crate::db;
 use crate::error::AppError;
@@ -41,56 +44,51 @@ const MAX_CALLS_PER_ROUND: usize = 20;
 const LAST_ROUND: &str =
     "You can't look up anything else for this request. Answer now with what you have.";
 
-/// One model request that is about to be sent, or was.
-pub struct Planned<'a> {
-    pub route: CoachRoute,
-    pub model: CoachModel,
-    /// The full body, for `count_tokens` and the output limit.
-    pub body: &'a Value,
-    /// 0 for the first request, then one more for each round of tools.
-    pub round: usize,
+/// A response and what it cost.
+pub struct Sent {
+    pub response: MessagesResponse,
+    /// In dollars. Zero when the API didn't report the usage.
+    pub cost: Decimal,
 }
 
-impl Planned<'_> {
-    /// Characters of prompt (system, tools and messages), for a rough estimate.
-    pub fn prompt_chars(&self) -> usize {
-        ["system", "tools", "messages"]
-            .iter()
-            .map(|k| self.body[*k].to_string().chars().count())
-            .sum()
+/// Sends one model request: the check before it and the bookkeeping after it are part of
+/// sending, so [`run`] can't skip them. Dropping the future stops the request.
+#[async_trait]
+pub trait CoachSend: Send + Sync {
+    /// Streamed when `progress` is given. An error ends the run.
+    async fn send(
+        &self,
+        route: CoachRoute,
+        body: Value,
+        progress: Option<mpsc::Sender<StreamEvent>>,
+    ) -> Result<Sent, AppError>;
+}
+
+#[async_trait]
+impl CoachSend for Arc<CoachGate> {
+    async fn send(
+        &self,
+        route: CoachRoute,
+        body: Value,
+        progress: Option<mpsc::Sender<StreamEvent>>,
+    ) -> Result<Sent, AppError> {
+        let response = match progress {
+            Some(tx) => self.messages_stream(route, body, tx).await?,
+            None => self.messages(route, body, REQUEST_TIMEOUT).await?,
+        };
+        let result = Ok(response);
+        let cost = match Settlement::of(&result) {
+            Settlement::Known { cost, .. } => cost,
+            Settlement::Estimate { .. } | Settlement::Release => Decimal::ZERO,
+        };
+        Ok(Sent {
+            response: result?,
+            cost,
+        })
     }
 }
 
-/// How a request that was sent ended.
-pub enum Outcome<'a> {
-    /// A response came back, usable or not: a refused or cut-off one costs money too. The
-    /// `usage` in it is what is billed.
-    Response(&'a MessagesResponse),
-    /// No usage is known: it failed, or the user cancelled it.
-    NoResponse {
-        error: &'a CoachError,
-        /// Characters of answer that had arrived.
-        streamed_chars: usize,
-    },
-}
-
-/// Called around **every** model request, those of the tool loop included.
-#[async_trait]
-pub trait RunHooks: Send + Sync {
-    /// Consent, key and spend cap (C-10). An error ends the run and nothing is sent.
-    async fn before_request(&self, request: &Planned<'_>) -> Result<(), AppError>;
-
-    /// Records what a request cost, and returns it in dollars. Called exactly once for each
-    /// request that passed [`RunHooks::before_request`]. An error ends the run.
-    async fn settle(
-        &self,
-        request: &Planned<'_>,
-        outcome: Outcome<'_>,
-    ) -> Result<Decimal, AppError>;
-}
-
-/// Stops a run. The partial answer is dropped, and the request is still settled, which is
-/// why a run should be stopped with this and not by dropping its future.
+/// Stops a run: the partial answer is dropped and nothing is cached.
 #[derive(Clone, Debug)]
 pub struct Cancel(Arc<watch::Sender<bool>>);
 
@@ -171,8 +169,8 @@ pub struct RunRequest {
 
 /// What a run needs from the rest of the app.
 pub struct RunDeps<'a> {
-    pub anthropic: &'a dyn AnthropicApi,
-    pub hooks: &'a dyn RunHooks,
+    /// `Arc<CoachGate>` in the app.
+    pub sender: &'a dyn CoachSend,
     pub cache: &'a dyn CoachCache,
     pub sources: &'a Sources<'a>,
     pub cancel: &'a Cancel,
@@ -187,8 +185,8 @@ pub struct Completed {
     pub json: Option<Value>,
 }
 
-/// Runs one request. The caller has checked that the coach is on; a cached answer is
-/// returned without calling the hooks, since nothing is sent.
+/// Runs one request. A cached answer is returned without a check, since nothing is sent:
+/// the caller decides whether to show one while the coach is off.
 pub async fn run(deps: &RunDeps<'_>, request: RunRequest) -> Result<Completed, AppError> {
     let now = deps.sources.now;
     let key = match &request.cache {
@@ -283,33 +281,11 @@ async fn ask(deps: &RunDeps<'_>, request: &RunRequest) -> Result<Completed, AppE
         if deps.cancel.is_cancelled() {
             return Err(CoachError::Cancelled.into());
         }
-        let body = api_request.body();
-        let planned = Planned {
-            route,
-            model: request.model,
-            body: &body,
-            round,
-        };
-        deps.hooks.before_request(&planned).await?;
-        let mut streamed_chars = 0;
-        let result = send(
-            deps,
-            route.streams(),
-            body.clone(),
-            &book,
-            &mut filter,
-            &mut streamed_chars,
-        )
-        .await;
-        let outcome = match &result {
-            Ok(response) => Outcome::Response(response),
-            Err(error) => Outcome::NoResponse {
-                error,
-                streamed_chars,
-            },
-        };
-        cost += deps.hooks.settle(&planned, outcome).await?;
-        let response = result?;
+        let Sent {
+            response,
+            cost: paid,
+        } = send(deps, route, api_request.body(), &book, &mut filter).await?;
+        cost = checked::add(cost, paid)?;
 
         // C-9: `finish` looks at `stop_reason` before any content.
         match response.finish(route.as_str())? {
@@ -385,36 +361,28 @@ async fn ask(deps: &RunDeps<'_>, request: &RunRequest) -> Result<Completed, AppE
 /// One model request. Streamed text goes out sentence by sentence through `filter`.
 async fn send(
     deps: &RunDeps<'_>,
-    streamed: bool,
+    route: CoachRoute,
     body: Value,
     book: &FactBook,
     filter: &mut StreamFilter,
-    streamed_chars: &mut usize,
-) -> Result<MessagesResponse, CoachError> {
-    if !streamed {
-        return tokio::select! {
-            biased;
-            () = deps.cancel.cancelled() => Err(CoachError::Cancelled),
-            result = deps.anthropic.messages(body, REQUEST_TIMEOUT) => result,
-        };
-    }
+) -> Result<Sent, AppError> {
     let (tx, mut rx) = mpsc::channel(64);
-    let mut call = pin!(deps.anthropic.messages_stream(body, tx));
+    let progress = route.streams().then_some(tx);
+    let mut open = progress.is_some();
+    let mut call = pin!(deps.sender.send(route, body, progress));
     let mut cancelled = pin!(deps.cancel.cancelled());
     let mut on_event = |event: StreamEvent| {
         // A tool's label is shown when it runs, once its name is known to be allowed.
-        if let StreamEvent::TextDelta(delta) = event {
-            *streamed_chars += delta.chars().count();
-            if let Some(text) = filter.push(&delta, book) {
-                (deps.progress)(RunEvent::TextDelta(text));
-            }
+        if let StreamEvent::TextDelta(delta) = event
+            && let Some(text) = filter.push(&delta, book)
+        {
+            (deps.progress)(RunEvent::TextDelta(text));
         }
     };
-    let mut open = true;
     loop {
         tokio::select! {
             biased;
-            () = &mut cancelled => return Err(CoachError::Cancelled),
+            () = &mut cancelled => return Err(CoachError::Cancelled.into()),
             event = rx.recv(), if open => match event {
                 Some(event) => on_event(event),
                 None => open = false,

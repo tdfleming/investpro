@@ -173,9 +173,13 @@ pub enum CoachError {
         /// e.g. `enforced_spend_limit_reached` (the account's own monthly cap).
         error_code: Option<String>,
     },
-    /// No response: DNS, TLS, connection.
+    /// The connection couldn't be made (DNS, TLS, refused): nothing was sent.
     #[error("couldn't reach the API")]
     Network,
+    /// The connection was lost after the request went out, before any response. The API
+    /// may have processed (and billed) it.
+    #[error("the connection was lost")]
+    Dropped,
     /// The request, the stream's idle limit or the total limit ran out.
     #[error("timed out")]
     Timeout,
@@ -219,7 +223,7 @@ impl CoachError {
     /// SAFETY.md §9.4: only these, and only before any byte of an answer has arrived.
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Network => true,
+            Self::Network | Self::Dropped => true,
             Self::Status {
                 status, error_code, ..
             } => {
@@ -253,9 +257,10 @@ impl From<CoachError> for AppError {
             }
             CoachError::Status { .. } => (ErrorKind::Api, MSG_UNAVAILABLE),
             CoachError::Stream { .. } => (ErrorKind::Server, MSG_UNAVAILABLE),
-            CoachError::Network | CoachError::Timeout | CoachError::Interrupted => {
-                (ErrorKind::Network, MSG_UNAVAILABLE)
-            }
+            CoachError::Network
+            | CoachError::Dropped
+            | CoachError::Timeout
+            | CoachError::Interrupted => (ErrorKind::Network, MSG_UNAVAILABLE),
             CoachError::Cancelled => (ErrorKind::CancelledByUser, "Cancelled."),
             CoachError::CutOff => (ErrorKind::Api, MSG_CUT_OFF),
             CoachError::Refused { .. } => (ErrorKind::Api, MSG_REFUSED),
@@ -368,6 +373,12 @@ pub enum Finish {
 }
 
 impl MessagesResponse {
+    /// The stop reason as a short machine code, for the usage row. Use
+    /// [`MessagesResponse::finish`] to decide what the answer means.
+    pub fn stop_code(&self) -> Option<String> {
+        short_code(&json!(self.stop_reason))
+    }
+
     /// C-9: `stop_reason` first, content second. `route` is only for the log line.
     pub fn finish(&self, route: &str) -> Result<Finish, CoachError> {
         match self.stop_reason.as_deref() {

@@ -56,6 +56,9 @@ pub struct AppState {
     pub paper: Arc<crate::paper::engine::PaperEngine>,
     /// Guided order plans kept 10 minutes (`guided_plan_order`, N3-03).
     pub guided_plans: Arc<crate::commands::guided::GuidedPlanner>,
+    /// The coach (SAFETY.md §9.4): consent, key, settings, spend, and the only way to send
+    /// a coach request.
+    pub coach: Arc<crate::coach::CoachGate>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

@@ -9,10 +9,13 @@ use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+use chrono::{DateTime, Months, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use rust_decimal::Decimal;
 
+use crate::coach::api::CoachModel;
+use crate::coach::cache::CacheRow;
+use crate::coach::route::CoachRoute;
 use crate::error::AppError;
 
 /// Embedded migrations, applied in order. Never edit an applied one; add a new file.
@@ -22,6 +25,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (3, include_str!("../migrations/0003_guided_foundations.sql")),
     (4, include_str!("../migrations/0004_paper.sql")),
     (5, include_str!("../migrations/0005_journal.sql")),
+    (6, include_str!("../migrations/0006_coach.sql")),
 ];
 
 /// Unknown-order rows in these final states are pruned after this many days.
@@ -30,6 +34,8 @@ const UNKNOWN_ORDER_RETENTION_DAYS: i64 = 30;
 const INSTRUCTION_RETENTION_DAYS: i64 = 365;
 /// Local daily closes are kept this long (DB_SCHEMA.md § Retention).
 pub const DAILY_CLOSE_RETENTION_DAYS: i64 = 400;
+/// `coach_usage` rows are kept this many months (DB_SCHEMA.md § Retention).
+const COACH_USAGE_RETENTION_MONTHS: u32 = 24;
 
 impl From<rusqlite::Error> for AppError {
     fn from(err: rusqlite::Error) -> Self {
@@ -1286,7 +1292,7 @@ pub fn kv_set(db: &Db, key: &str, value: &str) -> Result<(), AppError> {
 /// `resubmitted`) after 30 days, instructions after a year. Rows still in play
 /// (`pending_send`, `checking`, `not_found`) and the audit log are kept forever. Daily
 /// closes after 400 days (the UTC date is close enough to the New York one at that
-/// range). Called once at startup (`lib.rs`, on a blocking thread).
+/// range). Cached coach answers once expired, coach usage after 24 months. Called once at startup (`lib.rs`, on a blocking thread).
 pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
     let removed_closes = prune_daily_closes(db, now.date_naive())?;
     if removed_closes > 0 {
@@ -1304,10 +1310,21 @@ pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
         "DELETE FROM option_instructions WHERE created_at < ?1",
         [instruction_cutoff],
     )?;
-    if removed_orders + removed_instructions > 0 {
+    let removed_answers =
+        conn.execute("DELETE FROM coach_cache WHERE expires_at < ?1", [ts(now)])?;
+    let removed_usage = match now.checked_sub_months(Months::new(COACH_USAGE_RETENTION_MONTHS)) {
+        Some(cutoff) => conn.execute(
+            "DELETE FROM coach_usage WHERE month < ?1",
+            [cutoff.format("%Y-%m").to_string()],
+        )?,
+        None => 0,
+    };
+    if removed_orders + removed_instructions + removed_answers + removed_usage > 0 {
         tracing::info!(
             removed_orders,
             removed_instructions,
+            removed_answers,
+            removed_usage,
             "pruned local database"
         );
     }
@@ -1490,6 +1507,97 @@ fn journal_select(
         .query_map(args, raw_journal)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter().map(journal_from).collect()
+}
+
+// ---------------------------------------------------------------------------------------
+// coach_cache
+// ---------------------------------------------------------------------------------------
+
+/// The cached answer for `cache_key`, unless it has expired at `now`. A row that no longer
+/// parses (an older app wrote it) counts as a miss.
+pub fn get_coach_answer(
+    db: &Db,
+    cache_key: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<CacheRow>, AppError> {
+    let row: Option<[String; 8]> = db
+        .conn()?
+        .query_row(
+            "SELECT route, prompt_version, model, input_hash, as_of_date, answer_json,
+                    created_at, expires_at
+               FROM coach_cache WHERE cache_key = ?1 AND expires_at > ?2",
+            [cache_key, &ts(now)],
+            |r| {
+                Ok([
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ])
+            },
+        )
+        .optional()?;
+    let Some(
+        [
+            route,
+            prompt_version,
+            model,
+            input_hash,
+            day,
+            answer,
+            created,
+            expires,
+        ],
+    ) = row
+    else {
+        return Ok(None);
+    };
+    let parsed = (
+        CoachRoute::parse(&route),
+        CoachModel::from_id(&model),
+        day.parse::<NaiveDate>().ok(),
+        serde_json::from_str(&answer).ok(),
+    );
+    let (Some(route), Some(model), Some(as_of_date), Some(answer)) = parsed else {
+        tracing::warn!("a cached coach answer couldn't be read");
+        return Ok(None);
+    };
+    Ok(Some(CacheRow {
+        cache_key: cache_key.to_owned(),
+        route,
+        prompt_version,
+        model,
+        input_hash,
+        as_of_date,
+        answer,
+        created_at: parse_ts(&created)?,
+        expires_at: parse_ts(&expires)?,
+    }))
+}
+
+/// Adds the answer, replacing the one with the same key together with its feedback.
+pub fn put_coach_answer(db: &Db, row: &CacheRow) -> Result<(), AppError> {
+    db.conn()?.execute(
+        "INSERT OR REPLACE INTO coach_cache (cache_key, route, prompt_version, model,
+           input_hash, as_of_date, answer_json, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            row.cache_key,
+            row.route.as_str(),
+            row.prompt_version,
+            row.model.id(),
+            row.input_hash,
+            row.as_of_date.to_string(),
+            serde_json::to_string(&row.answer)?,
+            ts(row.created_at),
+            ts(row.expires_at),
+        ],
+    )?;
+    Ok(())
 }
 
 /// Inserts one journal entry (trade or note).
@@ -1780,6 +1888,8 @@ mod tests {
         }
     }
 
+    const LATEST: i32 = 6;
+
     fn user_version(db: &Db) -> i32 {
         db.conn()
             .expect("conn")
@@ -1790,9 +1900,9 @@ mod tests {
     #[test]
     fn migrations_set_user_version_and_rerun_is_a_no_op() {
         let db = Db::open_in_memory().expect("open");
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), LATEST);
         migrate(&mut db.conn().expect("conn")).expect("second migrate");
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), LATEST);
         kv_set(&db, "k", "v").expect("tables still usable");
     }
 
@@ -1836,7 +1946,7 @@ mod tests {
             .expect("other tables untouched");
 
         migrate(&mut db.conn().expect("conn")).expect("to latest");
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), LATEST);
 
         type AuditRow = (i64, String, Option<String>, Option<String>, Option<String>);
         let rows: Vec<AuditRow> = {
@@ -2215,7 +2325,7 @@ mod tests {
             "v1 doesn't know pending_send"
         );
         migrate(&mut db.conn().expect("conn")).expect("to latest");
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), LATEST);
         let old = get_unknown_order(&db, "ip-old")
             .expect("get")
             .expect("kept");
@@ -2589,6 +2699,100 @@ mod tests {
         assert_eq!(ins, vec!["ipi-new".to_string()]);
     }
 
+    /// N4-02: v5 → v6 keeps every v5 row and adds the coach tables with their checks.
+    #[test]
+    fn migration_6_keeps_v5_rows_and_adds_the_coach_tables() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        for (_, sql) in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).expect("v1..v5");
+        }
+        conn.pragma_update(None, "user_version", 5).expect("v5");
+        let db = Db(Mutex::new(conn));
+        insert_unknown_order(&db, &unknown("ip-old", UnknownState::Checking, t(1)))
+            .expect("unknown row");
+        audit(&db, &entry(AuditAction::CoachKeySet, t(1))).expect("audit");
+        kv_set(&db, "mode", "guided").expect("kv");
+        db.execute_batch_for_test(
+            "INSERT INTO journal_entries (id, money, kind, note, created_at, updated_at)
+             VALUES ('j1', 'real', 'note', 'Kept.', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')",
+        )
+        .expect("journal row");
+        assert!(
+            db.execute_batch_for_test("SELECT 1 FROM coach_usage")
+                .is_err(),
+            "v5 has no coach tables"
+        );
+
+        migrate(&mut db.conn().expect("conn")).expect("to v6");
+        assert_eq!(user_version(&db), 6);
+        assert!(
+            get_unknown_order(&db, "ip-old")
+                .expect("get")
+                .is_some_and(|r| r.state == UnknownState::Checking)
+        );
+        assert_eq!(audit_rows(&db).len(), 1);
+        assert_eq!(kv_get(&db, "mode").expect("kv"), Some("guided".into()));
+        assert_eq!(
+            get_journal_entry(&db, "j1")
+                .expect("get")
+                .and_then(|j| j.note),
+            Some("Kept.".into())
+        );
+
+        let cache = |key: &str, feedback: &str| {
+            format!(
+                "INSERT INTO coach_cache (cache_key, route, prompt_version, model, input_hash,
+                   as_of_date, answer_json, feedback, created_at, expires_at)
+                 VALUES ('{key}', 'ask', '1', 'm', 'h', '2026-11-01', '{{}}', {feedback},
+                   '2026-11-01T00:00:00.000Z', '2026-11-02T00:00:00.000Z')"
+            )
+        };
+        db.execute_batch_for_test(&cache("a", "'up'"))
+            .expect("cached");
+        assert!(db.execute_batch_for_test(&cache("a", "NULL")).is_err());
+        assert!(db.execute_batch_for_test(&cache("b", "'meh'")).is_err());
+        migrate(&mut db.conn().expect("conn")).expect("rerun is a no-op");
+        assert_eq!(user_version(&db), 6);
+    }
+
+    #[test]
+    fn prune_drops_expired_coach_answers_and_usage_older_than_24_months() {
+        let db = Db::open_in_memory().expect("open");
+        let now = t(23); // 2026-11-23
+        for (key, expires) in [("old", now - chrono::Duration::days(1)), ("new", now)] {
+            db.execute_batch_for_test(&format!(
+                "INSERT INTO coach_cache (cache_key, route, prompt_version, model, input_hash,
+                   as_of_date, answer_json, created_at, expires_at)
+                 VALUES ('{key}', 'ask', '1', 'm', 'h', 'd', '{{}}', 'x', '{}')",
+                ts(expires)
+            ))
+            .expect("cache");
+        }
+        for month in ["2024-10", "2024-11", "2026-11"] {
+            db.execute_batch_for_test(&format!(
+                "INSERT INTO coach_usage (at, month, route, model, input_tokens, output_tokens,
+                   cost_usd, stop_reason)
+                 VALUES ('x', '{month}', 'ask', 'm', 1, 1, '0.01', 'end_turn')"
+            ))
+            .expect("usage");
+        }
+        prune(&db, now).expect("prune");
+        let list = |sql: &str| -> Vec<String> {
+            let conn = db.conn().expect("conn");
+            let mut stmt = conn.prepare(sql).expect("prepare");
+            stmt.query_map([], |r| r.get(0))
+                .expect("query")
+                .map(|r| r.expect("row"))
+                .collect()
+        };
+        assert_eq!(list("SELECT cache_key FROM coach_cache"), ["new"]);
+        assert_eq!(
+            list("SELECT month FROM coach_usage ORDER BY month"),
+            ["2024-11", "2026-11"]
+        );
+    }
+
     /// N3-04: v4 → v5 keeps every v4 row (paper ledger, unknown orders, kv) and adds the
     /// journal with its checks.
     #[test]
@@ -2614,8 +2818,8 @@ mod tests {
             "v4 has no journal"
         );
 
-        migrate(&mut db.conn().expect("conn")).expect("to v5");
-        assert_eq!(user_version(&db), 5);
+        migrate(&mut db.conn().expect("conn")).expect("migrate");
+        assert_eq!(user_version(&db), LATEST);
         assert_eq!(
             get_unknown_order(&db, "ip-old")
                 .expect("get")
@@ -2665,7 +2869,7 @@ mod tests {
             assert!(db.execute_batch_for_test(bad).is_err(), "{bad}");
         }
         migrate(&mut db.conn().expect("conn")).expect("rerun is a no-op");
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), LATEST);
     }
 
     #[test]
@@ -2705,7 +2909,7 @@ mod tests {
         );
 
         migrate(&mut db.conn().expect("conn")).expect("to v4");
-        assert_eq!(user_version(&db), 5);
+        assert_eq!(user_version(&db), LATEST);
 
         // Everything from v3 is still there.
         assert_eq!(

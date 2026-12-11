@@ -115,6 +115,15 @@
     "allow-paper-cancel-order",
     "allow-journal-list",
     "allow-journal-add",
-    "allow-journal-update"
+    "allow-journal-update",
+    "allow-coach-status",
+    "allow-coach-consent-text",
+    "allow-coach-consent-accept",
+    "allow-coach-opt-out",
+    "allow-coach-set-key",
+    "allow-coach-forget-key",
+    "allow-coach-get-settings",
+    "allow-coach-update-settings",
+    "allow-coach-usage"
   ]
 }

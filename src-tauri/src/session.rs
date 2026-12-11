@@ -418,6 +418,20 @@ impl Session {
         self.load_accounts(api).await
     }
 
+    /// Linux fallback (OQ-7): checks that `passphrase` opens the ClearStreet key file, so
+    /// one passphrase unlocks both key files. `Ok` when there is no file (or a keychain).
+    /// Only reads; a wrong one counts towards the same 5-try lockout as `unlock`.
+    pub fn check_key_file_passphrase(
+        &self,
+        passphrase: &SecretString,
+        now: Instant,
+    ) -> Result<(), AppError> {
+        match &self.backend {
+            KeyBackend::File(file) if file.exists() => file.unlock(passphrase, now).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
     /// Deletes the stored key and forgets everything (the command asks for confirmation).
     pub fn forget(&self) -> Result<SessionState, AppError> {
         match &self.backend {
@@ -957,6 +971,33 @@ mod tests {
             .await
             .expect("unlock");
         assert!(matches!(state, SessionState::Connected { .. }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// N4-02: the coach's key file must open with the same passphrase; checking reads only.
+    #[tokio::test]
+    async fn check_key_file_passphrase_only_accepts_the_files_own() {
+        let (dir, backend) = file_backend();
+        let h = harness(backend);
+        let check = |p: &str| {
+            h.session
+                .check_key_file_passphrase(&secret(p), Instant::now())
+        };
+        check("anything").expect("no file yet");
+        h.session
+            .connect(&api(&h), secret("good-key"))
+            .await
+            .expect("connect");
+        h.session
+            .set_key_file_passphrase(secret("correct horse battery"))
+            .expect("save");
+        let before = std::fs::read(dir.join("key.enc")).expect("read");
+        check("correct horse battery").expect("right");
+        assert_eq!(
+            check("wrong passphrase").expect_err("wrong").kind,
+            ErrorKind::Validation
+        );
+        assert_eq!(std::fs::read(dir.join("key.enc")).expect("read"), before);
         let _ = std::fs::remove_dir_all(dir);
     }
 

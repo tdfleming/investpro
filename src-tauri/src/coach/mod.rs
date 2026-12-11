@@ -7,10 +7,13 @@
 //! - [`answer`]: what happens to the model's text (C-5, C-7, C-8).
 //! - [`cache`]: cache keys and the storage trait.
 //! - [`client`]: the real client (fixed base URL, headers, timeouts, retries).
+//! - [`consent`], [`settings`], [`key`]: what the user agreed to, chose and pasted.
 //! - [`context`]: the data a request carries, and how untrusted text is wrapped (C-7).
+//! - [`gate`]: the only way to send a request: consent, key and spend cap first (C-10).
 //! - [`prompts`]: the frozen system prompts and `PROMPT_VERSION`.
-//! - [`run`]: the one entry point for every route, with its tool loop and hooks.
 //! - [`route`]: the routes, their default model and effort, and output limits.
+//! - [`run`]: the one entry point for every route, with its tool loop.
+//! - [`spend`]: the price table, reservations and usage rows.
 //! - [`sse`]: the streaming parser and message assembler.
 //! - [`tools`]: the fixed list of read-only tools (C-3).
 
@@ -18,15 +21,21 @@ pub mod answer;
 pub mod api;
 pub mod cache;
 pub mod client;
+pub mod consent;
 pub mod context;
+pub mod gate;
+pub mod key;
 pub mod prompts;
 pub mod route;
 pub mod run;
+pub mod settings;
+pub mod spend;
 pub mod sse;
 pub mod tools;
 
 pub use api::{AnthropicApi, CoachError, MessagesResponse, StreamEvent};
 pub use client::AnthropicClient;
+pub use gate::CoachGate;
 pub use route::CoachRoute;
 
 #[cfg(test)]

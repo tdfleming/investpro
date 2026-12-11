@@ -2,6 +2,8 @@
 //! storage trait. Only a finished, processed answer is ever stored: a refused, cut-off,
 //! failed or cancelled one never gets here (SAFETY.md C-9).
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde_json::Value;
@@ -10,6 +12,7 @@ use super::answer::CoachAnswer;
 use super::api::CoachModel;
 use super::prompts::PROMPT_VERSION;
 use super::route::CoachRoute;
+use crate::db::{self, Db};
 use crate::error::AppError;
 
 /// What makes two requests the same.
@@ -75,6 +78,26 @@ pub trait CoachCache: Send + Sync {
     async fn get(&self, cache_key: &str, now: DateTime<Utc>) -> Result<Option<CacheRow>, AppError>;
     /// Adds or replaces the row with this `cache_key`.
     async fn put(&self, row: CacheRow) -> Result<(), AppError>;
+}
+
+/// The `coach_cache` table.
+pub struct DbCache(pub Arc<Db>);
+
+#[async_trait]
+impl CoachCache for DbCache {
+    async fn get(&self, cache_key: &str, now: DateTime<Utc>) -> Result<Option<CacheRow>, AppError> {
+        let (db, key) = (self.0.clone(), cache_key.to_owned());
+        tokio::task::spawn_blocking(move || db::get_coach_answer(&db, &key, now))
+            .await
+            .map_err(AppError::from)?
+    }
+
+    async fn put(&self, row: CacheRow) -> Result<(), AppError> {
+        let db = self.0.clone();
+        tokio::task::spawn_blocking(move || db::put_coach_answer(&db, &row))
+            .await
+            .map_err(AppError::from)?
+    }
 }
 
 /// The row to store for a finished answer. `today` fills `as_of_date` for undated keys.
@@ -267,6 +290,40 @@ mod tests {
             key(CoachRoute::DailyBrief, CoachModel::Opus, input(), None),
         ] {
             assert_ne!(base, other);
+        }
+    }
+
+    /// The table behaves like the in-memory cache.
+    #[tokio::test]
+    async fn the_database_cache_keeps_replaces_and_expires_rows() {
+        let now = DateTime::parse_from_rfc3339("2026-12-10T15:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        let today = now.date_naive();
+        let answer: CoachAnswer = serde_json::from_value(serde_json::json!({
+            "answerId": "a1", "route": "ask", "model": "claude-opus-5-5",
+            "servedBy": "claude-opus-5-5", "text": "Né {{fig:x}} 🎉",
+            "figures": { "x": { "value": "1.50", "format": "money", "label": "x",
+                "source": "quote", "asOf": "d" } },
+            "citations": [], "unverified": [{ "start": 1, "end": 2 }], "removedSentences": 0,
+            "asOf": "d", "cached": false, "costUsd": "0.0100"
+        }))
+        .expect("answer");
+        let key = CacheKey::new(CoachRoute::Ask, CoachModel::Opus, &Value::Null, Some(today));
+        let db = Arc::new(Db::open_in_memory().expect("db"));
+        for cache in [&MemoryCache::default() as &dyn CoachCache, &DbCache(db)] {
+            assert_eq!(cache.get(&key.id(), now).await.expect("get"), None);
+            let mut row = row(&key, &answer, Duration::days(1), today, now);
+            cache.put(row.clone()).await.expect("put");
+            assert_eq!(
+                cache.get(&key.id(), now).await.expect("get"),
+                Some(row.clone())
+            );
+            let later = now + Duration::days(1);
+            assert_eq!(cache.get(&key.id(), later).await.expect("get"), None);
+            row.answer.text = "Newer.".into();
+            cache.put(row.clone()).await.expect("replace");
+            assert_eq!(cache.get(&key.id(), now).await.expect("get"), Some(row));
         }
     }
 }
