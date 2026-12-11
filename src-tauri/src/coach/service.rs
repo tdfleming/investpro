@@ -17,18 +17,22 @@ use serde::Deserialize;
 use super::answer::CoachAnswer;
 use super::api::CoachError;
 use super::cache::DbCache;
-use super::chat::{Chats, Ticket};
+use super::chat::{Chats, Run, StreamStart, Ticket};
 use super::context::{LocalReads, Scope};
-use super::gate::{CoachGate, CoachStatus};
+use super::gate::{CoachGate, CoachStatus, MSG_COACH_OFF};
 use super::route::CoachRoute;
 use super::routes::ask::{AskRequest, AskStarted};
-use super::routes::{ask, company_summary, explain_term, invalid};
-use super::run::{self, Cancel, RunDeps, RunEvent, RunRequest};
+use super::routes::daily_brief::{self, DailyBrief};
+use super::routes::pretrade::{self, PretradeReview};
+use super::routes::{ask, company_summary, explain_term, invalid, reason_tag};
+use super::run::{self, Cancel, Completed, RunDeps, RunEvent, RunRequest};
 use super::tools::Sources;
 use crate::clearstreet::read_only::ReadOnlyApi;
 use crate::commands::accounts::new_york_date;
+use crate::commands::guided::StoredPlan;
 use crate::db::{self, CoachFeedback, Db};
 use crate::error::AppError;
+use crate::guided::journal::{TradeReason, TradeToTag};
 use crate::learn::BroadFundList;
 use crate::session::KnownAccounts;
 
@@ -101,7 +105,7 @@ impl CoachService {
         request: RunRequest,
         cancel: &Cancel,
         progress: &(dyn Fn(RunEvent) + Send + Sync),
-    ) -> Result<CoachAnswer, AppError> {
+    ) -> Result<Completed, AppError> {
         let work = async {
             let sources = Sources {
                 api: self.api.as_ref(),
@@ -117,7 +121,7 @@ impl CoachService {
                 cancel,
                 progress,
             };
-            Ok(run::run(&deps, request).await?.answer)
+            run::run(&deps, request).await
         };
         tokio::select! {
             biased;
@@ -128,9 +132,33 @@ impl CoachService {
 
     async fn once(&self, request: RunRequest) -> Result<CoachAnswer, AppError> {
         let (ticket, scope) = self.scope().await?;
+        Ok(self.once_for(ticket, scope, request).await?.answer)
+    }
+
+    async fn once_for(
+        &self,
+        ticket: Ticket,
+        scope: Scope,
+        request: RunRequest,
+    ) -> Result<Completed, AppError> {
         let run = self.chats.start_once(ticket)?;
-        let answer = self.answer(scope, request, run.cancel(), &|_| {}).await;
-        run.finish(answer)
+        let (answer, json) = match self.answer(scope, request, run.cancel(), &|_| {}).await {
+            Ok(Completed { answer, json }) => (Ok(answer), json),
+            Err(e) => (Err(e), None),
+        };
+        let answer = run.finish(answer)?;
+        Ok(Completed { answer, json })
+    }
+
+    /// Runs a request whose answer goes out as events, after [`Self::start_delay`].
+    fn spawn(self: &Arc<Self>, run: Run, scope: Scope, request: RunRequest) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(this.start_delay).await;
+            let progress = |event| run.progress(event);
+            let done = this.answer(scope, request, run.cancel(), &progress).await;
+            let _ = run.finish(done.map(|d| d.answer));
+        });
     }
 
     /// `coach_ask`. Everything that can be checked without the API is an error of the
@@ -149,13 +177,7 @@ impl CoachService {
         };
         let settings = self.gate.route_settings(CoachRoute::Ask);
         let request = ask::request(settings, req.text, req.context, history);
-        let this = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(this.start_delay).await;
-            let progress = |event| run.progress(event);
-            let answer = this.answer(scope, request, run.cancel(), &progress).await;
-            let _ = run.finish(answer);
-        });
+        self.spawn(run, scope, request);
         Ok(started)
     }
 
@@ -182,6 +204,81 @@ impl CoachService {
         let today = new_york_date((self.clock)());
         let request = company_summary::request(settings, instrument_id, refresh, today)?;
         self.once(request).await
+    }
+
+    /// `coach_pretrade_review`, for a plan that belongs to the current mode, money and account.
+    /// The facts are the plan's own, whatever the coach does (C-6).
+    pub async fn pretrade_review(&self, plan: &StoredPlan) -> PretradeReview {
+        let (answer, coach_error) = match self.review(plan).await {
+            Ok(answer) => (Some(answer), None),
+            Err(e) if e.message == MSG_COACH_OFF => (None, None),
+            Err(e) => (None, Some(e)),
+        };
+        PretradeReview {
+            facts: plan.plan.facts.clone(),
+            answer,
+            coach_error,
+        }
+    }
+
+    async fn review(&self, plan: &StoredPlan) -> Result<CoachAnswer, AppError> {
+        self.gate.ensure_on().await?;
+        let (ticket, scope) = self.scope().await?;
+        // It may have changed since the caller looked.
+        if !plan.is_for(scope.money, scope.account_id) {
+            return Err(CoachError::Cancelled.into());
+        }
+        let answer = plan.review.get_or_ask(async {
+            let settings = self.gate.route_settings(CoachRoute::PretradeReview);
+            let today = new_york_date((self.clock)());
+            let request = pretrade::request(settings, plan, &scope, today);
+            Ok(self.once_for(ticket, scope, request).await?.answer)
+        });
+        let answer = answer.await?;
+        // A kept answer, and one another call asked for.
+        self.chats.check(&ticket)?;
+        Ok(answer)
+    }
+
+    /// `coach_daily_brief`: today's stored brief, else the id of the request that makes one.
+    /// While one is running its id is returned, and no other is started.
+    pub async fn daily_brief(self: &Arc<Self>, refresh: bool) -> Result<DailyBrief, AppError> {
+        self.gate.ensure_on().await?;
+        let (ticket, scope) = self.scope().await?;
+        let now = (self.clock)();
+        let settings = self.gate.route_settings(CoachRoute::DailyBrief);
+        let request = daily_brief::request(settings, refresh, new_york_date(now));
+        let cache = DbCache(self.db.clone());
+        let local = LocalReads::new(self.db.clone());
+        if let Some(answer) = run::stored(&cache, &local, &scope, now, &request).await? {
+            self.chats.check(&ticket)?;
+            return Ok(DailyBrief::Cached(Box::new(answer)));
+        }
+        Ok(DailyBrief::RequestId(
+            match self.chats.start_stream(ticket, CoachRoute::DailyBrief)? {
+                StreamStart::Running(id) => id,
+                StreamStart::New(run) => {
+                    let id = run.request_id().to_owned();
+                    self.spawn(run, scope, request);
+                    id
+                }
+            },
+        ))
+    }
+
+    /// `trade_reason_tag`: `None` when none of the reasons fits. An error when the coach is off,
+    /// failed, or the money or account is no longer the trade's.
+    pub async fn reason_tag(&self, trade: &TradeToTag) -> Result<Option<TradeReason>, AppError> {
+        self.gate.ensure_on().await?;
+        let (ticket, scope) = self.scope().await?;
+        let same_account = trade.account_id.is_none() || trade.account_id == scope.account_id;
+        if trade.money != scope.money || !same_account {
+            return Err(CoachError::Cancelled.into());
+        }
+        let settings = self.gate.route_settings(CoachRoute::TradeReasonTag);
+        let request = reason_tag::request(settings, trade, &scope);
+        let done = self.once_for(ticket, scope, request).await?;
+        Ok(done.json.and_then(|j| reason_tag::tag(trade.side, &j)))
     }
 
     /// `coach_feedback`: only ever written to the local database, so it also works while the
@@ -264,3 +361,7 @@ fn never_send(known: &KnownAccounts, older: &[i64]) -> Vec<String> {
 #[cfg(test)]
 #[path = "service_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "review_tests.rs"]
+mod review_tests;

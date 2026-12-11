@@ -3,7 +3,10 @@
 
 pub mod ask;
 pub mod company_summary;
+pub mod daily_brief;
 pub mod explain_term;
+pub mod pretrade;
+pub mod reason_tag;
 
 use std::collections::BTreeMap;
 

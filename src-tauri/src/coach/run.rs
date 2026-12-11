@@ -14,7 +14,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{Duration, NaiveDate};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -25,7 +25,9 @@ use super::api::{
 };
 use super::cache::{self, CacheKey, CoachCache};
 use super::client::REQUEST_TIMEOUT;
-use super::context::{CoachScreenContext, RouteData, Turn, history_messages, user_content};
+use super::context::{
+    CoachScreenContext, LocalReads, RouteData, Scope, Turn, history_messages, user_content,
+};
 use super::gate::CoachGate;
 use super::prompts;
 use super::route::CoachRoute;
@@ -126,6 +128,8 @@ pub enum RunEvent {
     Tool { label: &'static str },
 }
 
+pub type Compose = Box<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+
 /// What the answer is.
 pub enum Output {
     /// Text for the restricted renderer.
@@ -135,7 +139,7 @@ pub enum Output {
         schema: Value,
         /// The text to show, taken from the JSON. It is processed like any answer. `None`
         /// when the JSON isn't usable.
-        compose: fn(&Value) -> Option<String>,
+        compose: Compose,
     },
 }
 
@@ -189,25 +193,16 @@ pub struct Completed {
 /// the caller decides whether to show one while the coach is off.
 pub async fn run(deps: &RunDeps<'_>, request: RunRequest) -> Result<Completed, AppError> {
     let now = deps.sources.now;
+    let (local, scope) = (&deps.sources.local, &deps.sources.scope);
     let key = match &request.cache {
-        Some(policy) => Some(cache_key(deps, &request, policy).await?),
+        Some(policy) => Some(cache_key(local, scope, &request, policy).await?),
         None => None,
     };
     if let (Some(key), Some(policy)) = (&key, &request.cache)
         && !policy.refresh
+        && let Some(answer) = lookup(deps.cache, key, now).await
     {
-        match deps.cache.get(&key.id(), now).await {
-            Ok(Some(row)) => {
-                let answer = CoachAnswer {
-                    cached: true,
-                    cost_usd: cost_text(Decimal::ZERO),
-                    ..row.answer
-                };
-                return Ok(Completed { answer, json: None });
-            }
-            Ok(None) => {}
-            Err(e) => tracing::warn!(kind = ?e.kind, "couldn't read the coach cache"),
-        }
+        return Ok(Completed { answer, json: None });
     }
 
     let completed = ask(deps, &request).await?;
@@ -221,17 +216,42 @@ pub async fn run(deps: &RunDeps<'_>, request: RunRequest) -> Result<Completed, A
     Ok(completed)
 }
 
+/// The stored answer [`run`] would give without a request.
+pub async fn stored(
+    cache: &dyn CoachCache,
+    local: &LocalReads,
+    scope: &Scope,
+    now: DateTime<Utc>,
+    request: &RunRequest,
+) -> Result<Option<CoachAnswer>, AppError> {
+    let Some(policy) = request.cache.as_ref().filter(|p| !p.refresh) else {
+        return Ok(None);
+    };
+    let key = cache_key(local, scope, request, policy).await?;
+    Ok(lookup(cache, &key, now).await)
+}
+
+async fn lookup(cache: &dyn CoachCache, key: &CacheKey, now: DateTime<Utc>) -> Option<CoachAnswer> {
+    match cache.get(&key.id(), now).await {
+        Ok(row) => row.map(|row| row.answer.as_cached()),
+        Err(e) => {
+            tracing::warn!(kind = ?e.kind, "couldn't read the coach cache");
+            None
+        }
+    }
+}
+
 /// An answer about the user's money must never be served for other money, another account or
 /// an older plan, so those are part of the key of every such route.
 async fn cache_key(
-    deps: &RunDeps<'_>,
+    local: &LocalReads,
+    scope: &Scope,
     request: &RunRequest,
     policy: &CachePolicy,
 ) -> Result<CacheKey, AppError> {
     let mut input = json!({ "input": policy.input });
     if request.route.about_the_user() {
-        let scope = &deps.sources.scope;
-        let plan = deps.sources.local.plan().await?;
+        let plan = local.plan().await?;
         input["money"] = json!(scope.money);
         input["account"] = json!(scope.account_id);
         input["plan_version"] = json!(plan.map(|p| p.version));

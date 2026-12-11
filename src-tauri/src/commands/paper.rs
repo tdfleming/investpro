@@ -27,6 +27,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use tauri::State;
 
+use crate::commands::coach::tag_reasons_later;
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
 use crate::guided::journal::{self, TradeSeed};
@@ -376,7 +377,11 @@ pub async fn paper_submit(
         dialog: state.dialog.clone(),
         db: state.db.clone(),
     };
-    submit(&deps, &token).await
+    let result = submit(&deps, &token).await?;
+    let placed = result.filled.iter().chain(&result.open);
+    let placed = placed.map(|o| o.id.clone()).collect();
+    tag_reasons_later(&state, Money::Practice, None, placed);
+    Ok(result)
 }
 
 #[tauri::command]

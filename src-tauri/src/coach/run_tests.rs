@@ -615,7 +615,7 @@ async fn json_routes_return_the_json_and_process_its_text() {
     let json_request = || RunRequest {
         output: Output::Json {
             schema: json!({ "type": "object" }),
-            compose,
+            compose: Box::new(compose),
         },
         ..request(CoachRoute::CompanySummary, "?")
     };

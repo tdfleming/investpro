@@ -9,6 +9,7 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::clearstreet::models::Order;
+use crate::commands::coach::tag_reasons_later;
 use crate::commands::live::selected_account as selected_account_info;
 use crate::error::AppError;
 use crate::mode::{Mode, Money};
@@ -146,7 +147,7 @@ pub async fn submit_batch(
     let track_unknown = move |account_id: i64, ids: Vec<String>| {
         reconciler.track(account_id, ids);
     };
-    submit::submit_batch(
+    let result = submit::submit_batch(
         &SubmitDeps {
             api: state.api.as_ref(),
             previews: &state.previews,
@@ -159,7 +160,12 @@ pub async fn submit_batch(
         },
         &token,
     )
-    .await
+    .await?;
+    let accepted = result.accepted.iter().map(|o| o.client_order_id.clone());
+    let unknown = result.unknown.iter().map(|o| o.client_order_id.clone());
+    let sent = accepted.chain(unknown).collect();
+    tag_reasons_later(&state, Money::Real, Some(account.id), sent);
+    Ok(result)
 }
 
 /// Reads the order, validates `changes` against its type and stores the exact PATCH body

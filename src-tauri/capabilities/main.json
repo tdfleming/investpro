@@ -130,6 +130,8 @@
     "allow-coach-cancel",
     "allow-coach-explain-term",
     "allow-coach-company-summary",
+    "allow-coach-pretrade-review",
+    "allow-coach-daily-brief",
     "allow-coach-feedback"
   ]
 }
