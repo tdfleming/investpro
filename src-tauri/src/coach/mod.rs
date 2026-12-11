@@ -5,14 +5,17 @@
 //! - [`api`]: the [`AnthropicApi`] seam, request body rules (C-2) and `stop_reason`
 //!   handling (C-9).
 //! - [`client`]: the real client (fixed base URL, headers, timeouts, retries).
+//! - [`route`]: the routes, their default model and effort, and output limits.
 //! - [`sse`]: the streaming parser and message assembler.
 
 pub mod api;
 pub mod client;
+pub mod route;
 pub mod sse;
 
 pub use api::{AnthropicApi, CoachError, MessagesResponse, StreamEvent};
 pub use client::AnthropicClient;
+pub use route::CoachRoute;
 
 #[cfg(test)]
 mod tests {
