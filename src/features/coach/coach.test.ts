@@ -2,6 +2,9 @@
 // can't reach an order-changing command (SAFETY.md C-3, C-4).
 import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../../lib/queryClient";
+import { ALERT_COPY } from "../alerts/AlertInWords";
+import { DISCOVER_COPY } from "../discover/copy";
+import { HOLDINGS_COPY } from "../holdings/copy";
 import { FIT_COPY } from "../market/guided/PlanFitCard";
 import { COACH_COPY, ROUTES, SUGGESTED, modelName, servedByAnother } from "./copy";
 import { coachContext, parseScreen } from "./screenContext";
@@ -57,7 +60,7 @@ describe("advice-language rules (UI_SPEC §10.13)", () => {
     /\b(you should (buy|sell|invest)|i('d)? recommend|my recommendation|(buy|sell|act) now|don't miss|guaranteed|can't lose|risk-free|sure thing|will (go up|go down|rise|fall)|price target|best stock|safe investment|you can't go wrong|get rich)\b/i;
 
   it("no coach string uses a banned phrase or an emoji", () => {
-    const text = [COACH_COPY, FIT_COPY].flatMap((copy) =>
+    const text = [COACH_COPY, FIT_COPY, DISCOVER_COPY, HOLDINGS_COPY, ALERT_COPY].flatMap((copy) =>
       Object.values(copy).map((v) =>
         typeof v === "string" ? v : String((v as (...a: unknown[]) => unknown)("1", "x")),
       ),
@@ -76,6 +79,11 @@ describe("imports", () => {
       "./*.{ts,tsx}",
       "../market/guided/*.tsx",
       "../settings/CoachCard.tsx",
+      "../discover/*.{ts,tsx}",
+      "../alerts/*.{ts,tsx}",
+      "../holdings/{HoldingsPage.tsx,rebalanceStore.ts}",
+      "!../discover/*.test.{ts,tsx}",
+      "!../alerts/*.test.{ts,tsx}",
       "!./*.test.{ts,tsx}",
       "!./testUtils.tsx",
       "!../market/guided/*.test.tsx",

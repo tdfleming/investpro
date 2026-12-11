@@ -35,16 +35,20 @@ export type CoachTurn = {
 };
 
 export type CoachTab = "coach" | "omni";
+/** What the coach tab shows: the chat, or the alert box (UI_SPEC §10.9). */
+export type CoachTask = "ask" | "alert";
 
 type CoachStore = {
   tab: CoachTab;
+  task: CoachTask;
   conversationId: string | null;
   turns: CoachTurn[];
   /** Events that arrived before `coach_ask` replied; at most one request waits at a time. */
   early: CoachResponseEvent[];
-  /** Bumped to move focus to the question box. */
+  /** Bumped to move focus to the question box (and show the chat). */
   focusSeq: number;
   selectTab: (tab: CoachTab) => void;
+  selectTask: (task: CoachTask) => void;
   focusComposer: () => void;
   begin: (turn: Pick<CoachTurn, "kind" | "question" | "termId">) => string;
   /** `coach_ask` replied. False when its turn is gone (the conversation was cleared). */
@@ -93,10 +97,12 @@ const EMPTY = { conversationId: null, turns: [], early: [] };
 
 export const useCoachStore = create<CoachStore>((set, get) => ({
   tab: "coach",
+  task: "ask",
   ...EMPTY,
   focusSeq: 0,
   selectTab: (tab) => set({ tab }),
-  focusComposer: () => set((s) => ({ focusSeq: s.focusSeq + 1 })),
+  selectTask: (task) => set({ task }),
+  focusComposer: () => set((s) => ({ focusSeq: s.focusSeq + 1, task: "ask" })),
   begin: (turn) => {
     lastId += 1;
     const id = `turn-${lastId}`;
@@ -148,6 +154,13 @@ export const useCoachStore = create<CoachStore>((set, get) => ({
   clearConversation: () => set({ ...EMPTY }),
 }));
 
+const onCleared = new Set<() => void>();
+
+/** Runs `clear` whenever the coach's memory is cleared (suggestions outside the chat). */
+export function onCoachCleared(clear: () => void): void {
+  onCleared.add(clear);
+}
+
 /**
  * Account, session, mode or money change, opt-out, key removal: nothing carries over. Stops
  * what is running first: without its turn there is no Stop button, and an answer nobody can
@@ -162,6 +175,7 @@ export function clearCoachConversation(): void {
     }
   }
   clearConversation();
+  for (const clear of onCleared) clear();
 }
 
 /**

@@ -5,6 +5,8 @@ import { ConsentPage } from "./features/coach/ConsentPage";
 import { ConnectPage, PassphrasePage } from "./features/connect/ConnectPage";
 import { UnlockPage } from "./features/connect/UnlockPage";
 import { PortfolioPage } from "./features/dashboard/PortfolioPage";
+import { DiscoverPage } from "./features/discover/DiscoverPage";
+import { HoldingsPage } from "./features/holdings/HoldingsPage";
 import { JournalPage } from "./features/journal/JournalPage";
 import { InstrumentPage } from "./features/market/InstrumentPage";
 import { MarketsPage } from "./features/markets/MarketsPage";
@@ -40,8 +42,8 @@ function guidedShellRoutes(practice: boolean) {
     <>
       <Route path="/" element={<Navigate to="/today" replace />} />
       <Route path="/today" element={<TodayPage />} />
-      <Route path="/discover" element={<GuidedPlaceholder title="Discover" />} />
-      <Route path="/holdings" element={<GuidedPlaceholder title="Holdings" />} />
+      <Route path="/discover" element={<DiscoverPage />} />
+      <Route path="/holdings" element={<HoldingsPage />} />
       <Route path="/trade" element={<TradePage />} />
       <Route path="/trade/:instrumentId" element={<TradePage />} />
       <Route path="/journal" element={<JournalPage />} />

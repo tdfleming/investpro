@@ -311,6 +311,19 @@ describe("TodayPage", () => {
     expect(await screen.findByText("Holdings page")).toBeInTheDocument();
   });
 
+  it("Rebalance… leads to Holdings, only for drift and cash reasons (N5-05)", async () => {
+    happyPath();
+    const user = userEvent.setup();
+    renderPage();
+    const attention = await screen.findByRole("region", { name: TODAY_COPY.attention.title });
+    await within(attention).findByRole("button", { name: /^Review: Broad funds are/ });
+    const buttons = within(attention).getAllByRole("button", { name: /^Rebalance…/ });
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toHaveAccessibleName(/^Rebalance… Broad funds are/);
+    await user.click(buttons[0]);
+    expect(await screen.findByText("Holdings page")).toBeInTheDocument();
+  });
+
   it("holdings row opens the company page", async () => {
     happyPath();
     const user = userEvent.setup();

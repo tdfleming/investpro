@@ -2,21 +2,25 @@
 // streams it is shown as plain text and isn't read out; the end is announced once.
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { Button, CitationChip, ErrorState, RichText, Skeleton } from "../../components";
+import { useLocation } from "react-router-dom";
+import { Button, CitationChip, ErrorState, RichText, Segmented, Skeleton } from "../../components";
 import { fmtMoney } from "../../lib/format";
 import { coachFeedback } from "../../lib/ipc";
 import { toAppError, type AppError, type CoachAnswer } from "../../lib/types";
+import { AlertInWords } from "../alerts/AlertInWords";
 import { Composer } from "../omni/Composer";
 import { FeedbackRow } from "../omni/Feedback";
-import { isRunning, useCoachStore, type CoachTurn } from "./coachStore";
+import { CapReached, SetUpCoachButton } from "./CoachGate";
+import { isRunning, useCoachStore, type CoachTask, type CoachTurn } from "./coachStore";
 import { COACH_COPY, SUGGESTED, modelName, servedByAnother } from "./copy";
 import { askCoach, stopCoach, turnProblem, useCoachStatus } from "./queries";
 import { coachContext, parseScreen } from "./screenContext";
 import { nearLimit } from "./spend";
 
-export const CONSENT_PATH = "/coach/consent";
-export const SETTINGS_PATH = "/settings#coach";
+const TASKS: readonly { value: CoachTask; label: string }[] = [
+  { value: "ask", label: COACH_COPY.askTask },
+  { value: "alert", label: COACH_COPY.alertTask },
+];
 const MAX_CHARS = 4000;
 /** Closer to the end than this counts as "at the end" (keeps following the answer). */
 const FOLLOW_PX = 48;
@@ -182,27 +186,19 @@ function Messages({ turns }: { turns: CoachTurn[] }) {
   );
 }
 
-/** "Set up the coach" goes to the consent screen and comes back to this screen after. */
 function NotSetUp() {
-  const navigate = useNavigate();
-  const { pathname } = useLocation();
   return (
     <div className="flex flex-col items-start gap-3 p-4" data-testid="coach-not-set-up">
       <p className="text-[14px] text-text">{COACH_COPY.notSetUp}</p>
-      {pathname !== CONSENT_PATH && (
-        <Button
-          variant="primary"
-          onClick={() => navigate(CONSENT_PATH, { state: { from: pathname } })}
-        >
-          {COACH_COPY.setUp}
-        </Button>
-      )}
+      <SetUpCoachButton variant="primary" />
     </div>
   );
 }
 
 export function CoachPanel() {
   const status = useCoachStatus();
+  const task = useCoachStore((s) => s.task);
+  const selectTask = useCoachStore((s) => s.selectTask);
   if (status.isPending) {
     return (
       <div className="flex flex-col gap-2 p-4" aria-busy="true">
@@ -229,14 +225,20 @@ export function CoachPanel() {
           {COACH_COPY.fakeCoach}
         </p>
       )}
-      <Chat spent={status.data.spent} cap={status.data.cap} capReached={status.data.capReached} />
+      <div className="shrink-0 border-b border-line px-4 py-2">
+        <Segmented ariaLabel={COACH_COPY.task} options={TASKS} value={task} onChange={selectTask} />
+      </div>
+      {task === "alert" ? (
+        <AlertInWords />
+      ) : (
+        <Chat spent={status.data.spent} cap={status.data.cap} capReached={status.data.capReached} />
+      )}
     </>
   );
 }
 
 function Chat({ spent, cap, capReached }: { spent: string; cap: string; capReached: boolean }) {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const { pathname } = useLocation();
   const turns = useCoachStore((s) => s.turns);
   const focusSeq = useCoachStore((s) => s.focusSeq);
@@ -257,11 +259,8 @@ function Chat({ spent, cap, capReached }: { spent: string; cap: string; capReach
     <>
       <Messages turns={turns} />
       {capReached ? (
-        <div className="flex flex-col items-start gap-2 border-t border-line p-3" role="status">
-          <p className="text-[13px] text-live">{limitText}</p>
-          <Button size="sm" onClick={() => navigate(SETTINGS_PATH)}>
-            {COACH_COPY.openSettings}
-          </Button>
+        <div className="border-t border-line p-3">
+          <CapReached cap={cap} />
         </div>
       ) : (
         !busy &&

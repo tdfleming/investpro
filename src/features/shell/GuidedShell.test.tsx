@@ -48,6 +48,8 @@ vi.mock("../market/InstrumentPage", () => ({ InstrumentPage: () => <h1>Instrumen
 vi.mock("../settings/SettingsPage", () => ({ SettingsPage: () => <h1>Settings</h1> }));
 vi.mock("../today/TodayPage", () => ({ TodayPage: () => <h1>Today</h1> }));
 vi.mock("../practice/PracticePage", () => ({ PracticePage: () => <h1>Practice</h1> }));
+vi.mock("../discover/DiscoverPage", () => ({ DiscoverPage: () => <h1>Discover</h1> }));
+vi.mock("../holdings/HoldingsPage", () => ({ HoldingsPage: () => <h1>Holdings</h1> }));
 vi.mock("../trade/TradePage", () => ({ TradePage: () => <h1>Trade</h1> }));
 vi.mock("../journal/JournalPage", () => ({ JournalPage: () => <h1>Journal</h1> }));
 

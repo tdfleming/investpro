@@ -27,6 +27,7 @@ export const TODAY_COPY = {
     // Invented (UI_SPEC §10.3 has no empty sentence for this list).
     empty: "Nothing needs your attention right now.",
     review: "Review",
+    rebalance: "Rebalance…",
   },
   holdings: {
     title: "Holdings",

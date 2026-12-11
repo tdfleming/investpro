@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addDecimal,
   chartGeometry,
   compareDecimal,
   fromScaled,
@@ -24,6 +25,15 @@ describe("compareDecimal", () => {
   it("returns null for non-decimals", () => {
     expect(compareDecimal("abc", "1")).toBeNull();
     expect(compareDecimal("1", "")).toBeNull();
+  });
+});
+
+describe("addDecimal", () => {
+  it("adds exactly, and refuses non-decimals", () => {
+    expect(addDecimal("0.1", "0.2")).toBe("0.30000000");
+    expect(addDecimal("9007199254740993", "-1")).toBe("9007199254740992.00000000");
+    expect(addDecimal("", "1")).toBeNull();
+    expect(addDecimal("1", "abc")).toBeNull();
   });
 });
 

@@ -15,6 +15,12 @@ export const COACH_COPY = {
   setUp: "Set up the coach",
   turnOn: "Turn on the coach",
 
+  suggestOnly: "The coach only suggests. Nothing happens until you review and confirm.",
+  dismiss: "Dismiss",
+
+  task: "What to do with the coach",
+  askTask: "Ask a question",
+  alertTask: "Set an alert",
   conversation: "Coach conversation",
   composer: "Ask the coach",
   send: "Send question",
