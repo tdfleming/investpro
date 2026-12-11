@@ -1,9 +1,12 @@
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
 use super::*;
-use crate::coach::api::{MSG_REFUSED, MSG_UNAVAILABLE};
+use crate::coach::api::{
+    AnthropicApi, MSG_REFUSED, MSG_UNAVAILABLE, MessagesResponse, StreamEvent,
+};
 use crate::coach::chat::{Basis, MAX_CONVERSATIONS, MSG_STILL_ANSWERING, ResponseStatus, Run};
 use crate::coach::gate::MSG_COACH_OFF;
 use crate::coach::routes::ask::{MAX_QUESTION_CHARS, MSG_EMPTY, MSG_TOO_LONG};
@@ -451,6 +454,31 @@ async fn a_late_answer_is_never_shown_or_written_back() {
     assert!(chats.rateable(&answer.answer_id).is_none());
 }
 
+/// A clear between taking the ticket and starting the run, with everything else the same as
+/// before (there and back again): the question belongs to what was cleared, so it isn't sent.
+#[tokio::test]
+async fn a_ticket_from_before_a_clear_starts_nothing() {
+    let anthropic = fake([text("Hi.")]);
+    let app = CoachApp::new(anthropic.clone(), Money::Real).await;
+    let (started, _) = app.answer("First?", None).await;
+    let chats = &app.service.chats;
+    let ticket = chats.ticket().expect("ticket");
+    chats.clear();
+    let id = Some(started.conversation_id.as_str());
+    for refused in [
+        chats.start_ask(ticket, id, "Second?".into()).err(),
+        chats.start_ask(ticket, None, "Second?".into()).err(),
+        chats.start_once(ticket).err(),
+    ] {
+        assert_eq!(refused.expect("stale").kind, ErrorKind::CancelledByUser);
+    }
+    assert_eq!(chats.counts(), (0, 0), "nothing was started");
+    assert_eq!(anthropic.calls().len(), 1);
+    chats
+        .start_once(chats.ticket().expect("ticket"))
+        .expect("a new one is fine");
+}
+
 /// Between a switch and its clear, the comparison with the present already refuses.
 #[test]
 fn an_answer_for_another_basis_is_dropped_even_before_the_clear() {
@@ -770,12 +798,7 @@ async fn company_summary_has_the_five_sections_and_is_kept_for_the_day() {
         form["what_it_does"] = json!(what);
         Reply::json(form)
     };
-    let anthropic = fake([
-        newer("Real."),
-        newer("Again."),
-        newer("Practice."),
-        newer("Next day."),
-    ]);
+    let anthropic = fake([newer("First."), newer("Again."), newer("Next day.")]);
     let app = CoachApp::new(anthropic.clone(), Money::Real).await;
     let err = app.service.company_summary("AAPL", false).await;
     validation(&err.expect_err("not an id"), "instrumentId");
@@ -807,17 +830,86 @@ async fn company_summary_has_the_five_sections_and_is_kept_for_the_day() {
     let fresh = app.service.company_summary(APPLE, true).await.expect("a");
     assert!(fresh.text.contains("Again.") && !fresh.cached);
 
-    let practice = {
-        app.set_money(Money::Practice).await;
-        app.service.company_summary(APPLE, false).await.expect("a")
-    };
-    assert!(practice.text.contains("Practice."), "never the real one");
+    // It is about the company only: other money, another account or a new plan doesn't pay
+    // for it again.
+    app.set_money(Money::Practice).await;
+    let practice = app.service.company_summary(APPLE, false).await.expect("a");
+    assert!(practice.cached && practice.text.contains("Again."));
     app.set_money(Money::Real).await;
-    let real = app.service.company_summary(APPLE, false).await.expect("a");
-    assert!(real.cached && real.text.contains("Again."));
+    app.session.select_account(OTHER_ACCOUNT).expect("switch");
+    let other = app.service.company_summary(APPLE, false).await.expect("a");
+    assert!(other.cached && other.text.contains("Again."));
+    let plans = crate::guided::plan::get_plans(&app.db).expect("plans");
+    let now = crate::testing::fake_reads::now();
+    let draft = crate::guided::plan::save_draft(&app.db, &plans.accepted.expect("plan").plan, now)
+        .expect("draft");
+    crate::guided::plan::accept(&app.db, draft.version, &draft.created_at, now).expect("accept");
+    let planned = app.service.company_summary(APPLE, false).await.expect("a");
+    assert!(planned.cached && planned.text.contains("Again."));
     app.days_later.store(1, Ordering::SeqCst);
     let next = app.service.company_summary(APPLE, false).await.expect("a");
     assert!(next.text.contains("Next day.") && !next.cached);
+}
+
+/// Nothing about the user goes along with a question that isn't about them, not even whether
+/// they use practice or real money.
+#[tokio::test]
+async fn the_kind_of_money_is_only_sent_where_the_answer_depends_on_it() {
+    let anthropic = fake([text("A fund."), Reply::json(form()), text("Yes.")]);
+    let app = CoachApp::new(anthropic.clone(), Money::Practice).await;
+    let term = crate::learn::glossary().expect("glossary")[0].id.clone();
+    app.service.explain_term(&term).await.expect("answer");
+    app.service.company_summary(APPLE, false).await.expect("ok");
+    app.answer("Am I on plan?", None).await;
+    let calls = anthropic.calls();
+    for body in &calls[..2] {
+        let messages = body["messages"].to_string();
+        assert!(
+            !messages.contains("money") && !messages.contains("practice"),
+            "{messages}"
+        );
+    }
+    assert!(calls[0]["messages"].to_string().contains(&term));
+    let ask = calls[2]["messages"].to_string();
+    assert!(ask.contains(r#"\"money\":\"practice\""#), "{ask}");
+}
+
+/// The answer arrives as a stream, so it may take longer than a whole reply is given, but
+/// the screen gets it only when it is complete.
+#[tokio::test]
+async fn a_company_summary_is_streamed_inside_rust_only() {
+    let api = Arc::new(StreamOnly(FakeAnthropic::new().script([
+        Reply::tool_use("get_quote", json!({ "instrument_id": APPLE })),
+        Reply::json(form()),
+    ])));
+    let app = CoachApp::new(api.clone(), Money::Real).await;
+    let done = app.service.company_summary(APPLE, false).await.expect("ok");
+    assert!(done.text.contains("It makes phones."));
+    assert_eq!(api.0.calls().len(), 2);
+    assert!(app.events.lock().expect("lock").is_empty());
+}
+
+/// Fails every request that waits for the whole reply.
+struct StreamOnly(FakeAnthropic);
+
+#[async_trait::async_trait]
+impl AnthropicApi for StreamOnly {
+    async fn messages(&self, _: Value, _: Duration) -> Result<MessagesResponse, CoachError> {
+        Err(CoachError::Timeout)
+    }
+    async fn messages_stream(
+        &self,
+        body: Value,
+        tx: mpsc::Sender<StreamEvent>,
+    ) -> Result<MessagesResponse, CoachError> {
+        self.0.messages_stream(body, tx).await
+    }
+    async fn count_tokens(&self, body: Value) -> Result<u64, CoachError> {
+        self.0.count_tokens(body).await
+    }
+    async fn validate_key(&self, key: &secrecy::SecretString) -> Result<(), CoachError> {
+        self.0.validate_key(key).await
+    }
 }
 
 #[tokio::test]

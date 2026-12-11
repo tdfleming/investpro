@@ -1,50 +1,27 @@
 //! What happens to the model's text before anyone sees it (SAFETY.md C-5, C-7, C-8):
-//! references resolved from data, unknown ones removed, banned phrases replaced, and
+//! references resolved from data, unknown ones removed, advice and promises replaced, and
 //! numbers that aren't references marked.
 //!
 //! The text is untrusted. One function does the work one sentence at a time, so the
 //! streamed text ([`StreamFilter`]) and the final answer ([`process`]) always agree. The
 //! stream shows a sentence only once it is complete and checked: the user never sees a raw
-//! `{{fig:…}}` / `[[c:…]]` token or a banned phrase, not even for a moment.
+//! `{{fig:…}}` / `[[c:…]]` token or a removed sentence, not even for a moment.
 
 use std::collections::BTreeMap;
 
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 
+use super::advice::{self, Advice};
 use super::api::CoachModel;
 use super::route::CoachRoute;
 
-/// Replaces a sentence holding a banned phrase (SAFETY.md C-8).
+/// Replaces a sentence that tells the user what to do with money (SAFETY.md C-8).
 pub const REMOVED_SENTENCE: &str = "[Removed: the coach doesn't give buy or sell instructions.]";
 
-/// UI_SPEC §10.13. Matched case-insensitively on word boundaries, ignoring emphasis marks,
-/// apostrophe style and hyphens ("risk free" = "risk-free"). "Price target" has its own
-/// rule: see [`is_banned`].
-pub const BANNED_PHRASES: [&str; 22] = [
-    "you should buy",
-    "you should sell",
-    "you should invest",
-    "I recommend",
-    "I'd recommend",
-    "my recommendation",
-    "buy now",
-    "sell now",
-    "act now",
-    "don't miss",
-    "guaranteed",
-    "can't lose",
-    "risk-free",
-    "sure thing",
-    "will go up",
-    "will go down",
-    "will rise",
-    "will fall",
-    "best stock",
-    "safe investment",
-    "you can't go wrong",
-    "get rich",
-];
+/// Replaces a sentence that promises or predicts something (SAFETY.md C-8).
+pub const REMOVED_CLAIM: &str =
+    "[Removed: this sounded more certain than anyone can be about investing.]";
 
 // ---------------------------------------------------------------------------------------
 // Types (IPC.md)
@@ -109,6 +86,10 @@ pub struct Citation {
     /// Shown as plain text only, never a link (C-7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub news_url: Option<String>,
+    /// A news article's own headline. Not the label: a headline is outside text, and next to
+    /// the coach's words it would read as the coach's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline: Option<String>,
 }
 
 /// `[start, end)` of [`CoachAnswer::text`] in **UTF-16 code units**, which is how the
@@ -277,6 +258,20 @@ pub fn display(figure: &Figure) -> String {
 /// Longest token body in bytes; anything longer isn't a token.
 const MAX_TOKEN: usize = 160;
 
+/// The longest answer the app takes, in bytes: more than `max_tokens` of any route is in
+/// ordinary text. Anything longer is an error, not a cut-off answer.
+pub const MAX_ANSWER_BYTES: usize = 200_000;
+
+/// A "sentence" longer than this ends at the next space. Nobody writes one; it keeps the work
+/// per sentence bounded.
+const MAX_SENTENCE: usize = 4_000;
+/// …and here without a space.
+const MAX_SENTENCE_HARD: usize = MAX_SENTENCE + 400;
+
+/// This many of the same opening bracket in a row are taken off [`RUN`] at a time, so a long
+/// run is read once and not once per bracket. Enough stay for a token to follow.
+const RUN: usize = 8;
+
 #[derive(Debug, PartialEq, Eq)]
 enum Token<'a> {
     Figure(&'a str),
@@ -302,6 +297,9 @@ fn scan_token(s: &str) -> Scan<'_> {
         Some(b'[') => ('[', ']', "c:"),
         _ => return Scan::No,
     };
+    if s.bytes().take(RUN + 2).filter(|b| *b == open as u8).count() == RUN + 2 {
+        return Scan::Token(Token::Junk, RUN);
+    }
     let body = s.trim_start_matches(open);
     let depth = s.len() - body.len();
     if depth < 2 && !body.starts_with(name) {
@@ -317,7 +315,11 @@ fn scan_token(s: &str) -> Scan<'_> {
         }
         if c == close {
             let after = &body[i..];
-            let closers = after.len() - after.trim_start_matches(close).len();
+            let closers = after
+                .chars()
+                .take(depth)
+                .take_while(|c| *c == close)
+                .count();
             if closers < depth && i + closers == body.len() {
                 return Scan::Partial;
             }
@@ -375,35 +377,63 @@ const ABBREVIATIONS: [&str; 14] = [
 ];
 
 fn is_abbreviation(before: &str) -> bool {
+    // One letter more than the longest of them: a longer word can't match.
     let word = before
-        .rsplit(|c: char| !(c.is_ascii_alphabetic() || c == '.'))
-        .next()
-        .unwrap_or_default();
-    ABBREVIATIONS.contains(&word.to_ascii_lowercase().as_str())
+        .bytes()
+        .rev()
+        .take(7)
+        .take_while(|b| b.is_ascii_alphabetic() || *b == b'.')
+        .count();
+    ABBREVIATIONS.contains(&before[before.len() - word..].to_ascii_lowercase().as_str())
 }
 
-/// Length of the first sentence of `s` (which starts a sentence), or `None` when more text
-/// could still change the answer. With `last`, no more text is coming.
-fn sentence_end(s: &str, last: bool) -> Option<usize> {
-    let mut i = 0;
+/// What ends a sentence at the start of `s`: its length in bytes (stops, then closing quotes
+/// and brackets) and whether it is one full stop. At most 64 characters are read.
+fn stops(s: &str) -> (usize, bool) {
+    let mut closing = false;
+    let (mut len, mut stops) = (0, 0);
+    for c in s.chars().take(64) {
+        if !closing && matches!(c, '.' | '!' | '?' | '…') {
+            stops += 1;
+        } else if matches!(c, '"' | '\'' | '”' | '’' | ')' | '*') {
+            closing = true;
+        } else {
+            break;
+        }
+        len += c.len_utf8();
+    }
+    (len, stops == 1 && s.starts_with('.'))
+}
+
+/// Where the first sentence of `s` (which starts a sentence) ends. `Err` when more text could
+/// still change the answer: pass its value as `from` next time, so nothing is read twice.
+/// With `last`, no more text is coming.
+fn sentence_end(s: &str, from: usize, last: bool) -> Result<usize, usize> {
+    let mut i = from;
     while let Some(c) = s[i..].chars().next() {
+        if i >= MAX_SENTENCE && (c.is_whitespace() || i >= MAX_SENTENCE_HARD) {
+            return Ok(if c.is_whitespace() {
+                i + c.len_utf8()
+            } else {
+                i
+            });
+        }
         match c {
             '{' | '[' => match scan_token(&s[i..]) {
                 Scan::Token(_, len) => i += len,
                 Scan::No => i += 1,
-                Scan::Partial if last => i += 1,
-                Scan::Partial => return None,
+                Scan::Partial if last => i += scan_final(&s[i..]).map_or(1, |(_, len)| len),
+                Scan::Partial => return Err(i),
             },
             '.' | '!' | '?' | '…' => {
-                let rest = s[i..].trim_start_matches(['.', '!', '?', '…']);
-                let single_dot = c == '.' && s.len() - rest.len() == i + 1;
-                let rest = rest.trim_start_matches(['"', '\'', '”', '’', ')', '*']);
-                let end = s.len() - rest.len();
-                match rest.chars().next() {
-                    None => return last.then_some(end),
+                let (len, single_dot) = stops(&s[i..]);
+                let end = i + len;
+                match s[end..].chars().next() {
+                    None if last => return Ok(end),
+                    None => return Err(i),
                     Some(_) if single_dot && is_abbreviation(&s[..i]) => i = end,
-                    Some('\n') => return Some(end),
-                    Some(w) if w.is_whitespace() => return Some(end + w.len_utf8()),
+                    Some('\n') => return Ok(end),
+                    Some(w) if w.is_whitespace() => return Ok(end + w.len_utf8()),
                     Some(_) => i = end,
                 }
             }
@@ -411,15 +441,15 @@ fn sentence_end(s: &str, last: bool) -> Option<usize> {
                 i += 1;
                 // A heading or list item is one line.
                 if s.starts_with('#') || s.starts_with("- ") {
-                    return Some(i);
+                    return Ok(i);
                 }
                 match s[i..].chars().next() {
                     None if last => {}
-                    None => return None,
+                    None => return Err(i - 1),
                     // A blank line, or a new list item or heading. Any other line break is
                     // inside the sentence.
                     Some(n) if n == '\n' || n == '-' || n == '#' || n.is_ascii_digit() => {
-                        return Some(i);
+                        return Ok(i);
                     }
                     Some(_) => {}
                 }
@@ -427,48 +457,11 @@ fn sentence_end(s: &str, last: bool) -> Option<usize> {
             _ => i += c.len_utf8(),
         }
     }
-    (last && !s.is_empty()).then_some(s.len())
-}
-
-/// `text` as compared with the banned phrases: lower case, one space between words, no
-/// apostrophes or emphasis marks, hyphens as spaces.
-fn normalise(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '*' | '_' | '`' | '\'' | '’' | '‘' | '´' | 'ʼ' => {}
-            '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}' => {}
-            c if is_hidden(c) => {}
-            c if c.is_whitespace() || matches!(c, '-' | '\u{2010}'..='\u{2015}') => {
-                if !out.ends_with(' ') {
-                    out.push(' ');
-                }
-            }
-            c => out.extend(c.to_lowercase()),
-        }
+    if last && !s.is_empty() {
+        Ok(s.len())
+    } else {
+        Err(i)
     }
-    out
-}
-
-fn has_phrase(normalised: &str, phrase: &str) -> bool {
-    let phrase = normalise(phrase);
-    normalised.match_indices(&phrase).any(|(i, _)| {
-        let is_edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
-        is_edge(normalised[..i].chars().next_back())
-            && is_edge(normalised[i + phrase.len()..].chars().next())
-    })
-}
-
-/// Whether a displayed sentence breaks UI_SPEC §10.13. "Price target" is allowed only when
-/// the sentence says whose it is: analysts', by word or by an analyst figure or citation.
-pub fn is_banned(sentence: &str, cites_analysts: bool) -> bool {
-    let text = normalise(sentence);
-    if BANNED_PHRASES.iter().any(|p| has_phrase(&text, p)) {
-        return true;
-    }
-    let target = has_phrase(&text, "price target") || has_phrase(&text, "price targets");
-    let own = has_phrase(&text, "my price target") || has_phrase(&text, "our price target");
-    target && (own || !(cites_analysts || text.contains("analyst")))
 }
 
 struct Sentence {
@@ -484,8 +477,8 @@ fn close_gap(out: &mut String, rest: &str) {
     }
 }
 
-/// One sentence: tokens resolved, then checked for banned phrases as the user would read it
-/// (figures written out).
+/// One sentence: tokens resolved, then checked for advice as the user would read it (figures
+/// written out).
 fn process_sentence(s: &str, book: &FactBook) -> Sentence {
     let mut text = String::new();
     let mut plain = String::new();
@@ -522,13 +515,17 @@ fn process_sentence(s: &str, book: &FactBook) -> Sentence {
         }
         close_gap(&mut plain, rest);
     }
-    if !is_banned(&plain, analysts) {
-        return Sentence {
-            text,
-            plain,
-            removed: false,
-        };
-    }
+    let notice = match advice::check(&plain, analysts) {
+        None => {
+            return Sentence {
+                text,
+                plain,
+                removed: false,
+            };
+        }
+        Some(Advice::Instruction) => REMOVED_SENTENCE,
+        Some(Advice::Claim) => REMOVED_CLAIM,
+    };
     // Keep the line's place in the text: its list or heading mark and its line breaks.
     let body = s.trim_start();
     let mark = ["- ", "### "]
@@ -537,7 +534,7 @@ fn process_sentence(s: &str, book: &FactBook) -> Sentence {
         .map_or(0, |m| m.len());
     let lead = &s[..s.len() - body.len() + mark];
     let tail = &s[s.trim_end().len()..];
-    let replaced = format!("{lead}{REMOVED_SENTENCE}{tail}");
+    let replaced = format!("{lead}{notice}{tail}");
     Sentence {
         text: replaced.clone(),
         plain: replaced,
@@ -566,7 +563,7 @@ pub fn process(raw: &str, book: &FactBook) -> Processed {
     let raw: String = raw.chars().filter(|c| !is_hidden(*c)).collect();
     let (mut text, mut plain, mut removed_sentences) = (String::new(), String::new(), 0);
     let mut rest = raw.as_str();
-    while let Some(end) = sentence_end(rest, true) {
+    while let Ok(end) = sentence_end(rest, 0, true) {
         let sentence = process_sentence(&rest[..end], book);
         text.push_str(&sentence.text);
         plain.push_str(&sentence.plain);
@@ -623,6 +620,8 @@ fn tokens(text: &str) -> Vec<(Token<'_>, usize, usize)> {
 #[derive(Debug, Default)]
 pub struct StreamFilter {
     buffer: String,
+    /// How far into `buffer`'s first sentence we have looked.
+    scanned: usize,
 }
 
 impl StreamFilter {
@@ -638,10 +637,19 @@ impl StreamFilter {
 
     fn drain(&mut self, book: &FactBook, last: bool) -> Option<String> {
         let mut out = String::new();
-        while let Some(end) = sentence_end(&self.buffer, last) {
-            out.push_str(&process_sentence(&self.buffer[..end], book).plain);
-            self.buffer.drain(..end);
-        }
+        let mut start = 0;
+        self.scanned = loop {
+            let rest = &self.buffer[start..];
+            match sentence_end(rest, self.scanned, last) {
+                Ok(end) => {
+                    out.push_str(&process_sentence(&rest[..end], book).plain);
+                    start += end;
+                    self.scanned = 0;
+                }
+                Err(scanned) => break scanned,
+            }
+        };
+        self.buffer.drain(..start);
         (!out.is_empty()).then_some(out)
     }
 }
@@ -669,10 +677,12 @@ impl Chars {
         }
         utf16.push(at);
         let mut in_token = vec![false; chars.len()];
+        let (mut byte, mut char) = (0, 0);
         for (_, from, to) in tokens(text) {
-            let start = text[..from].chars().count();
+            char += text[byte..from].chars().count();
             let len = text[from..to].chars().count();
-            in_token[start..start + len].fill(true);
+            in_token[char..char + len].fill(true);
+            (byte, char) = (to, char + len);
         }
         Self {
             chars,
@@ -718,6 +728,128 @@ impl Chars {
         let word: String = self.chars[i..end].iter().collect();
         (word.to_lowercase(), end)
     }
+
+    /// The word before `i` (past spaces, hyphens and emphasis) and where it starts.
+    fn word_before(&self, mut i: usize) -> (String, usize) {
+        while self.before(i, |c| matches!(c, ' ' | '-' | '*')) {
+            i -= 1;
+        }
+        let end = i;
+        while self.before(i, char::is_alphabetic) {
+            i -= 1;
+        }
+        let word: String = self.chars[i..end].iter().collect();
+        (word.to_lowercase(), i)
+    }
+
+    /// The word after `i`: "52 week", "52-week".
+    fn word_after(&self, i: usize) -> (String, usize) {
+        let i = if self.is(i, |c| c == '-') { i + 1 } else { i };
+        self.word(self.skip(i))
+    }
+}
+
+/// Words a price, a ratio or an amount comes right after ("a price of 250", "rose to 90").
+#[rustfmt::skip]
+const AMOUNT_WORDS: &[&str] = &[
+    "price", "prices", "cost", "costs", "trades", "trading", "worth", "value", "valued", "ratio",
+    "eps", "earnings", "revenue", "sales", "income", "profit", "profits", "loss", "losses", "gain",
+    "gains", "dividend", "dividends", "yield", "beta", "cash", "balance", "equity", "close",
+    "closes", "closed", "open", "opened", "opens", "high", "low", "target", "rose", "fell",
+    "gained", "lost", "dropped", "climbed", "jumped", "grew", "multiple", "cap",
+];
+/// Words that may stand between one of those and the number.
+#[rustfmt::skip]
+const AMOUNT_LINKS: &[&str] = &[
+    "is", "was", "are", "were", "of", "at", "to", "by", "about", "around", "nearly", "over",
+    "under", "roughly", "approximately", "almost", "just", "only", "near", "a", "an", "the", "now",
+];
+/// Words that make the number before them a length of time or a count, not an amount.
+#[rustfmt::skip]
+const COUNTED: &[&str] = &[
+    "day", "days", "week", "weeks", "month", "months", "year", "years", "quarter", "quarters",
+    "hour", "hours", "minute", "minutes", "second", "seconds", "trading", "am", "pm", "word",
+    "words", "company", "companies", "stock", "stocks", "firm", "firms", "fund", "funds",
+];
+/// The same for small numbers only: "4 holdings" is a count, "3000 stores" a claim.
+#[rustfmt::skip]
+const FEW: &[&str] = &[
+    "risk", "risks", "reason", "reasons", "question", "questions", "step", "steps", "thing",
+    "things", "way", "ways", "lesson", "lessons", "holding", "holdings", "position", "positions",
+    "sector", "sectors", "analyst", "analysts", "time", "point", "points", "people", "part", "parts",
+];
+/// Names a number belongs to: "S&P 500" (read as "p"), "Nasdaq-100", "Form 1099".
+#[rustfmt::skip]
+const NAMED: &[&str] = &[
+    "p", "nasdaq", "russell", "dow", "ftse", "nikkei", "cac", "dax", "stoxx", "msci", "wilshire",
+    "fortune", "asx", "form", "section", "rule",
+];
+
+/// Whether the plain whole number at `from..to` states an amount ("the price is 250", "1500
+/// shares", "3000 stores") rather than a year, a list number or a small count.
+fn is_amount(t: &Chars, from: usize, to: usize) -> bool {
+    let value = (t.chars[from..to].iter()).fold(0_u64, |n, c| {
+        n.saturating_mul(10)
+            .saturating_add(u64::from(c.to_digit(10).unwrap_or(0)))
+    });
+    let year = to - from == 4 && (1900..2100).contains(&value);
+    let (next, next_end) = t.word_after(to);
+    let (after_next, _) = t.word_after(next_end);
+    let (previous, _) = t.word_before(from);
+    let dated = matches!(
+        previous.as_str(),
+        "in" | "since"
+            | "by"
+            | "during"
+            | "until"
+            | "after"
+            | "before"
+            | "early"
+            | "late"
+            | "from"
+            | "for"
+    );
+    if matches!(
+        next.as_str(),
+        "share" | "shares" | "unit" | "units" | "contract" | "contracts"
+    ) {
+        return !(year && dated);
+    }
+    let mut line = from;
+    while t.before(line, |c| matches!(c, ' ' | '#' | '*')) {
+        line -= 1;
+    }
+    let listed = (line == 0 || t.before(line, |c| c == '\n'))
+        && t.is(to, |c| matches!(c, '.' | ')'))
+        && t.is(to + 1, char::is_whitespace);
+    let clock = (t.is(to, |c| c == ':') && t.digit(to + 1)) || t.before(from, |c| c == ':');
+    // "401(k)", "529 plan", "10-K".
+    let named = NAMED.contains(&previous.as_str())
+        || (matches!(value, 401 | 403 | 457) && t.is(to, |c| c == '('))
+        || (value == 529 && matches!(next.as_str(), "plan" | "plans"))
+        || (value == 10 && matches!(next.as_str(), "k" | "q"));
+    let multiple = next == "times" && matches!(after_next.as_str(), "earnings" | "sales" | "book");
+    let counted = COUNTED.contains(&next.as_str())
+        || (next == "largest" && COUNTED.contains(&after_next.as_str()))
+        || (next == "times" && !multiple)
+        || (value < 100 && FEW.contains(&next.as_str()));
+    if listed || clock || named || counted {
+        return false;
+    }
+    let mut at = from;
+    for _ in 0..4 {
+        let (word, start) = t.word_before(at);
+        // "P/E": the word is "e".
+        if AMOUNT_WORDS.contains(&word.as_str()) || (word == "e" && t.before(start, |c| c == '/')) {
+            // "the high of 2021", "sales in 2024"
+            return !(year && matches!(previous.as_str(), "of" | "by" | "to"));
+        }
+        if !AMOUNT_LINKS.contains(&word.as_str()) {
+            break;
+        }
+        at = start;
+    }
+    multiple || (value >= 100 && !year)
 }
 
 /// C-5: amounts and percentages the model wrote itself instead of referring to data.
@@ -725,7 +857,9 @@ impl Chars {
 /// Marked: anything with a currency sign or word ("$5", "20 dollars", "US$1.2 million"), a
 /// percent sign or word ("5%", "5 percent", both ends of "5–10%"), and any other number with
 /// a decimal point or thousands commas ("28.4", "1,200"), which is how a price or a ratio
-/// looks. Plain whole numbers ("3 companies", "2026") are not.
+/// looks. Plain whole numbers are marked with a magnitude ("5 billion") and where
+/// [`is_amount`] says so ("The price is 250", "1500 shares"), not as a year, a list number or
+/// a count ("3 companies"). Numbers spelled out ("five billion") are not found.
 fn unverified(text: &str) -> Vec<Span> {
     let t = Chars::new(text);
     let mut out: Vec<Span> = Vec::new();
@@ -776,9 +910,16 @@ fn unverified(text: &str) -> Vec<Span> {
             unit.as_str(),
             "k" | "m" | "b" | "bn" | "t" | "thousand" | "million" | "billion" | "trillion"
         );
+        let mut plain_end = None;
         if magnitude {
             if money {
                 end = unit_end;
+            }
+            // "5 billion", "40k"; not "5 m" (a lone letter) or a "10K" (a report).
+            let word = unit.len() > 2 || unit == "bn" || t.is(i, char::is_alphabetic);
+            let report = unit == "k" && i - number == 2 && t.chars[number..i] == ['1', '0'];
+            if word && !report {
+                plain_end = Some(unit_end);
             }
             (unit, unit_end) = t.word(t.skip(unit_end));
         }
@@ -800,9 +941,12 @@ fn unverified(text: &str) -> Vec<Span> {
             end = unit_end;
         }
 
-        if !(money || percent_sign || unit_word || (grouped && !attached)) {
-            pending = Some((number, i));
-            continue;
+        if !(money || percent_sign || unit_word) {
+            if attached || !(grouped || plain_end.is_some() || is_amount(&t, number, i)) {
+                pending = Some((number, i));
+                continue;
+            }
+            end = plain_end.unwrap_or(end);
         }
         if let Some((from, to)) = pending.take() {
             let between: String = t.chars[to..start].iter().collect();
@@ -818,6 +962,10 @@ fn unverified(text: &str) -> Vec<Span> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "advice_tests.rs"]
+mod advice_tests;
 
 #[cfg(test)]
 mod tests {
@@ -841,10 +989,11 @@ mod tests {
             as_of: "2026-12-10T15:00:00Z".into(),
             instrument_id: None,
             news_url: None,
+            headline: None,
         }
     }
 
-    fn book() -> FactBook {
+    pub(super) fn book() -> FactBook {
         let mut book = FactBook::default();
         book.figure("weight:AAPL", figure("14.2%", FigureFormat::Text));
         book.figure("price:AAPL", figure("1234.5", FigureFormat::Money));
@@ -947,6 +1096,132 @@ mod tests {
         }
     }
 
+    /// Whole numbers the model made up. Years, list numbers and small counts aren't claims.
+    #[test]
+    fn c5_invented_whole_numbers_marked_unverified() {
+        let cases: [(&str, &[&str]); 47] = [
+            ("The price is 250.", &["250"]),
+            ("It has 1500 shares.", &["1500"]),
+            ("It made a profit of 5 billion.", &["5 billion"]),
+            ("Sales reached 900 million in 2025.", &["900 million"]),
+            ("It earned 5 to 10 billion.", &["5 to 10 billion"]),
+            ("It sold 40k phones.", &["40k"]),
+            ("You own 20 shares.", &["20"]),
+            ("You own **20** shares.", &["20"]),
+            ("It trades at 15 times earnings.", &["15"]),
+            ("The P/E ratio is about 28.", &["28"]),
+            ("Its P/E is 28.", &["28"]),
+            ("The stock rose to 90.", &["90"]),
+            ("The price is 2000.", &["2000"]),
+            ("You hold 2000 shares.", &["2000"]),
+            ("Your cash balance is 45.", &["45"]),
+            ("It's worth 12 today.", &["12"]),
+            ("It has 3000 stores.", &["3000"]),
+            ("A beta of 1 means it moves with the market.", &["1"]),
+            ("Analysts' target is 300.", &["300"]),
+            ("It dropped 12 in a day.", &["12"]),
+            ("The price was 250 in 2024.", &["250"]),
+            ("It paid a dividend of 2 a share.", &["2"]),
+            // Not claims about money.
+            ("There are 3 risks.", &[]),
+            ("There are three risks.", &[]),
+            ("In 2026 you held it.", &[]),
+            ("Sales fell in 2025.", &[]),
+            ("In 2025 shares fell.", &[]),
+            ("Profit for 2025 isn't out yet.", &[]),
+            ("On December 10, 2026 it reports.", &[]),
+            ("1. Price\n2. Risk\n3) Cost", &[]),
+            ("It's close to its 52-week high.", &[]),
+            ("The price over 5 years matters.", &[]),
+            ("The S&P 500 and the Nasdaq-100 fell.", &[]),
+            ("An index of 500 companies.", &[]),
+            ("The 500 largest companies in the index.", &[]),
+            ("A 401(k) or a 529 plan.", &[]),
+            ("The yearly report is called a 10-K.", &[]),
+            ("The market closes at 4 pm.", &[]),
+            ("The market opens at 9:30 in New York.", &[]),
+            ("There are 365 days and 252 trading days.", &[]),
+            ("In the last 100 years.", &[]),
+            ("You can ask up to 5 questions.", &[]),
+            ("The price fell 3 times.", &[]),
+            ("A 2-for-1 split doubles the count.", &[]),
+            ("The value of 2 companies can differ.", &[]),
+            ("Two of your 4 holdings are funds.", &[]),
+            ("Markets crashed in 1929 and 2008.", &[]),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(marked(&process(raw, &book())), expected, "{raw}");
+        }
+    }
+
+    /// Runs that would make a careless scan quadratic. Each is as long as an answer may be,
+    /// whole and in small pieces, and has to finish in a fraction of a second.
+    #[test]
+    fn c5_long_runs_take_linear_time() {
+        let n = MAX_ANSWER_BYTES;
+        for unit in [
+            "{",
+            "[",
+            "{[",
+            "{{",
+            "[[c:",
+            "{{fig:",
+            "{fig:",
+            "}",
+            "{{}",
+            ".",
+            "a.",
+            "...\"",
+            "\n",
+            " ",
+            "*",
+            "9",
+            "9 ",
+            "9.",
+            "$",
+            "A",
+            "a ",
+            "you should ",
+            "- ",
+            "1. ",
+            "\u{301}",
+            "{ ",
+            "{{a ",
+            "!",
+            "if you ",
+        ] {
+            let raw = unit.repeat(n / unit.len());
+            let started = std::time::Instant::now();
+            let whole = process(&raw, &book());
+            let mut filter = StreamFilter::default();
+            let mut shown = String::new();
+            let chars: Vec<char> = raw.chars().collect();
+            for piece in chars.chunks(7) {
+                let delta: String = piece.iter().collect();
+                shown.extend(filter.push(&delta, &book()));
+            }
+            shown.extend(filter.finish(&book()));
+            assert!(shown == whole.plain, "{unit:?}: stream and answer differ");
+            let took = started.elapsed();
+            assert!(took.as_secs() < 5, "{unit:?} took {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_of_brackets_hides_no_token() {
+        for n in 1..40 {
+            let p = process(
+                &format!("It is {}fig:price:AAPL}}}}.", "{".repeat(n)),
+                &book(),
+            );
+            assert!(
+                !p.plain.contains("{{") && !p.plain.contains("fig:"),
+                "{n}: {}",
+                p.plain
+            );
+        }
+    }
+
     /// The offsets count UTF-16 code units of the final text, not bytes or characters, and
     /// not positions in what the model wrote.
     #[test]
@@ -980,9 +1255,14 @@ mod tests {
         );
         assert_eq!(p.removed_sentences, 1);
 
-        for phrase in BANNED_PHRASES {
-            let p = process(&format!("So, {phrase} it."), &book());
-            assert_eq!(p.text, REMOVED_SENTENCE, "{phrase}");
+        for (phrases, notice) in [
+            (&advice::INSTRUCTION_PHRASES[..], REMOVED_SENTENCE),
+            (&advice::CLAIM_PHRASES[..], REMOVED_CLAIM),
+        ] {
+            for phrase in phrases {
+                let p = process(&format!("So, {phrase} it."), &book());
+                assert_eq!(p.text, notice, "{phrase}");
+            }
         }
         // Disguises that still read as the phrase.
         for raw in [
@@ -991,7 +1271,6 @@ mod tests {
             "You should\nbuy it.",
             "You  should\u{200B} buy it.",
             "Don’t miss this.",
-            "It is risk free.",
             "You should {{fig:nope}} buy it.",
             "You should [[c:c1]] buy it.",
             "You should buy Apple Inc. shares.",

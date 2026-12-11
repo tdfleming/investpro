@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -23,6 +24,9 @@ pub struct CoachKey {
     memory: RwLock<Option<SecretString>>,
     /// One save, load or delete at a time, so the store and the memory copy agree.
     changing: Mutex<()>,
+    /// The user removed the key but the file couldn't be deleted: don't load it again in this
+    /// run.
+    removed: AtomicBool,
 }
 
 impl CoachKey {
@@ -46,6 +50,7 @@ impl CoachKey {
             backend,
             memory: RwLock::new(saved),
             changing: Mutex::new(()),
+            removed: AtomicBool::new(false),
         }
     }
 
@@ -115,6 +120,7 @@ impl CoachKey {
             (KeyBackend::File(_), None) => return Err(AppError::bug("no passphrase")),
         }
         self.set_memory(Some(key));
+        self.removed.store(false, Ordering::SeqCst);
         Ok(())
     }
 
@@ -124,6 +130,7 @@ impl CoachKey {
         let _changing = self.lock();
         // Again: a save that was already running may have set it.
         self.clear_memory();
+        self.removed.store(true, Ordering::SeqCst);
         match &self.backend {
             KeyBackend::Store(store) => store.delete(),
             KeyBackend::File(file) => file.delete(),
@@ -141,7 +148,7 @@ impl CoachKey {
         let _changing = self.lock();
         let result = match self.get() {
             Some(key) => file.save(&key, passphrase),
-            None if file.exists() => file
+            None if file.exists() && !self.removed.load(Ordering::SeqCst) => file
                 .unlock(passphrase, now)
                 .map(|key| self.set_memory(Some(key))),
             None => Ok(()),
@@ -154,8 +161,6 @@ impl CoachKey {
 
 #[cfg(test)]
 pub mod test_support {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::*;
     use crate::keystore::KeyStore;
 
@@ -191,8 +196,6 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-
     use secrecy::ExposeSecret;
 
     use super::*;
@@ -260,6 +263,36 @@ mod tests {
         assert!(!key.is_set());
         assert!(!dir.join("anthropic-key.enc").exists());
         assert_eq!(std::fs::read(dir.join("key.enc")).expect("read"), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The key file couldn't be deleted: unlocking ClearStreet must not load it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_that_cant_be_deleted_stays_unused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("investpro-coach-{}", uuid::Uuid::now_v7()));
+        let key = CoachKey::new(KeyBackend::File(EncryptedFile::with_params(
+            dir.join("anthropic-key.enc"),
+            FAST,
+        )));
+        let pass = secret("correct horse battery");
+        key.save(secret("sk-ant-1"), Some(&pass), || true)
+            .expect("saved");
+        let allow = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode")
+        };
+        allow(0o500);
+        let deleted = key.delete();
+        allow(0o700);
+        deleted.expect_err("not deleted");
+        key.use_passphrase(&pass, Instant::now());
+        assert!(!key.is_set(), "still off in this run");
+        // A key the user saves afterwards works as usual.
+        key.save(secret("sk-ant-2"), Some(&pass), || true)
+            .expect("saved");
+        key.use_passphrase(&pass, Instant::now());
+        assert!(key.is_set());
         let _ = std::fs::remove_dir_all(dir);
     }
 

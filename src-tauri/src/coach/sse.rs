@@ -43,7 +43,7 @@ impl SseParser {
                 _ => self.line.push(b),
             }
             if self.line.len() + self.data.len() > MAX_EVENT_BYTES {
-                return Err(CoachError::BadResponse("stream event too large"));
+                return Err(CoachError::TooLarge);
             }
         }
         Ok(events)
@@ -307,7 +307,7 @@ mod tests {
     fn parser_refuses_an_endless_event() {
         let mut parser = SseParser::default();
         let err = parser.push(&vec![b'x'; MAX_EVENT_BYTES + 1]);
-        assert!(matches!(err, Err(CoachError::BadResponse(_))));
+        assert!(matches!(err, Err(CoachError::TooLarge)));
     }
 
     /// The documented example stream, plus a thinking block, a ping, and an event, block

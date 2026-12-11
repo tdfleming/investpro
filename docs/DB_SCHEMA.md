@@ -375,6 +375,10 @@ request) with outcome `submitted`, then updated from the submit result / reconci
 (`filled` once an execution for the client id is seen). `journal_update` may change only
 `note` and `outcome_note`. Never deleted (a paper reset keeps practice entries).
 
+A free note (kind `note`) has `account_id` NULL with real money too, so free notes are shared
+between the user's real accounts, on the Journal screen and in what the coach can read
+(SAFETY.md §9.4). Trade entries belong to their account.
+
 As built (N3-04; SQL in `db.rs`, typed view and services in `src-tauri/src/guided/journal.rs`):
 - **Added column `broker_order_ids`** (not in the plan above): executions carry
   ClearStreet's order id, not our client id, so fills are matched on the ids learned from
@@ -465,9 +469,10 @@ As built (N4-02):
   client doesn't return the header).
 - `coach_cache` (as built, N4-03; `coach/cache.rs`): `as_of_date` is left out of the key of
   an answer that isn't about a day (`explain_term`, kept 30 days); the column then holds the
-  New York day it was written. For all other answers `input_hash` also covers the kind of
-  money, the account and the accepted plan version, so an answer is never served for
-  another one. `feedback` is not part of the answer: replacing a row clears it. A row that
+  New York day it was written. For all other answers except `company_summary`, `input_hash`
+  also covers the kind of money, the account and the accepted plan version, so an answer is
+  never served for another one. `explain_term` and `company_summary` hold nothing about the
+  user, so one row serves every account and kind of money. `feedback` is not part of the answer: replacing a row clears it. A row that
   can't be parsed counts as missing.
 - `coach_cache` feedback (as built, N4-04): a stored answer is rated in its own row, found by
   the `answerId` in `answer_json`. An `ask` answer isn't stored, so its rating gets a row of

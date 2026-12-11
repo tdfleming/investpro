@@ -31,6 +31,9 @@ use crate::error::{AppError, ErrorKind};
 /// No consent, opted out or no key.
 pub const MSG_COACH_OFF: &str = "The coach is off. Turn it on in Settings.";
 pub const MSG_CONSENT_FIRST: &str = "Review what the coach sends and accept it first.";
+/// The coach is off now, but the choice isn't on disk.
+pub const MSG_OFF_NOT_SAVED: &str = "The coach is off, but the app couldn't save that. It may be on again after a restart. If it is, turn it off again.";
+pub const MSG_KEY_NOT_DELETED: &str = "The coach is off, but the app couldn't delete your key. It may be on again after a restart. If it is, remove the key again.";
 pub const MSG_KEY_EMPTY: &str = "Paste your Anthropic API key.";
 pub const MSG_CANT_REACH: &str = "Couldn't reach Anthropic. Check your connection and try again.";
 pub const MSG_BAD_MONTH: &str = "Use a month like 2026-12.";
@@ -159,6 +162,14 @@ impl CoachGate {
 
         let size = body.to_string().len();
         let input_tokens = if size > spend::COUNT_TOKENS_ABOVE {
+            // The output alone may not fit any more. Then the prompt isn't sent to be
+            // counted, since nothing could follow.
+            let least = spend::worst_case(body, 0)?;
+            self.blocking(move |gate| {
+                let cap = gate.state().settings.monthly_cap;
+                spend::check_room(&gate.db, (gate.clock)(), least, cap)
+            })
+            .await?;
             let counted = tokio::select! {
                 biased;
                 _ = revoked.changed() => Err(CoachError::Cancelled),
@@ -288,7 +299,10 @@ impl CoachGate {
             let mut state = gate.state();
             state.consent = ConsentRecord::declined();
             gate.revoke();
-            state.consent.save(&gate.db)
+            state.consent.save(&gate.db).map_err(|e| {
+                tracing::error!(error = %e.message, "couldn't save the coach opt-out");
+                AppError::new(e.kind, MSG_OFF_NOT_SAVED)
+            })
         })
         .await?;
         self.status().await
@@ -339,12 +353,19 @@ impl CoachGate {
         self.status().await
     }
 
-    /// Stops using the key at once, then deletes it. The caller has already asked the user
+    /// Stops using the key at once, then deletes it. If deleting fails the key still isn't
+    /// used again in this run, and the error says a restart may bring it back. The caller has already asked the user
     /// with the native dialog.
     pub async fn forget_key(self: &Arc<Self>) -> Result<CoachStatus, AppError> {
         self.key.clear_memory();
         self.revoke();
-        self.blocking(|gate| gate.key.delete()).await?;
+        self.blocking(|gate| {
+            gate.key.delete().map_err(|e| {
+                tracing::error!(error = %e.message, "couldn't delete the coach's key");
+                AppError::new(e.kind, MSG_KEY_NOT_DELETED)
+            })
+        })
+        .await?;
         self.status().await
     }
 

@@ -6,8 +6,9 @@ use secrecy::SecretString;
 
 use super::*;
 use crate::clearstreet::read_only::ReadOnlyClient;
-use crate::coach::answer::{REMOVED_SENTENCE, Source};
-use crate::coach::api::AnthropicApi;
+use crate::coach::answer::MAX_ANSWER_BYTES;
+use crate::coach::answer::{REMOVED_CLAIM, REMOVED_SENTENCE, Source};
+use crate::coach::api::{AnthropicApi, MSG_ANSWER_TOO_LONG};
 use crate::coach::cache::MemoryCache;
 use crate::coach::consent::ConsentRecord;
 use crate::coach::context::{LocalReads, Scope, Untrusted};
@@ -509,6 +510,32 @@ async fn cancel_stops_the_request_counts_it_and_caches_nothing() {
     assert!(anthropic.requests() == 0 && world.usage().is_empty());
 }
 
+/// A text without an end: stopped, counted, not cached, and the user reads why.
+#[tokio::test]
+async fn c10_an_answer_that_is_too_long_is_an_error() {
+    let long = "word ".repeat(MAX_ANSWER_BYTES / 5 + 1);
+    let replies = [
+        (CoachRoute::Ask, Reply::text(&long)),
+        (CoachRoute::CompanySummary, Reply::text(&long)),
+        (CoachRoute::ExplainTerm, Reply::text(&long)),
+    ];
+    for (route, reply) in replies {
+        let world = World::new();
+        let run = world.run(&fake([reply]), cached(route)).await;
+        let err = run.expect_err("too long");
+        assert_eq!(err.message, MSG_ANSWER_TOO_LONG, "{route:?}");
+        assert!(world.cache.rows().is_empty());
+        for _ in 0..200 {
+            if world.usage() != ["reserved"] {
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+        assert_eq!(world.usage().len(), 1, "{route:?}");
+        assert!(world.shown().len() <= MAX_ANSWER_BYTES);
+    }
+}
+
 /// SAFETY.md C-10 for the tool loop: the check runs again before each request, so a run stops
 /// in the middle once the cap is reached.
 #[tokio::test]
@@ -544,11 +571,11 @@ async fn a_cached_answer_is_free_and_belongs_to_its_money_account_and_plan() {
         Reply::text("New plan."),
     ]);
     let first = world
-        .run(&anthropic, cached(CoachRoute::CompanySummary))
+        .run(&anthropic, cached(CoachRoute::PretradeReview))
         .await
         .expect("first");
     let hit = world
-        .run(&anthropic, cached(CoachRoute::CompanySummary))
+        .run(&anthropic, cached(CoachRoute::PretradeReview))
         .await
         .expect("hit");
     assert!(hit.answer.cached);
@@ -558,7 +585,7 @@ async fn a_cached_answer_is_free_and_belongs_to_its_money_account_and_plan() {
     assert_eq!(anthropic.calls().len(), 1);
     assert_eq!(world.usage().len(), 1);
 
-    let mut again = cached(CoachRoute::CompanySummary);
+    let mut again = cached(CoachRoute::PretradeReview);
     again.cache.as_mut().expect("policy").refresh = true;
     let again = world.run(&anthropic, again).await.expect("refresh");
     assert_eq!(again.answer.text, "Again.");
@@ -566,7 +593,7 @@ async fn a_cached_answer_is_free_and_belongs_to_its_money_account_and_plan() {
 
     world.money = Money::Practice;
     let other = world
-        .run(&anthropic, cached(CoachRoute::CompanySummary))
+        .run(&anthropic, cached(CoachRoute::PretradeReview))
         .await;
     assert_eq!(other.expect("practice").answer.text, "Practice.");
 
@@ -577,7 +604,7 @@ async fn a_cached_answer_is_free_and_belongs_to_its_money_account_and_plan() {
     crate::guided::plan::accept(&world.db, draft.version, &draft.created_at, now())
         .expect("accept");
     let newer = world
-        .run(&anthropic, cached(CoachRoute::CompanySummary))
+        .run(&anthropic, cached(CoachRoute::PretradeReview))
         .await;
     assert_eq!(newer.expect("new plan").answer.text, "New plan.");
 }
@@ -597,10 +624,7 @@ async fn json_routes_return_the_json_and_process_its_text() {
     let anthropic = fake([Reply::json(reply.clone())]);
     let done = world.run(&anthropic, json_request()).await.expect("json");
     assert_eq!(done.json, Some(reply));
-    assert_eq!(
-        done.answer.text,
-        format!("A phone maker. {REMOVED_SENTENCE}")
-    );
+    assert_eq!(done.answer.text, format!("A phone maker. {REMOVED_CLAIM}"));
     assert_eq!(
         anthropic.calls()[0]["output_config"]["format"],
         json!({ "type": "json_schema", "schema": { "type": "object" } })

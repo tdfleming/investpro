@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::answer::{Citation, FactBook, Figure, FigureFormat, Source, display, is_hidden};
+use super::names;
 use crate::clearstreet::read_only::ReadOnlyApi;
 use crate::commands::accounts::new_york_date;
 use crate::db::{self, Db, JournalMoney, JournalQuery, JournalRow};
@@ -56,39 +57,12 @@ impl std::fmt::Debug for Scope {
 }
 
 impl Scope {
-    /// `text` with every identifier replaced, as a whole word and whatever its case.
-    fn scrub(&self, text: &str) -> String {
+    /// `text` without the names and numbers that must never be sent ([`super::names`]).
+    fn scrub(&self, text: &str, own: bool) -> String {
         let account = self.account_id.map(|id| id.to_string());
-        let mut out = text.to_owned();
-        for secret in self.never_send.iter().chain(&account) {
-            let secret = secret.trim();
-            // Shorter ones would cut ordinary words and numbers.
-            if secret.chars().count() >= 4 {
-                out = replace_word(&out, secret, "(removed)");
-            }
-        }
-        out
+        let secrets = self.never_send.iter().chain(&account).map(String::as_str);
+        names::scrub(text, secrets, own)
     }
-}
-
-fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while let Some(c) = text[i..].chars().next() {
-        let is_match = text
-            .get(i..i + word.len())
-            .is_some_and(|s| s.eq_ignore_ascii_case(word))
-            && !out.ends_with(char::is_alphanumeric)
-            && !text[i + word.len()..].starts_with(char::is_alphanumeric);
-        if is_match {
-            out.push_str(with);
-            i += word.len();
-        } else {
-            out.push(c);
-            i += c.len_utf8();
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------------------
@@ -221,6 +195,11 @@ impl Untrusted {
         }
     }
 
+    /// The user wrote it, so it may be about themselves.
+    fn is_the_users(self) -> bool {
+        matches!(self, Self::Journal | Self::Plan)
+    }
+
     /// Characters sent (C-7 fixes news and transcripts).
     pub fn max_chars(self) -> usize {
         match self {
@@ -311,7 +290,7 @@ impl<'a> Evidence<'a> {
             data: Map::new(),
             texts: Vec::new(),
         };
-        let cite = this.cite(title, &as_of, instrument_id, None);
+        let cite = this.cite(title, &as_of, instrument_id);
         this.set("as_of", json!(as_of));
         this.set("cite", json!(cite));
         this
@@ -321,21 +300,41 @@ impl<'a> Evidence<'a> {
         self.data.insert(key.to_owned(), value);
     }
 
-    /// Another citation from the same source (one news article). Returns its token.
-    pub fn cite(
-        &mut self,
-        title: &str,
-        as_of: &str,
-        instrument_id: Option<&str>,
-        news_url: Option<String>,
-    ) -> String {
+    fn cite(&mut self, title: &str, as_of: &str, instrument_id: Option<&str>) -> String {
         self.book.cite(Citation {
             id: String::new(),
             source: self.source,
             label: label(title, 100),
             as_of: as_of.to_owned(),
             instrument_id: instrument_id.map(str::to_owned),
+            news_url: None,
+            headline: None,
+        })
+    }
+
+    /// The citation of one news article, named after its publisher. Returns its token.
+    pub fn cite_article(
+        &mut self,
+        publisher: &str,
+        headline: &str,
+        as_of: &str,
+        instrument_id: Option<&str>,
+        news_url: Option<String>,
+    ) -> String {
+        let publisher = label(publisher.trim(), 60);
+        let headline = label(headline.trim(), 200);
+        self.book.cite(Citation {
+            id: String::new(),
+            source: self.source,
+            label: if publisher.is_empty() {
+                "News".to_owned()
+            } else {
+                publisher
+            },
+            as_of: as_of.to_owned(),
+            instrument_id: instrument_id.map(str::to_owned),
             news_url,
+            headline: (!headline.is_empty()).then_some(headline),
         })
     }
 
@@ -378,7 +377,7 @@ impl<'a> Evidence<'a> {
 
     /// Free text, wrapped (C-7) and with the user's identifiers cut out. `intro` is ours.
     pub fn untrusted(&mut self, intro: &str, kind: Untrusted, as_of: &str, text: &str) {
-        let wrapped = wrap_untrusted(kind, as_of, &self.scope.scrub(text));
+        let wrapped = wrap_untrusted(kind, as_of, &self.scope.scrub(text, kind.is_the_users()));
         self.texts.push(format!("{intro}\n{wrapped}"));
     }
 
@@ -486,9 +485,10 @@ pub fn history_messages(turns: &[Turn]) -> Vec<Value> {
 }
 
 /// The request's own user message: what the app knows, the route's data, then the question
-/// exactly as typed.
+/// exactly as typed. `scope` is `None` for a route that isn't about the user: then whether
+/// they use practice or real money isn't sent.
 pub fn user_content(
-    scope: &Scope,
+    scope: Option<&Scope>,
     screen: Option<&CoachScreenContext>,
     data: &RouteData,
     question: Option<&str>,
@@ -498,8 +498,10 @@ pub fn user_content(
     let mut app = json!({
         "today": today.to_string(),
         "weekday": today.format("%A").to_string(),
-        "money": scope.money,
     });
+    if let Some(scope) = scope {
+        app["money"] = json!(scope.money);
+    }
     if let Some(s) = screen {
         app["screen"] = json!(s.screen);
         if let Some(id) = s.instrument_id.as_deref().filter(|id| is_uuid(id)) {
@@ -534,7 +536,7 @@ mod tests {
         Scope {
             money: Money::Real,
             account_id: Some(19816),
-            never_send: vec!["Tony Fleming".into(), "CS-100200".into(), "ab".into()],
+            never_send: vec!["Cory Harwell".into(), "CS-100200".into(), "ab".into()],
         }
     }
 
@@ -571,10 +573,13 @@ mod tests {
     fn identifiers_are_cut_out_of_free_text() {
         let s = scope();
         assert_eq!(
-            s.scrub("Tony fleming's 19816 and 119816, cs-100200; ab 19816."),
+            s.scrub(
+                "Cory harwell's 19816 and 119816, cs-100200; ab 19816.",
+                true
+            ),
             "(removed)'s (removed) and 119816, (removed); ab (removed)."
         );
-        assert_eq!(s.scrub("é 🎉 19816é"), "é 🎉 19816é");
+        assert_eq!(s.scrub("é 🎉 19816é", true), "é 🎉 19816é");
         assert!(!format!("{s:?}").contains("19816"));
     }
 
@@ -624,7 +629,13 @@ mod tests {
             let w = e.share("weight_after:AAPL", Decimal::TEN, "after");
             e.set("weight_after", w);
         });
-        let content = user_content(&scope(), Some(&screen), &data, Some(" Why? <b> "), now);
+        let content = user_content(
+            Some(&scope()),
+            Some(&screen),
+            &data,
+            Some(" Why? <b> "),
+            now,
+        );
         let first = content[0]["text"].as_str().expect("text");
         assert!(
             first.contains("\"today\":\"2026-12-10\""),
@@ -636,7 +647,7 @@ mod tests {
         assert!(!first.contains("19816"));
         assert_eq!(content[1]["text"], " Why? <b> ", "sent as typed");
         assert_eq!(
-            user_content(&scope(), None, &data, Some("  "), now).len(),
+            user_content(Some(&scope()), None, &data, Some("  "), now).len(),
             1
         );
     }

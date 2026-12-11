@@ -2,6 +2,7 @@
 //! only from Rust. It explains and proposes; it never acts. Nothing in this module can
 //! send, change or cancel an order.
 //!
+//! - [`advice`]: which sentences are advice or promises (C-8).
 //! - [`api`]: the [`AnthropicApi`] seam, request body rules (C-2) and `stop_reason`
 //!   handling (C-9).
 //! - [`answer`]: what happens to the model's text (C-5, C-7, C-8).
@@ -10,6 +11,7 @@
 //! - [`client`]: the real client (fixed base URL, headers, timeouts, retries).
 //! - [`consent`], [`settings`], [`key`]: what the user agreed to, chose and pasted.
 //! - [`context`]: the data a request carries, and how untrusted text is wrapped (C-7).
+//! - [`fold`]: letters as they look, for comparing text.
 //! - [`gate`]: the only way to send a request: consent, key and spend cap first (C-10).
 //! - [`prompts`]: the frozen system prompts and `PROMPT_VERSION`.
 //! - [`route`]: the routes, their default model and effort, and output limits.
@@ -20,6 +22,7 @@
 //! - [`sse`]: the streaming parser and message assembler.
 //! - [`tools`]: the fixed list of read-only tools (C-3).
 
+pub mod advice;
 pub mod answer;
 pub mod api;
 pub mod cache;
@@ -27,8 +30,10 @@ pub mod chat;
 pub mod client;
 pub mod consent;
 pub mod context;
+mod fold;
 pub mod gate;
 pub mod key;
+mod names;
 pub mod prompts;
 pub mod route;
 pub mod routes;

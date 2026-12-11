@@ -6,7 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { Button, ErrorState, Field, Select, Skeleton } from "../../components";
 import { cx } from "../../components/cx";
 import { fmtMoney } from "../../lib/format";
-import { coachForgetKey, coachOptOut } from "../../lib/ipc";
+import { coachForgetKey, coachOptOut, coachStatus } from "../../lib/ipc";
 import { toAppError, type CoachSettings, type CoachStatus } from "../../lib/types";
 import { clearCoachConversation } from "../coach/coachStore";
 import { COACH_COPY, MODELS, ROUTES } from "../coach/copy";
@@ -159,7 +159,13 @@ function Actions({ status }: { status: CoachStatus }) {
     } catch (e) {
       const err = toAppError(e);
       // The safe dialog button: nothing changed, nothing to report.
-      if (err.kind !== "cancelled_by_user") setError(err.message);
+      if (err.kind === "cancelled_by_user") return;
+      setError(err.message);
+      // The coach may be off all the same, for this run only (the message says so).
+      const now = await coachStatus().catch(() => null);
+      if (!now) return;
+      applyCoachStatus(queryClient, now);
+      if (!now.enabled) clearCoachConversation();
     } finally {
       setBusy(false);
     }

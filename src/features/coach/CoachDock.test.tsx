@@ -122,7 +122,7 @@ beforeEach(() => {
   useModeStore.getState().reset();
   useOmniStore.getState().reset();
   useFeedbackStore.setState({ sent: {} });
-  clearCoachConversation();
+  useCoachStore.getState().clearConversation();
   useCoachStore.setState({ tab: "coach", focusSeq: 0 });
   useAnnounceStore.setState({ message: "", seq: 0 });
   useSessionStore.setState({
@@ -476,6 +476,7 @@ describe("clearing", () => {
     await emit(event("r1", "streaming", { textDelta: "Practice text." }));
     await emit({ ...GUIDED_REAL, epoch: 2 }, "mode-changed");
     expect(screen.queryByTestId("coach-turn")).not.toBeInTheDocument();
+    expect(ipc.coachCancel).toHaveBeenCalledExactlyOnceWith("r1");
     await emit(event("r1", "done", { answer: answer({ text: "Old answer." }) }));
     expect(screen.queryByText("Old answer.")).not.toBeInTheDocument();
     vi.mocked(ipc.coachAsk).mockResolvedValueOnce({ requestId: "r2", conversationId: "conv-2" });

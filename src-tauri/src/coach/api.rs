@@ -13,6 +13,8 @@ use crate::error::{AppError, ErrorKind};
 /// UI copy (UI_SPEC.md §10.9, SAFETY.md C-9).
 pub const MSG_UNAVAILABLE: &str = "Coach unavailable. Try again in a moment.";
 pub const MSG_CUT_OFF: &str = "The coach's answer was cut off. Try a shorter question.";
+pub const MSG_ANSWER_TOO_LONG: &str =
+    "The coach's answer was too long to show. Try a shorter question.";
 pub const MSG_REFUSED: &str = "The coach can't help with that one.";
 pub const MSG_KEY_REJECTED: &str = "That Anthropic key was rejected.";
 
@@ -191,6 +193,12 @@ pub enum CoachError {
     Stream { error_type: Option<String> },
     #[error("unexpected response: {0}")]
     BadResponse(&'static str),
+    /// A reply, a stream or an answer past the app's size limits.
+    #[error("the response was too large")]
+    TooLarge,
+    /// An attempt that would be free, after one that was `Dropped` and may have been billed.
+    #[error("{0} (after a lost connection)")]
+    AfterDropped(Box<CoachError>),
     /// The stream's receiver was dropped.
     #[error("cancelled")]
     Cancelled,
@@ -217,6 +225,17 @@ impl CoachError {
             status,
             error_type: short_code(&body["error"]["type"]),
             error_code: short_code(&body["error"]["details"]["error_code"]),
+        }
+    }
+
+    /// The last error of a call whose earlier attempt was `Dropped`. That attempt may have
+    /// been billed, so the whole call must not settle as free.
+    pub fn after_dropped(self) -> Self {
+        match self {
+            Self::Network => Self::Dropped,
+            // These count at the worst case already.
+            Self::Dropped | Self::Timeout | Self::AfterDropped(_) => self,
+            err => Self::AfterDropped(Box::new(err)),
         }
     }
 
@@ -248,6 +267,10 @@ pub(super) fn short_code(value: &Value) -> Option<String> {
 impl From<CoachError> for AppError {
     /// `unauthorized` and `not_connected` are never used: they mean the ClearStreet session.
     fn from(err: CoachError) -> Self {
+        let err = match err {
+            CoachError::AfterDropped(last) => *last,
+            err => err,
+        };
         let (kind, message) = match &err {
             CoachError::NoKey => (ErrorKind::Blocked, MSG_UNAVAILABLE),
             CoachError::KeyRejected => (ErrorKind::Validation, MSG_KEY_REJECTED),
@@ -263,9 +286,12 @@ impl From<CoachError> for AppError {
             | CoachError::Interrupted => (ErrorKind::Network, MSG_UNAVAILABLE),
             CoachError::Cancelled => (ErrorKind::CancelledByUser, "Cancelled."),
             CoachError::CutOff => (ErrorKind::Api, MSG_CUT_OFF),
+            CoachError::TooLarge => (ErrorKind::Api, MSG_ANSWER_TOO_LONG),
             CoachError::Refused { .. } => (ErrorKind::Api, MSG_REFUSED),
             CoachError::InvalidBody(_)
             | CoachError::BadResponse(_)
+            // Never nested.
+            | CoachError::AfterDropped(_)
             | CoachError::UnexpectedStop(_) => (ErrorKind::Internal, MSG_UNAVAILABLE),
         };
         AppError::new(kind, message)

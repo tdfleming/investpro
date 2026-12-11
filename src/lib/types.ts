@@ -1746,6 +1746,8 @@ export type Citation = {
   instrumentId?: string;
   /** Plain text only, never a link. */
   newsUrl?: string;
+  /** News: the article's own headline. Never shown as the coach's words. */
+  headline?: string;
 };
 export type CoachAnswer = {
   answerId: string;

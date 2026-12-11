@@ -1339,7 +1339,8 @@ async fn get_news(
             .instruments
             .iter()
             .find(|i| ids.contains(&i.instrument_id.as_str()));
-        let cite = e.cite(
+        let cite = e.cite_article(
+            &item.publisher,
             &item.title,
             &at,
             about.map(|i| i.instrument_id.as_str()),

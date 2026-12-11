@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
-import { clearCoachConversation } from "./features/coach/coachStore";
+import { clearCoachOnSessionChange } from "./features/coach/coachStore";
 import { resetOmniState } from "./features/omni/queries";
 import {
   homePath,
@@ -39,7 +39,7 @@ export function SessionBootstrap() {
     // Omni state belongs to one account and session: drop it on every session change
     // (Rust drops its polls and stored answers too).
     resetOmniState(sessionQueryClient);
-    clearCoachConversation();
+    clearCoachOnSessionChange(useSessionStore.getState().session, next);
     setSession(next);
   });
 

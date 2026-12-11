@@ -217,6 +217,23 @@ fn month_rows(
     .collect()
 }
 
+/// `blocked` when the month's total, reservations included, leaves less than `least`: a
+/// request that costs at least that can't pass [`reserve`], so nothing has to be sent to find
+/// out its exact size.
+pub fn check_room(
+    db: &Db,
+    now: DateTime<FixedOffset>,
+    least: Decimal,
+    cap: Decimal,
+) -> Result<(), AppError> {
+    let rows = db.with_transaction(|tx| month_rows(tx, &month_of(now)))?;
+    let total = checked::sum(rows.into_iter().map(|r| r.1))?;
+    if total >= cap || checked::add(total, least)? > cap {
+        return Err(AppError::blocked(cap_reached_message(cap)));
+    }
+    Ok(())
+}
+
 /// Reserves `estimate` for a request and returns its row, or `blocked` when the month's
 /// total, other reservations included, would pass `cap`. One transaction.
 pub fn reserve(
@@ -283,12 +300,13 @@ impl Settlement {
             | CoachError::InvalidBody(_)
             | CoachError::Status { .. }
             | CoachError::Network => return Self::Release,
-            CoachError::Dropped => "connection_lost",
+            CoachError::Dropped | CoachError::AfterDropped(_) => "connection_lost",
             CoachError::Timeout => "timeout",
             CoachError::Interrupted => "interrupted",
             CoachError::Stream { .. } => "stream_error",
             CoachError::Cancelled => "cancelled",
             CoachError::BadResponse(_) => "bad_response",
+            CoachError::TooLarge => "too_large",
             // Made by `MessagesResponse::finish`, so never in `result`.
             CoachError::CutOff | CoachError::Refused { .. } | CoachError::UnexpectedStop(_) => {
                 UNSETTLED

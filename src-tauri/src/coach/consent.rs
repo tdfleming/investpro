@@ -40,23 +40,43 @@ pub fn consent_text() -> CoachConsent {
     CoachConsent {
         version: CONSENT_VERSION,
         sent: vec![
-            row("Your plan and your About you answers", ""),
+            row(
+                "Your plan and your About you answers",
+                "goals, time frame, experience, comfort with risk, emergency fund, debt, your limits, and how your holdings compare with your plan",
+            ),
             row(
                 "Your holdings",
-                "names, tickers, number of shares, value, average cost and share of your portfolio (real or practice)",
+                "names, tickers, number of shares, value, average cost, today's change and share of your portfolio (real or practice)",
             ),
-            row("Your cash and portfolio value", ""),
-            row("Your journal reasons and notes (for reviews)", ""),
             row(
-                "Prices, company data, news and events for the companies involved",
+                "Your cash and portfolio value",
+                "now and, with real money, on past days",
+            ),
+            row(
+                "Your journal",
+                "dates, what you bought or sold, your reasons, outcomes and your notes, for any question that needs them",
+            ),
+            row(
+                "Prices, company data, news, events, analyst ratings and earnings calls",
+                "for the companies and funds involved or found in a search",
+            ),
+            row(
+                "Your question",
+                "with your earlier questions and the coach's answers in the same conversation",
+            ),
+            row(
+                "Where you are in the app",
+                "the screen, the company, word or lesson on it, today's date, and whether you use practice or real money",
+            ),
+            row(
+                "The app's own word list, lessons and list of broad funds",
                 "",
             ),
-            row("Your question and which screen you're on", ""),
         ],
         never_sent: vec![
             "Your ClearStreet API key",
             "Your Anthropic API key, except to Anthropic as the sign-in for each request",
-            "Your account number or name",
+            "Your account number or name, unless you type it yourself in a question, note or plan",
             "Anything while the coach is off",
         ],
         provider: "Anthropic (Claude)",
@@ -137,7 +157,56 @@ mod tests {
             assert!(spec.contains(&format!("\"{line}\"")), "{line}");
         }
         assert!(spec.contains(text.retention_note));
-        assert_eq!((text.sent.len(), text.never_sent.len()), (6, 4));
+        assert_eq!((text.sent.len(), text.never_sent.len()), (8, 4));
+    }
+
+    /// SAFETY.md C-10: each tool of `ask`, which has them all, is named by a row, and a new tool
+    /// needs a look at the text.
+    #[test]
+    fn every_tool_is_covered_by_a_row() {
+        let text = consent_text();
+        let rows: Vec<String> = text
+            .sent
+            .iter()
+            .map(|r| format!("{}: {}", r.item, r.detail))
+            .collect();
+        for tool in crate::coach::tools::TOOL_ALLOWLIST {
+            let words: &[&str] = match tool {
+                "get_plan" => &["Your plan", "your limits", "compare with your plan"],
+                "get_profile_summary" => &[
+                    "goals",
+                    "time frame",
+                    "experience",
+                    "emergency fund",
+                    "debt",
+                ],
+                "get_holdings" => &["average cost", "today's change", "share of your portfolio"],
+                "get_balances_summary" => &["Your cash"],
+                "get_portfolio_history" => &["on past days"],
+                "get_journal" => &[
+                    "Your journal",
+                    "dates",
+                    "bought or sold",
+                    "outcomes",
+                    "notes",
+                ],
+                "get_quote" | "get_daily_closes" => &["Prices"],
+                "get_instrument" | "get_fundamentals" | "get_screener_catalog" => &["company data"],
+                "search_instruments" | "run_screener" => &["found in a search"],
+                "get_news" => &["news"],
+                "get_events" => &["events"],
+                "get_analyst_consensus" => &["analyst ratings"],
+                "get_transcript_excerpt" => &["earnings calls"],
+                "get_lesson" => &["lessons"],
+                "get_glossary_term" => &["word list"],
+                "get_broad_funds" => &["list of broad funds"],
+                other => panic!("{other} isn't in the consent text"),
+            };
+            assert!(
+                rows.iter().any(|r| words.iter().all(|w| r.contains(w))),
+                "{tool}: {words:?}"
+            );
+        }
     }
 
     #[test]

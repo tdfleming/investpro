@@ -90,6 +90,7 @@ export const COACH_COPY = {
   companyTitle: "In plain English",
   whatItIs: (text: string) => `What it is: ${text}`,
   companyLoading: "The coach is writing this summary. It can take a minute.",
+  companyStopped: "This summary was stopped before it was ready.",
   prepared: (date: string) => `Prepared ${date}`,
   refresh: "Refresh",
   refreshing: "Refreshing…",

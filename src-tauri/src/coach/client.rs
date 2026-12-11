@@ -38,6 +38,12 @@ const RETRY_BASE: Duration = Duration::from_millis(500);
 /// A longer `retry-after` isn't waited for; the request fails right away.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 
+/// The longest reply body. The longest real one is a few hundred kilobytes.
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+/// A whole stream, its events and `ping`s included.
+const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
+
 /// The fields `count_tokens` takes; it has no `max_tokens` or `fallbacks`.
 const COUNT_FIELDS: [&str; 6] = [
     "model",
@@ -82,7 +88,16 @@ impl AnthropicClient {
     }
 
     fn with_base_url(base_url: &str, key: CoachKeySupplier) -> Result<Self, CoachError> {
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder();
+        // The local mock (and tests): a proxy from the environment can't reach this machine,
+        // and would see the key. The real host keeps the user's proxy settings.
+        let host = url::Url::parse(base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        if matches!(host.as_deref(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+            builder = builder.no_proxy();
+        }
+        let http = builder
             .user_agent(concat!("InvestPro/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
             // Our own loop below is the only retry.
@@ -141,7 +156,8 @@ impl AnthropicClient {
         let mut attempt = 0;
         let mut dropped = false;
         loop {
-            let request = build()?;
+            // The key may be gone by now.
+            let request = build().map_err(|e| if dropped { e.after_dropped() } else { e })?;
             let (err, retry_after) = match tokio::time::timeout(limit, send_once(path, request))
                 .await
                 .unwrap_or(Err((CoachError::Timeout, None)))
@@ -149,15 +165,11 @@ impl AnthropicClient {
                 Ok(response) => return Ok(response),
                 Err(failure) => failure,
             };
-            // An earlier attempt may have been billed: don't end on "nothing was sent".
             dropped |= err == CoachError::Dropped;
-            let err = match err {
-                CoachError::Network if dropped => CoachError::Dropped,
-                err => err,
-            };
             let wait = retry_after.unwrap_or_else(|| self.backoff(attempt));
             if attempt >= MAX_RETRIES || !err.is_retryable() || wait > MAX_RETRY_AFTER {
-                return Err(err);
+                // An earlier attempt may have been billed: don't end on a free error.
+                return Err(if dropped { err.after_dropped() } else { err });
             }
             tracing::debug!(
                 path,
@@ -185,10 +197,7 @@ impl AnthropicClient {
     ) -> Result<Value, CoachError> {
         let whole = async {
             let response = self.start(path, timeout, build).await?;
-            let bytes = response.bytes().await.map_err(|e| {
-                tracing::warn!(path, error = %e, "coach response interrupted");
-                CoachError::Interrupted
-            })?;
+            let bytes = read_body(response, MAX_BODY_BYTES).await?;
             serde_json::from_slice(&bytes).map_err(|_| CoachError::BadResponse("body isn't JSON"))
         };
         tokio::time::timeout(timeout, whole)
@@ -207,6 +216,7 @@ impl AnthropicClient {
             .await?;
         let mut parser = SseParser::default();
         let mut assembler = Assembler::default();
+        let mut size = 0;
         while !assembler.is_complete() {
             let chunk = tokio::time::timeout(self.timings.stream_idle, response.chunk())
                 .await
@@ -216,6 +226,10 @@ impl AnthropicClient {
                     CoachError::Interrupted
                 })?;
             let Some(chunk) = chunk else { break };
+            size += chunk.len();
+            if size > MAX_STREAM_BYTES {
+                return Err(CoachError::TooLarge);
+            }
             for event in parser.push(&chunk)? {
                 if let Some(progress) = assembler.apply(&event)? {
                     tx.send(progress).await.map_err(|_| CoachError::Cancelled)?;
@@ -224,6 +238,21 @@ impl AnthropicClient {
         }
         assembler.into_response()
     }
+}
+
+/// The whole body, or `TooLarge` as soon as it passes `limit`.
+async fn read_body(mut response: Response, limit: usize) -> Result<Vec<u8>, CoachError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        tracing::warn!(error = %e, "coach response interrupted");
+        CoachError::Interrupted
+    })? {
+        if body.len() + chunk.len() > limit {
+            return Err(CoachError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// One attempt. A failure comes with the response's `retry-after`, if any.
@@ -251,7 +280,11 @@ async fn send_once(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse().ok())
         .map(Duration::from_secs);
-    let body: Value = response.json().await.unwrap_or(Value::Null);
+    // Only its short codes are used; without them the status decides.
+    let body = read_body(response, MAX_ERROR_BODY_BYTES)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let err = CoachError::from_status(status.as_u16(), &body);
     tracing::warn!(
         path,
@@ -323,7 +356,12 @@ impl AnthropicApi for AnthropicClient {
 mod tests {
     use super::*;
     use crate::clearstreet::test_server::{Reply, TestServer};
-    use crate::coach::api::{CoachEffort, CoachModel, Finish, MessagesRequest};
+    use crate::coach::api::{
+        CoachEffort, CoachModel, Finish, MSG_ANSWER_TOO_LONG, MSG_KEY_REJECTED, MSG_UNAVAILABLE,
+        MessagesRequest,
+    };
+    use crate::coach::spend::Settlement;
+    use crate::error::AppError;
     use crate::logging::test_support::{Buf, subscriber};
     use crate::testing::fake_anthropic;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -838,6 +876,183 @@ mod tests {
         let mut fields: Vec<_> = sent.as_object().expect("object").keys().collect();
         fields.sort();
         assert_eq!(fields, ["messages", "model", "output_config"]);
+    }
+
+    /// A request to this machine must never go through a proxy from the environment: it would
+    /// see the key and the prompt. The test runs itself again with the proxy variables set, since
+    /// they are read once per process.
+    #[tokio::test]
+    async fn a_local_base_url_ignores_the_proxy_settings() {
+        const CHILD: &str = "INVESTPRO_PROXY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let server = TestServer::start(vec![Reply::json(200, message("direct"))]).await;
+            let r = client(&server)
+                .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
+                .await;
+            assert_eq!(answer(r), "direct");
+            return;
+        }
+        let proxy = TestServer::start(vec![Reply::status(502); 8]).await;
+        let url = proxy.base_url();
+        let child = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "coach::client::tests::a_local_base_url_ignores_the_proxy_settings",
+                ])
+                .env(CHILD, "1")
+                .env("HTTP_PROXY", &url)
+                .env("http_proxy", &url)
+                .env("ALL_PROXY", &url)
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .output()
+                .expect("run")
+        });
+        let out = child.await.expect("joined");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        assert!(proxy.requests().is_empty(), "the proxy saw a request");
+    }
+
+    /// `Debug` of a request or header map (a log line, a panic) must not show the key.
+    #[test]
+    fn c1_the_key_header_is_marked_sensitive() {
+        let request = client_at("http://127.0.0.1:1")
+            .post("/v1/messages", &body(CoachModel::Opus))
+            .expect("request")
+            .build()
+            .expect("request");
+        assert!(request.headers()["x-api-key"].is_sensitive());
+        assert!(!format!("{request:?}").contains(KEY));
+        let candidate = AnthropicClient::with_headers(
+            reqwest::Client::new().get("http://127.0.0.1:1"),
+            &KEY.to_owned().into(),
+        );
+        let request = candidate.expect("request").build().expect("request");
+        assert!(request.headers()["x-api-key"].is_sensitive());
+    }
+
+    /// Closes the first connection without an answer, then sends `replies`.
+    async fn drops_first(replies: Vec<(u16, &'static str)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            let mut replies = std::iter::once(None).chain(replies.into_iter().map(Some));
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 8192]).await;
+                if let Some(Some((status, body))) = replies.next() {
+                    let text = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(text.as_bytes()).await;
+                }
+            }
+        });
+        url
+    }
+
+    /// The first attempt may have been billed, so nothing that follows makes it free.
+    #[tokio::test]
+    async fn c10_after_a_dropped_attempt_every_error_counts_at_the_worst_case() {
+        let cases = [
+            (vec![(400, "{}")], MSG_UNAVAILABLE),
+            (vec![(401, "{}")], MSG_KEY_REJECTED),
+            (vec![(529, "{}"), (529, "{}")], MSG_UNAVAILABLE),
+            (vec![(500, "{}"), (403, "{}")], MSG_UNAVAILABLE),
+        ];
+        for (replies, message) in cases {
+            for stream in [false, true] {
+                let client = client_at(&drops_first(replies.clone()).await);
+                let (tx, _rx) = mpsc::channel(8);
+                let r = if stream {
+                    client.messages_stream(body(CoachModel::Opus), tx).await
+                } else {
+                    client
+                        .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
+                        .await
+                };
+                let settlement = Settlement::of(&r);
+                assert_eq!(
+                    settlement,
+                    Settlement::Estimate {
+                        stop: "connection_lost"
+                    },
+                    "{replies:?} {r:?}"
+                );
+                // The user still reads what went wrong in the end.
+                assert_eq!(AppError::from(r.expect_err("failed")).message, message);
+            }
+        }
+
+        // The key is removed between the attempts.
+        let mut client = client_at(&drops_first(vec![]).await);
+        let reads = AtomicUsize::new(0);
+        client.key = Arc::new(move || {
+            (reads.fetch_add(1, Ordering::SeqCst) == 0).then(|| KEY.to_owned().into())
+        });
+        let r = client
+            .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
+            .await;
+        assert!(
+            matches!(Settlement::of(&r), Settlement::Estimate { .. }),
+            "{r:?}"
+        );
+
+        // Nothing dropped: an error status alone is still free.
+        let server = TestServer::start(vec![api_error(400, "x")]).await;
+        let r = client_at(&server.base_url())
+            .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
+            .await;
+        assert_eq!(Settlement::of(&r), Settlement::Release);
+    }
+
+    /// A reply or a stream that doesn't stop is cut with a clear error, and counted.
+    #[tokio::test]
+    async fn c10_an_endless_reply_ends_with_a_clear_error() {
+        let too_long = |r: Result<MessagesResponse, CoachError>| {
+            assert_eq!(
+                Settlement::of(&r),
+                Settlement::Estimate { stop: "too_large" }
+            );
+            let err = AppError::from(r.expect_err("too large"));
+            assert_eq!(err.message, MSG_ANSWER_TOO_LONG);
+        };
+        let server =
+            TestServer::start(vec![Reply::json(200, message(&"x".repeat(MAX_BODY_BYTES)))]).await;
+        too_long(
+            client(&server)
+                .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
+                .await,
+        );
+
+        // Many small, valid events that add up.
+        let ping = "event: ping\ndata: {\"type\": \"ping\"}\n\n".repeat(25_000);
+        let (url, _) = stream_server(
+            (0..=MAX_STREAM_BYTES / ping.len())
+                .map(|_| Step::Write(ping.clone()))
+                .collect(),
+        )
+        .await;
+        let mut slow = client_at(&url);
+        slow.timings.stream_total = Duration::from_secs(60);
+        let (tx, _rx) = mpsc::channel(8);
+        too_long(slow.messages_stream(body(CoachModel::Opus), tx).await);
+
+        // An error body is only read as far as it can matter.
+        let huge = Reply::json(
+            400,
+            json!({ "error": { "type": "x", "message": "x".repeat(200_000) } }),
+        );
+        let server = TestServer::start(vec![huge]).await;
+        let r = client(&server)
+            .messages(body(CoachModel::Opus), REQUEST_TIMEOUT)
+            .await;
+        assert!(
+            matches!(r, Err(CoachError::Status { status: 400, .. })),
+            "{r:?}"
+        );
     }
 
     #[tokio::test]

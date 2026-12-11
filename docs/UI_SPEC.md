@@ -1575,10 +1575,12 @@ colours, built before the `--coach*` tokens). "Finish your plan" uses
 the quote and above the buttons, then the analysts' target line (`AnalystTarget.tsx`; nothing
 when there is no target or it can't be read). Option chain, Research and the "All research"
 link are hidden in Guided mode.
-- "In plain English": opening the page asks for the summary once per company, account and kind
-  of money in each run of the app. After that only "Refresh" or "Try again" asks; a window
-  focus, reconnect, remount, invalidation or failure never does, because each request can cost
-  money. While loading: "The coach is writing this summary. It can take a minute." On an error
+- "In plain English": opening the page asks for the summary once per company in each run of
+  the app. It is about the company only, so it is the same for every account and kind of money
+  and a switch doesn't ask (or pay) again. After that only "Refresh" or "Try again" asks; a
+  window focus, reconnect, remount, invalidation or failure never does, because each request
+  can cost money. A switch while it is being written ends it: "This summary was stopped before
+  it was ready." with "Try again". While loading: "The coach is writing this summary. It can take a minute." On an error
   the message and "Try again" sit above ClearStreet's description. No description: "ClearStreet
   has no description of this company."
 - "How it fits your plan": `guided_instrument_fit`, shown with the coach on or off, with the
@@ -1861,7 +1863,8 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   confirm."
 - Errors: "Coach unavailable. Try again in a moment." / cap: "You've reached this
   month's coach limit of {cap}. Change it in Settings." / refusal: "The coach can't help
-  with that one." / cut off: "The coach's answer was cut off. Try a shorter question."
+  with that one." / cut off: "The coach's answer was cut off. Try a shorter question." /
+  too long: "The coach's answer was too long to show. Try a shorter question."
 - Composer: textarea "Ask the coach" (2→6 rows), send 44 px `aria-label` "Send
   question", footer spend meter "This month: {spent} of {cap}" (12 px `--muted`; `--live`
   at ≥ 80 %).
@@ -1869,7 +1872,10 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
 **As built (N4-04, without proposal cards, N5):** `src/features/coach/` (`CoachDock`,
 `CoachPanel`, `coachStore.ts`, `queries.ts`, `copy.ts`) in `src/features/omni/DockFrame.tsx`,
 which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
-- The conversation lives in memory only and is cleared when the account, money or mode changes.
+- The conversation lives in memory only. The dock is cleared only when Rust clears too: when
+  the account, money or mode changes, the session ends or the coach is turned off. The same
+  account connecting again clears nothing, so a running answer keeps its "Stop". Wherever the
+  screen clears on its own, it first stops the running answer.
   A `validation` error from `coach_ask` starts a new conversation with the next question.
 - Streamed text is plain and outside the live region; screen readers hear only status changes
   ("Getting an answer…", "The coach answered."). Esc closes an open tooltip first, then the
@@ -1885,14 +1891,20 @@ which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
 **Consent screen** (`/coach/consent`): title "Turn on the coach?". Body: "The coach sends
 some of your information to Anthropic, the company that makes Claude, to answer your
 questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`):
-- "Sent when it's needed for an answer": "Your plan and your About you answers",
-  "Your holdings: names, tickers, number of shares, value, average cost and share of your
-  portfolio (real or practice)", "Your cash and portfolio value", "Your journal reasons
-  and notes (for reviews)", "Prices, company data, news and events for the companies
-  involved", "Your question and which screen you're on".
+- "Sent when it's needed for an answer": "Your plan and your About you answers: goals, time
+  frame, experience, comfort with risk, emergency fund, debt, your limits, and how your
+  holdings compare with your plan", "Your holdings: names, tickers, number of shares, value,
+  average cost, today's change and share of your portfolio (real or practice)", "Your cash and
+  portfolio value: now and, with real money, on past days", "Your journal: dates, what you
+  bought or sold, your reasons, outcomes and your notes, for any question that needs them",
+  "Prices, company data, news, events, analyst ratings and earnings calls: for the companies
+  and funds involved or found in a search", "Your question: with your earlier questions and
+  the coach's answers in the same conversation", "Where you are in the app: the screen, the
+  company, word or lesson on it, today's date, and whether you use practice or real money",
+  "The app's own word list, lessons and list of broad funds".
 - "Never sent": "Your ClearStreet API key", "Your Anthropic API key, except to Anthropic
-  as the sign-in for each request", "Your account number or name", "Anything while the
-  coach is off".
+  as the sign-in for each request", "Your account number or name, unless you type it yourself
+  in a question, note or plan", "Anything while the coach is off".
 - Then: "Anthropic's own terms and data rules apply to what is sent. The coach is
   educational, not investment advice, and it can be wrong." Link-styled text (plain,
   not a link) "anthropic.com/legal".
@@ -1926,6 +1938,11 @@ Your Anthropic bill is the final word."
   hint then says the key is in an encrypted file, not the keychain.
 - If only the limit fails, the coach stays on: "The coach is on, but your monthly limit wasn't
   saved. {message}".
+- If turning off or removing the key can't be saved, the coach is still off until the app
+  closes, and the card says: "The coach is off, but the app couldn't save that. It may be on
+  again after a restart. If it is, turn it off again." or "The coach is off, but the app
+  couldn't delete your key. It may be on again after a restart. If it is, remove the key
+  again."
 
 ### 10.11 Mode switch, Pro check and native dialog copy
 
@@ -2041,8 +2058,11 @@ lesson screens come later. A tooltip near the right edge moves left so it isn't 
   out-of-range spans are clamped or ignored.
 - Figures, chips and unverified spans are all focusable; the tooltip opens on hover and focus
   and closes on Esc, like §10.16. Figures keep §2's sign rules (`pct` / `pctRaw` always show
-  a sign). A chip's tooltip is the source, plus " · {newsUrl}" as plain text for news. Dates
+  a sign). A chip's tooltip is the source. Dates
   are "YYYY-MM-DD"; a figure's `asOf` timestamp adds the local "HH:MM".
+- News chips are labelled "{publisher} · {date}" ("News" without a publisher), never with the
+  headline: a headline such as "Buy this stock now" would look like the coach's words. The
+  tooltip is `News · The article's own headline: "{headline}" · {newsUrl}`, all plain text.
 - Invented copy, the {source} names: "Your holdings", "Your balances", "Your plan", "Your
   About you answers", "Market quote", "Company data", "News", "Earnings call transcript",
   "Analyst ratings", "Company events", "Your journal", "Lesson", "Glossary", "Your portfolio
@@ -2054,12 +2074,29 @@ Applies to **every coach prompt, coach answer, lesson, Guided string and notific
 
 - The coach is **educational and plan-relative**. It explains what something is, how it
   fits or doesn't fit *the user's own plan*, and what the trade-offs are.
-- **Banned** (lint and runtime scan, SAFETY.md C-8; case-insensitive, word-boundary):
-  "you should buy", "you should sell", "you should invest", "I recommend", "I'd
-  recommend", "my recommendation", "buy now", "sell now", "act now", "don't miss",
-  "guaranteed", "can't lose", "risk-free", "sure thing", "will go up", "will go down",
-  "will rise", "will fall", "price target" (as the coach's own), "best stock", "safe
-  investment", "you can't go wrong", "get rich".
+- **Banned instructions**: "you should buy", "you should sell", "you should invest", "I
+  recommend", "I'd recommend", "my recommendation", "buy now", "sell now", "act now", "don't
+  miss".
+- **Banned claims**: "guaranteed", "can't lose", "risk-free", "sure thing", "will go up",
+  "will go down", "will rise", "will fall", "price target" (as the coach's own), "best
+  stock", "safe investment", "you can't go wrong", "get rich".
+- The **lint** (our own copy, lessons, prompts) refuses every phrase above, whatever is around
+  it; case-insensitive, whole words.
+- The **runtime scan** of coach answers (SAFETY.md C-8, `coach/advice.rs`) treats the two lists
+  differently and knows many more forms than these:
+  - An instruction is always removed, whatever else the sentence says, so "It's not
+    guaranteed, but you should buy it." goes. Also removed: words in between ("You should
+    definitely buy"), "I'd buy", "Consider buying", "It's a good time to buy", "You should
+    hold", "is a strong buy" and an order such as "Buy AAPL today.", with links, emphasis or
+    look-alike letters too. It becomes "[Removed: the coach doesn't give buy or sell
+    instructions.]".
+  - A claim is removed unless the sentence denies it ("Returns are not guaranteed."), makes it
+    conditional ("If rates rise, bond prices will fall."), says nobody knows, or uses a fixed
+    term ("the risk-free rate"). It becomes "[Removed: this sounded more certain than anyone
+    can be about investing.]".
+  - Descriptions stay: "When you buy a share, you own a small part of the company.", "Analysts
+    rate it a strong buy" with its source, "You shouldn't buy something only because a friend
+    did."
 - **Use instead**: "Here's how {Name} fits your plan…", "Your plan says…", "Some
   investors…", "One thing to consider…", "This is above your limit because…", "Nobody
   knows where prices go next."

@@ -19,7 +19,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use super::answer::{CoachAnswer, FactBook, StreamFilter, process};
+use super::answer::{CoachAnswer, FactBook, MAX_ANSWER_BYTES, StreamFilter, process};
 use super::api::{
     CoachEffort, CoachError, CoachModel, Finish, MessagesRequest, MessagesResponse, StreamEvent,
 };
@@ -142,7 +142,7 @@ pub enum Output {
 /// When and how to keep the answer.
 pub struct CachePolicy {
     /// What was asked (an instrument id, a month, a term id). The money, account and plan
-    /// version are added by [`run`].
+    /// version are added by [`run`] for a route that is about the user.
     pub input: Value,
     /// The New York date it is for. `None` when it isn't about a day or the user
     /// (`explain_term`).
@@ -222,14 +222,14 @@ pub async fn run(deps: &RunDeps<'_>, request: RunRequest) -> Result<Completed, A
 }
 
 /// An answer about the user's money must never be served for other money, another account or
-/// an older plan, so those are part of every dated key.
+/// an older plan, so those are part of the key of every such route.
 async fn cache_key(
     deps: &RunDeps<'_>,
     request: &RunRequest,
     policy: &CachePolicy,
 ) -> Result<CacheKey, AppError> {
     let mut input = json!({ "input": policy.input });
-    if policy.as_of_date.is_some() {
+    if request.route.about_the_user() {
         let scope = &deps.sources.scope;
         let plan = deps.sources.local.plan().await?;
         input["money"] = json!(scope.money);
@@ -257,7 +257,7 @@ async fn ask(deps: &RunDeps<'_>, request: &RunRequest) -> Result<Completed, AppE
 
     let mut messages = history_messages(&request.history);
     let content = user_content(
-        &src.scope,
+        route.about_the_user().then_some(&src.scope),
         request.screen.as_ref(),
         &request.data,
         request.question.as_deref(),
@@ -290,6 +290,9 @@ async fn ask(deps: &RunDeps<'_>, request: &RunRequest) -> Result<Completed, AppE
         // C-9: `finish` looks at `stop_reason` before any content.
         match response.finish(route.as_str())? {
             Finish::Answer { text } => {
+                if text.len() > MAX_ANSWER_BYTES {
+                    return Err(CoachError::TooLarge.into());
+                }
                 if deps.cancel.is_cancelled() {
                     return Err(CoachError::Cancelled.into());
                 }
@@ -319,7 +322,9 @@ async fn ask(deps: &RunDeps<'_>, request: &RunRequest) -> Result<Completed, AppE
                 if round == MAX_TOOL_ROUNDS {
                     break;
                 }
-                if let Some(rest) = filter.finish(&book) {
+                if let Some(rest) = filter.finish(&book)
+                    && route.streams()
+                {
                     (deps.progress)(RunEvent::TextDelta(format!("{rest}\n\n")));
                 }
                 // Exactly as received, thinking blocks included: the API checks them.
@@ -358,7 +363,9 @@ async fn ask(deps: &RunDeps<'_>, request: &RunRequest) -> Result<Completed, AppE
     Err(CoachError::BadResponse("too many tool rounds").into())
 }
 
-/// One model request. Streamed text goes out sentence by sentence through `filter`.
+/// One model request. Text for the UI goes out sentence by sentence through `filter`; the
+/// text of a route that only streams to here is in the response. An answer that gets too long
+/// is stopped: dropping the call counts it.
 async fn send(
     deps: &RunDeps<'_>,
     route: CoachRoute,
@@ -367,29 +374,38 @@ async fn send(
     filter: &mut StreamFilter,
 ) -> Result<Sent, AppError> {
     let (tx, mut rx) = mpsc::channel(64);
-    let progress = route.streams().then_some(tx);
+    let progress = route.uses_stream().then_some(tx);
     let mut open = progress.is_some();
+    let mut size = 0;
     let mut call = pin!(deps.sender.send(route, body, progress));
     let mut cancelled = pin!(deps.cancel.cancelled());
     let mut on_event = |event: StreamEvent| {
         // A tool's label is shown when it runs, once its name is known to be allowed.
-        if let StreamEvent::TextDelta(delta) = event
+        let StreamEvent::TextDelta(delta) = event else {
+            return Ok(());
+        };
+        size += delta.len();
+        if size > MAX_ANSWER_BYTES {
+            return Err(CoachError::TooLarge);
+        }
+        if route.streams()
             && let Some(text) = filter.push(&delta, book)
         {
             (deps.progress)(RunEvent::TextDelta(text));
         }
+        Ok(())
     };
     loop {
         tokio::select! {
             biased;
             () = &mut cancelled => return Err(CoachError::Cancelled.into()),
             event = rx.recv(), if open => match event {
-                Some(event) => on_event(event),
+                Some(event) => on_event(event)?,
                 None => open = false,
             },
             result = &mut call => {
                 while let Ok(event) = rx.try_recv() {
-                    on_event(event);
+                    on_event(event)?;
                 }
                 return result;
             }

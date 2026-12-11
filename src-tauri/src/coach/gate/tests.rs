@@ -564,3 +564,81 @@ async fn c1_a_key_removed_while_being_checked_is_not_saved() {
     assert_eq!(err.kind, ErrorKind::CancelledByUser);
     assert!(!gate.key.is_set());
 }
+
+/// Nothing could be sent afterwards, so the prompt isn't sent to be counted either.
+#[tokio::test]
+async fn c10_no_token_count_once_the_cap_is_reached() {
+    let long = body_of(CoachModel::Haiku, 1000, &"x".repeat(30_000));
+    let api = fake([Reply::usage(0, 50_000, 0, 0), Reply::text("ok")]);
+    let (gate, db) = gate(api.clone(), true);
+    ask(&gate).await.expect("spends $1.00");
+    set_cap(&gate, "1.00").await;
+    let sent = api.requests();
+    let err = gate
+        .messages(CoachRoute::Ask, long.clone(), SECOND)
+        .await
+        .expect_err("at the cap");
+    assert_eq!(
+        (err.kind, err.message),
+        (ErrorKind::Blocked, cap_message("1.00"))
+    );
+    assert_eq!(api.requests(), sent, "not even count_tokens");
+    assert_eq!(rows(&db).len(), 1);
+
+    // Reservations of running requests count too.
+    set_cap(&gate, "1.60").await;
+    let slow_api = SlowApi::new(1);
+    let slow = CoachGate::load(db.clone(), slow_api, gate.key.clone(), clock());
+    let permit = slow
+        .preflight(CoachRoute::Ask, &body_of(CoachModel::Opus, 20_000, "x"))
+        .await
+        .expect("fits: $1.00 + $0.50");
+    set_cap(&slow, "1.50").await;
+    let err = tokio::time::timeout(SECOND, slow.preflight(CoachRoute::Ask, &long))
+        .await
+        .expect("refused without waiting for a count");
+    assert_eq!(err.err().expect("full").message, cap_message("1.50"));
+    drop(permit);
+}
+
+/// The choice couldn't be saved: the coach is off for this run all the same, and the user
+/// reads that a restart may undo it.
+#[tokio::test]
+async fn c10_an_opt_out_that_cant_be_saved_still_holds_for_this_run() {
+    let api = fake([Reply::text("Hi")]);
+    let (gate, db) = gate(api.clone(), true);
+    db.execute_batch_for_test(
+        "CREATE TRIGGER no_save BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+         CREATE TRIGGER no_save2 BEFORE UPDATE ON kv BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    )
+    .expect("trigger");
+    let err = gate.opt_out().await.expect_err("not saved");
+    assert_eq!(err.message, MSG_OFF_NOT_SAVED);
+    assert!(err.message.contains("It may be on again after a restart."));
+    let status = gate.status().await.expect("status");
+    assert!(!status.enabled && status.opted_out);
+    assert_eq!(ask(&gate).await.expect_err("off").message, MSG_COACH_OFF);
+    assert_eq!(api.requests(), 0);
+}
+
+#[tokio::test]
+async fn c1_a_key_that_cant_be_deleted_is_not_used_again_in_this_run() {
+    let api = fake([Reply::text("Hi")]);
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    ConsentRecord::accepted(Utc::now())
+        .save(&db)
+        .expect("consent");
+    let store = Arc::new(MemStore::default());
+    *store.saved.lock().expect("lock") = Some(KEY.to_owned().into());
+    let key = Arc::new(CoachKey::new(KeyBackend::Store(Box::new(store.clone()))));
+    let gate = CoachGate::load(db, api.clone(), key, clock());
+    store.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let err = gate.forget_key().await.expect_err("not deleted");
+    assert_eq!(err.message, MSG_KEY_NOT_DELETED);
+    assert!(err.message.contains("It may be on again after a restart."));
+    let status = gate.status().await.expect("status");
+    assert!(!status.enabled && !status.key_set);
+    assert_eq!(ask(&gate).await.expect_err("off").message, MSG_COACH_OFF);
+    assert_eq!(api.requests(), 0);
+}

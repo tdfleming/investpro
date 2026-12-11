@@ -20,9 +20,10 @@ const CITATIONS: RichTextCitation[] = [
   {
     id: "n1",
     source: "news",
-    label: "Apple results",
+    label: "Example Wire",
     asOf: "2026-12-09",
     newsUrl: "https://x.y/z",
+    headline: "Buy Apple now",
   },
   { id: "p1", source: "plan", label: "My plan", asOf: "2026-12-01" },
 ];
@@ -120,10 +121,14 @@ describe("RichText: supported constructs", () => {
 
   it("renders citations as focusable chips with the source, a news URL being plain text", () => {
     const root = html("Up.[[c:n1]] [[c:p1]]", { citations: CITATIONS });
-    const chip = screen.getByText("Apple results · 2026-12-09");
+    const chip = screen.getByText("Example Wire · 2026-12-09");
     expect(chip).toHaveAttribute("tabindex", "0");
     expect(chip).toHaveClass("text-[11px]", "text-muted", "bg-s2", "rounded-pill");
-    expect(chip).toHaveAccessibleDescription("News · https://x.y/z");
+    expect(chip).toHaveAccessibleDescription(
+      'News · The article\'s own headline: "Buy Apple now" · https://x.y/z',
+    );
+    // Never next to the coach's words.
+    expect(chip).not.toHaveTextContent("Buy Apple now");
     expect(screen.getByText("My plan · 2026-12-01")).toHaveAccessibleDescription("Your plan");
     expect(root.querySelector("a")).toBeNull();
   });

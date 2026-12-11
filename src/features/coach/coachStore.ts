@@ -1,14 +1,16 @@
 // The coach dock's conversation (docs/UI_SPEC.md §10.9), in memory only. Rust keeps its own
 // copy and clears it on a mode, money, account or session change and on opt-out;
-// `clearConversation` is called at the same moments. After that, events and replies for the
-// old requests match no turn and are dropped. Never holds the API key.
+// `clearCoachConversation` is called at the same moments. After that, events and replies for
+// the old requests match no turn and are dropped. Never holds the API key.
 import { create } from "zustand";
+import { coachCancel } from "../../lib/ipc";
 import {
   toAppError,
   type AppError,
   type CoachAnswer,
   type CoachAskStarted,
   type CoachResponseEvent,
+  type SessionState,
 } from "../../lib/types";
 import { COACH_COPY } from "./copy";
 
@@ -146,7 +148,30 @@ export const useCoachStore = create<CoachStore>((set, get) => ({
   clearConversation: () => set({ ...EMPTY }),
 }));
 
-/** Account, session, mode or money change, opt-out, key removal: nothing carries over. */
+/**
+ * Account, session, mode or money change, opt-out, key removal: nothing carries over. Stops
+ * what is running first: without its turn there is no Stop button, and an answer nobody can
+ * see must not run on. (A question still being sent is stopped by `askCoach` once its request
+ * id is known.)
+ */
 export function clearCoachConversation(): void {
-  useCoachStore.getState().clearConversation();
+  const { turns, clearConversation } = useCoachStore.getState();
+  for (const t of turns) {
+    if (t.requestId !== null && isRunning(t)) {
+      void coachCancel(t.requestId).catch(() => undefined);
+    }
+  }
+  clearConversation();
+}
+
+/**
+ * Clears only where Rust does (`Chats::observe_session`): not for the same account again,
+ * since Rust keeps answering then. Call it before storing `next`.
+ */
+export function clearCoachOnSessionChange(prev: SessionState | null, next: SessionState): void {
+  const same =
+    prev?.state === "connected" &&
+    next.state === "connected" &&
+    prev.selectedAccountId === next.selectedAccountId;
+  if (!same) clearCoachConversation();
 }

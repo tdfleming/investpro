@@ -171,13 +171,20 @@ function Tip({ tip, kind, className, children }: TipProps) {
   );
 }
 
-/** A citation chip: "{label} · {date}", with the source in its tooltip (UI_SPEC §10.12). */
+/**
+ * A citation chip: "{label} · {date}", with the source in its tooltip (UI_SPEC §10.12). A news
+ * headline is the publisher's words: it is only in the tooltip, and marked as such.
+ */
 export function CitationChip({ citation: c }: { citation: Citation }) {
-  const source = SOURCE_LABEL[c.source];
+  const details = [
+    SOURCE_LABEL[c.source],
+    c.headline && `The article's own headline: "${c.headline}"`,
+    c.newsUrl,
+  ];
   return (
     <Tip
       kind="citation"
-      tip={c.newsUrl ? `${source} · ${c.newsUrl}` : source}
+      tip={details.filter(Boolean).join(" · ")}
       className="cursor-help rounded-pill bg-s2 box-decoration-clone px-1.5 py-0.5 text-[11px] font-normal text-muted not-italic"
     >
       {`${c.label} · ${dateText(c.asOf)}`}

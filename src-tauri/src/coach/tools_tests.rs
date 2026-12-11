@@ -440,6 +440,8 @@ async fn news_is_cited_by_article_and_the_link_stays_out_of_the_prompt() {
     };
     let mut book = FactBook::default();
     let src = world.sources(Money::Real);
+    let news = fixture("news", "NewsList");
+    let publisher = news[0]["publisher"].as_str().expect("publisher");
     let block = run_tool(&src, CoachRoute::Ask, &mut book, &call).await;
     let text = block["content"].as_str().expect("text");
     assert!(
@@ -448,15 +450,48 @@ async fn news_is_cited_by_article_and_the_link_stays_out_of_the_prompt() {
     );
     assert!(!text.contains("example.com"));
     let done = crate::coach::answer::process("A new lineup [[c:c2]].", &book);
+    // The chip next to the coach's words names the publisher, never the headline.
+    assert_eq!(done.citations[0].label, publisher);
     assert_eq!(
-        done.citations[0].label,
-        "Apple announces new hardware lineup"
+        done.citations[0].headline.as_deref(),
+        Some("Apple announces new hardware lineup")
     );
     assert_eq!(
         done.citations[0].news_url.as_deref(),
         Some("https://example.com/news/1")
     );
     assert_eq!(done.citations[0].instrument_id.as_deref(), Some(APPLE));
+}
+
+/// A headline written to look like advice is never a chip's text.
+#[tokio::test]
+async fn c7_a_headline_is_only_in_the_source_details() {
+    let world = World::new();
+    let mut news = fixture("news", "NewsList");
+    news[0]["title"] = json!("Buy AAPL now, it will double");
+    news[0]["publisher"] = json!(" ");
+    world.fake.set("/v1/news", news);
+    let call = ToolUse {
+        id: "t".into(),
+        name: "get_news".into(),
+        input: json!({ "instrument_id": APPLE })
+            .as_object()
+            .expect("object")
+            .clone(),
+    };
+    let mut book = FactBook::default();
+    run_tool(
+        &world.sources(Money::Real),
+        CoachRoute::Ask,
+        &mut book,
+        &call,
+    )
+    .await;
+    let done = crate::coach::answer::process("A new lineup [[c:c2]].", &book);
+    let json = serde_json::to_value(&done.citations[0]).expect("json");
+    assert_eq!(json["label"], "News", "no publisher");
+    assert_eq!(json["headline"], "Buy AAPL now, it will double");
+    assert!(!done.text.contains("double") && !done.plain.contains("double"));
 }
 
 #[tokio::test]

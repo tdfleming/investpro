@@ -97,6 +97,24 @@ impl CoachRoute {
     pub fn streams(self) -> bool {
         matches!(self, Self::Ask | Self::DailyBrief | Self::MonthlyReview)
     }
+
+    /// Whether the request is sent as a stream. Also for long structured answers, which would
+    /// not be complete within the time a whole reply gets: [`super::run`] collects those, and
+    /// nothing partial reaches the UI (IPC.md).
+    pub fn uses_stream(self) -> bool {
+        self.streams()
+            || matches!(
+                self,
+                Self::CompanySummary | Self::Rebalance | Self::PlanDraft
+            )
+    }
+
+    /// Whether the answer can depend on whose money it is. If not, the kind of money isn't
+    /// sent, and a stored answer is the same for every account, plan and kind of money. A
+    /// route that returns false must not have a tool that reads the user's data.
+    pub fn about_the_user(self) -> bool {
+        !matches!(self, Self::ExplainTerm | Self::CompanySummary)
+    }
 }
 
 #[cfg(test)]
@@ -113,6 +131,25 @@ mod tests {
             assert_eq!(CoachRoute::parse(route.as_str()), Some(route));
         }
         assert_eq!(CoachRoute::parse("submit_order"), None);
+    }
+
+    /// SAFETY.md §9.4: what may be stored for everyone can't read anything of the user's.
+    #[test]
+    fn a_route_that_is_not_about_the_user_has_no_tool_that_reads_their_data() {
+        let personal = [
+            "get_holdings",
+            "get_balances_summary",
+            "get_plan",
+            "get_journal",
+            "get_profile_summary",
+            "get_portfolio_history",
+        ];
+        for route in CoachRoute::ALL.into_iter().filter(|r| !r.about_the_user()) {
+            for tool in crate::coach::tools::definitions(route) {
+                let name = tool["name"].as_str().expect("name");
+                assert!(!personal.contains(&name), "{route:?}: {name}");
+            }
+        }
     }
 
     #[test]

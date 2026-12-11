@@ -422,6 +422,23 @@ describe("Settings → Coach", () => {
     expect(await button("Remove key…")).toBeInTheDocument();
   });
 
+  it("a choice that couldn't be saved: the coach still shows as off, with the warning", async () => {
+    const user = userEvent.setup();
+    const warning =
+      "The coach is off, but the app couldn't save that. It may be on again after a restart. If it is, turn it off again.";
+    rust = ON;
+    useCoachStore.getState().begin({ kind: "ask", question: "Hi" });
+    vi.mocked(ipc.coachOptOut).mockImplementation(() => {
+      rust = { ...CONSENTED, consentedVersion: null, optedOut: true, keySet: true };
+      return Promise.reject(appError("internal", warning));
+    });
+    renderCard();
+    await user.click(await button("Turn off the coach"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(warning);
+    await waitFor(() => expect(screen.getByText("Coach:")).toHaveTextContent("Coach: Off"));
+    expect(useCoachStore.getState().turns).toEqual([]);
+  });
+
   it("removing the key: the safe answer changes nothing, errors show, success turns it off", async () => {
     const user = userEvent.setup();
     rust = ON;

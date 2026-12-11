@@ -9,7 +9,7 @@
 
 use serde_json::{Value, json};
 
-use super::answer::BANNED_PHRASES;
+use super::advice::{CLAIM_PHRASES, INSTRUCTION_PHRASES};
 use super::route::CoachRoute;
 
 /// Goes into every cache key and `coach_cache.prompt_version`.
@@ -48,19 +48,24 @@ fn route_prompt(route: CoachRoute) -> &'static str {
 /// The whole system prompt of `route`. The `route:` line is also how the mock server knows
 /// what to answer (TESTING.md §7.2).
 pub fn system_text(route: CoachRoute) -> String {
-    let phrases: Vec<String> = BANNED_PHRASES
-        .iter()
-        .chain(&["price target"])
-        .map(|p| format!("\"{p}\""))
-        .collect();
+    let quoted = |phrases: &[&str]| {
+        let quoted: Vec<String> = phrases.iter().map(|p| format!("\"{p}\"")).collect();
+        quoted.join(", ")
+    };
     format!(
-        "{base}\n# Words the app removes\n\n\
-         The app deletes any sentence of yours that contains one of these, even in a quote or \
-         a \"don't\": {phrases}. (The last one is fine when the sentence says it is the \
-         analysts'.) Write such sentences another way.\n\n\
+        "{base}\n# Sentences the app removes\n\n\
+         The app deletes a sentence that tells the user what to do with money, however it is \
+         put and even in a quote or after a \"don't\": {instructions}, \"it's a good time to \
+         buy\", \"it's a strong buy\", \"consider buying\". It may report a rating if the \
+         sentence says that it is the analysts'.\n\
+         It also deletes a sentence that promises or predicts: {claims}. These words are fine \
+         when the same sentence denies them, says that nobody knows, or names the condition \
+         (a risk warning, or how interest rates move bond prices). \"Price target\" is fine \
+         when the sentence says it is the analysts'.\n\n\
          # This task\n\nroute: {name}\n\n{task}",
         base = BASE,
-        phrases = phrases.join(", "),
+        instructions = quoted(&INSTRUCTION_PHRASES),
+        claims = quoted(&CLAIM_PHRASES),
         name = route.as_str(),
         task = route_prompt(route).trim_end(),
     )
@@ -79,7 +84,7 @@ pub fn system_blocks(route: CoachRoute) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::coach::answer::is_banned;
+    use crate::coach::advice;
     use crate::coach::cache::sha256_hex;
     use crate::coach::tools;
 
@@ -100,7 +105,7 @@ mod tests {
             ] {
                 assert!(text.contains(rule), "{route:?} lacks {rule:?}");
             }
-            for phrase in BANNED_PHRASES {
+            for phrase in INSTRUCTION_PHRASES.iter().chain(&CLAIM_PHRASES) {
                 assert!(text.contains(phrase), "{route:?} doesn't list {phrase:?}");
             }
             let line = format!("\nroute: {}\n", route.as_str());
@@ -110,11 +115,11 @@ mod tests {
 
     /// UI_SPEC §10.14 item 1: the prompt files follow the advice-language rules themselves.
     #[test]
-    fn prompt_files_hold_no_banned_phrase() {
+    fn prompt_files_hold_no_advice() {
         let files = CoachRoute::ALL.map(route_prompt);
         for text in files.into_iter().chain([BASE]) {
             for sentence in text.split(['\n', '.']) {
-                assert!(!is_banned(sentence, false), "{sentence:?}");
+                assert_eq!(advice::check(sentence, false), None, "{sentence:?}");
             }
         }
     }
@@ -132,7 +137,7 @@ mod tests {
             (PROMPT_VERSION, sha256_hex(all.as_bytes()).as_str()),
             (
                 "2",
-                "dab33a35a78803758529f221559fff117e5b30799c546c8ce7359ede91acbe3f"
+                "cacb9c6edb533b542c5791f7ce469234aebf9ed10a9ce83735b2011b8c97f78f"
             ),
             "a prompt or a tool changed: bump PROMPT_VERSION, then update this hash"
         );

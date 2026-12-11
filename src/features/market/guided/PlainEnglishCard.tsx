@@ -79,6 +79,12 @@ function preparedOn(answer: CoachAnswer): string {
   return fmtCalendarDate(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
 }
 
+/** An account, money or mode change stops a summary that is being written. */
+function problem(error: unknown): string {
+  const e = toAppError(error);
+  return e.kind === "cancelled_by_user" ? COACH_COPY.companyStopped : e.message;
+}
+
 function Summary({ instrumentId, isFund }: { instrumentId: string; isFund: boolean }) {
   const { query, refresh, refreshing } = useCompanySummary(instrumentId, true);
   const answer = query.data;
@@ -94,7 +100,7 @@ function Summary({ instrumentId, isFund }: { instrumentId: string; isFund: boole
       <>
         <div className="flex flex-col items-start gap-2">
           <p role="alert" className="text-[13px] text-loss-text">
-            {toAppError(query.error).message}
+            {problem(query.error)}
           </p>
           <Button size="sm" onClick={() => void query.refetch()}>
             {COACH_COPY.tryAgain}
@@ -132,7 +138,7 @@ function Summary({ instrumentId, isFund }: { instrumentId: string; isFund: boole
       </div>
       {refresh.isError && !refreshing && (
         <p role="alert" className="text-[13px] text-loss-text">
-          {toAppError(refresh.error).message}
+          {problem(refresh.error)}
         </p>
       )}
       <p className="text-[12px] text-muted">

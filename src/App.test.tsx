@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionBootstrap } from "./App";
+import { useCoachStore } from "./features/coach/coachStore";
 import { useOmniStore } from "./features/omni/omniStore";
 import { useSessionStore } from "./features/shell/sessionStore";
 import * as ipc from "./lib/ipc";
@@ -44,6 +45,7 @@ vi.mock("./lib/ipc", () => ({
   setLiveTrading: vi.fn(),
   getAvailableUpdate: vi.fn(() => Promise.resolve(null)),
   modeGet: vi.fn(),
+  coachCancel: vi.fn(() => Promise.resolve()),
 }));
 
 const MOCK_BALANCES: AccountBalances = {
@@ -112,6 +114,55 @@ describe("App session routing and screens", () => {
         regular: { open: "2026-12-04T14:30:00Z", close: "2026-12-04T21:00:00Z" },
       },
       next_sessions: {},
+    });
+  });
+
+  // UI_SPEC §10.9: Rust keeps an answer running when the same account connects again, so the
+  // dock must keep its Stop button. A real change ends it in both places.
+  describe("a running coach answer and session changes", () => {
+    const at = (selectedAccountId: number): SessionState => ({
+      state: "connected",
+      host: "localhost:4011",
+      build: "mock",
+      accountIds: [19816, 22070],
+      selectedAccountId,
+    });
+
+    async function running() {
+      vi.mocked(ipc.getSessionState).mockResolvedValue(at(19816));
+      vi.mocked(ipc.getBalances).mockResolvedValue(MOCK_BALANCES);
+      renderApp("/");
+      await screen.findByRole("heading", { name: "Portfolio" });
+      const store = useCoachStore.getState();
+      store.clearConversation();
+      store.attach(store.begin({ kind: "ask", question: "Hi?" }), {
+        requestId: "r1",
+        conversationId: "c1",
+      });
+    }
+    const change = (next: SessionState) =>
+      act(async () => listeners.get("session-changed")?.({ payload: next }));
+
+    it("the same account again: nothing is cleared or stopped", async () => {
+      await running();
+      await change({ ...at(19816), accountIds: [19816] } as SessionState);
+      await change(at(19816));
+      expect(useCoachStore.getState()).toMatchObject({
+        conversationId: "c1",
+        turns: [{ requestId: "r1", phase: "sending" }],
+      });
+      expect(ipc.coachCancel).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, SessionState]>([
+      ["another account", at(22070)],
+      ["an expired key", { state: "expired" }],
+      ["no key", { state: "no_key" }],
+    ])("%s: stops the answer, then clears the dock", async (_, next) => {
+      await running();
+      await change(next);
+      expect(ipc.coachCancel).toHaveBeenCalledExactlyOnceWith("r1");
+      expect(useCoachStore.getState()).toMatchObject({ conversationId: null, turns: [] });
     });
   });
 

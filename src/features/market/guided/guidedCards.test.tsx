@@ -122,6 +122,29 @@ describe("In plain English", () => {
     expect(ipc.coachCompanySummary).toHaveBeenCalledTimes(1);
   });
 
+  it("is the same for every account and kind of money, so a switch doesn't pay again", async () => {
+    renderCard();
+    await screen.findByRole("heading", { name: "What it does" });
+    act(() => {
+      connect(2);
+      useModeStore.getState().setState({ ...GUIDED_REAL, money: "practice", epoch: 2 });
+    });
+    await settle();
+    expect(screen.getByRole("heading", { name: "What it does" })).toBeInTheDocument();
+    expect(ipc.coachCompanySummary).toHaveBeenCalledTimes(1);
+  });
+
+  it("stopped by a switch: says so, and asks again only when told to", async () => {
+    vi.mocked(ipc.coachCompanySummary).mockRejectedValueOnce(
+      appError("cancelled_by_user", "Cancelled."),
+    );
+    renderCard();
+    expect(await screen.findByRole("alert")).toHaveTextContent(COACH_COPY.companyStopped);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    await settle();
+    expect(ipc.coachCompanySummary).toHaveBeenCalledTimes(1);
+  });
+
   it("leaving while it is being written doesn't lose it or start another", async () => {
     const pending = deferred<ReturnType<typeof answer>>();
     vi.mocked(ipc.coachCompanySummary).mockReturnValueOnce(pending.promise);

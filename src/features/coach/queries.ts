@@ -33,8 +33,7 @@ import {
   type CoachStatus,
 } from "../../lib/types";
 import { useOmniStore } from "../omni/omniStore";
-import { useSelectedAccountId } from "../orders/useOrderData";
-import { useMode, useModeStore } from "../shell/modeStore";
+import { useMode } from "../shell/modeStore";
 import { clearCoachConversation, isRunning, useCoachStore, type CoachTurn } from "./coachStore";
 import { COACH_COPY } from "./copy";
 import { coachContext } from "./screenContext";
@@ -234,16 +233,15 @@ export function useAskCoachAboutTerm(): AskCoachAboutTerm | null {
 }
 
 /**
- * The company card's summary. Opening the page asks for it once per company, account and
- * kind of money in this run of the app; Rust answers again for free the same New York day.
+ * The company card's summary. It is about the company only, so it is the same for every account
+ * and kind of money. Opening the page asks for it once per company in this run of the app;
+ * Rust answers again for free the same New York day.
  * After that only "Refresh" or "Try again" asks: never focus, remount, reconnect, an
  * invalidation (`static`) or an automatic retry, because each uncached answer costs money.
  */
 export function useCompanySummary(instrumentId: string, enabled: boolean) {
   const queryClient = useQueryClient();
-  const accountId = useSelectedAccountId();
-  const money = useModeStore((s) => s.state?.money);
-  const queryKey = ["coach", "company", accountId, money, instrumentId] as const;
+  const queryKey = ["coach", "company", instrumentId] as const;
   const query = useQuery<CoachAnswer>({
     queryKey,
     queryFn: async () => {
@@ -264,7 +262,7 @@ export function useCompanySummary(instrumentId: string, enabled: boolean) {
     refetchOnReconnect: false,
     networkMode: "always",
   });
-  const refreshKey = ["coach", "company-refresh", ...queryKey.slice(2)];
+  const refreshKey = ["coach", "company-refresh", instrumentId];
   const refresh = useMutation({
     mutationKey: refreshKey,
     mutationFn: () => coachCompanySummary(instrumentId, true),

@@ -1315,7 +1315,9 @@ type Figure = { value: string; format: 'money' | 'signedMoney' | 'price' | 'qty'
 type CitationSource = 'positions' | 'balances' | 'plan' | 'profile' | 'quote' | 'fundamentals'
   | 'news' | 'transcript' | 'analysts' | 'events' | 'journal' | 'lesson' | 'glossary' | 'portfolio_history' | 'paper';
 type Citation = { id: string; source: CitationSource; label: string; asOf: string;
-  instrumentId?: string; newsUrl?: string /* plain text only, never a link */ };
+  instrumentId?: string; newsUrl?: string /* plain text only, never a link */;
+  // News: `label` is the publisher; the article's own headline is only for the source details.
+  headline?: string };
 type CoachAnswer = {
   answerId: string;           // uuid v7
   route: CoachRoute;
@@ -1372,7 +1374,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_ask` | `req: { conversationId?: string; text: string; context: CoachScreenContext }` | `{ requestId: string; conversationId: string }` | Text 1–4,000 chars, sent as typed. Streams `coach-response`. Conversation kept in memory only (OQ-10), cleared on account switch, session change, mode change and opt-out. |
 | `coach_cancel` | `requestId: string` | `void` | Drops the stream; the partial answer is not cached; tokens already used are still counted. |
 | `coach_explain_term` | `termId: string, context?: CoachScreenContext` | `CoachAnswer` | Cached by (term, prompt version, model) for 30 days. The static glossary definition shows first; this is the "Ask the coach about this" follow-up. |
-| `coach_company_summary` | `instrumentId: string, refresh?: boolean` | `CoachAnswer` | Cached per instrument per New York day. |
+| `coach_company_summary` | `instrumentId: string, refresh?: boolean` | `CoachAnswer` | Cached per instrument per New York day, the same for every account and kind of money. Streamed inside Rust (a long answer may take over 60 s), but nothing partial reaches the UI. |
 | `coach_pretrade_review` | `guidedPlanId: string` | `PretradeReview` | `facts` always (Rust); `answer` only when the coach is enabled; a coach failure fills `coachError` and never blocks the trade flow. |
 | `coach_daily_brief` | `refresh?: boolean` | `{ cached: CoachAnswer } \| { requestId: string }` | Cached per New York day (OQ-9: on demand). |
 | `coach_monthly_review` | `month: string` | `{ cached: CoachAnswer } \| { requestId: string }` | `month` = "YYYY-MM", a finished month only. |
@@ -1401,6 +1403,9 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `coach_update_settings`: `routes` may hold only some routes; the others don't change. A cap
   outside the bounds → `validation` `details.monthlyCap`.
 - `coach_usage`: a bad `month` → `validation` `details.month` "Use a month like 2026-12.".
+- `coach_opt_out` and `coach_forget_key` can fail to save or delete. The coach is then off for
+  this run all the same, and the error is UI_SPEC §10.10's text: read `coach_status` again
+  after an error.
 - Any coach request while the coach is off → `blocked` "The coach is off. Turn it on in
   Settings."; over the cap → `blocked` with C-10's text.
 
@@ -1424,6 +1429,8 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
   change, opt-out and removing the coach key drop all conversations and end running requests:
   `cancelled` for `coach_ask`, the error `cancelled_by_user` for the other two.
 - `coach_cancel` with an unknown or finished id does nothing.
+- An answer over the size limits (SAFETY §9.4) → `api` "The coach's answer was too long to show.
+  Try a shorter question.".
 - `coach_explain_term`: `context` is accepted but not sent, because the stored answer is
   shared by every screen.
 - `coach_company_summary`: `text` has the five `### ` sections of UI_SPEC §10.5, with titles
@@ -1467,8 +1474,8 @@ As built (N4-03); a route gets only the tools in its row of the route table:
 | `get_glossary_term` | the app's definition | the glossary |
 | `get_broad_funds` | the broad-fund list | broad funds |
 
-Every request also has the New York date and weekday, real or practice, the screen and its
-instrument, term or lesson id, the question as typed and up to 10 earlier turns.
+Every request also has the New York date and weekday, real or practice (not for `explain_term`
+and `company_summary`), the screen and its instrument, term or lesson id, the question as typed and up to 10 earlier turns.
 Broad funds and screener results are cited with source `fundamentals`.
 
 ### `commands/learn.rs` (N1 glossary, N6 lessons)
