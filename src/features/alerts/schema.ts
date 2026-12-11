@@ -85,14 +85,15 @@ export function emptyAlertForm(): AlertFormValues {
   };
 }
 
-export function formFromRule(rule: AlertRule): AlertFormValues {
+/** Form values of a saved rule, or of a rule the coach suggested. */
+export function formFromRule(rule: AlertRuleInput): AlertFormValues {
   return {
     kind: rule.kind,
     value: rule.value,
     repeat: rule.repeat,
     instrumentId: rule.instrumentId ?? "",
     symbol: rule.symbol ?? "",
-    enabled: rule.enabled,
+    enabled: rule.enabled ?? true,
   };
 }
 

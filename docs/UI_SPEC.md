@@ -1518,7 +1518,9 @@ holdings card; empty = "No plan yet" (health), "Nothing needs your attention rig
 the list has "Review" (`aria-label` "Review: {sentence}") → `/instrument/:id`
 (position_over_limit, big_move, earnings_soon, history_short), `/holdings` (drift, cash),
 `/settings` (key_expiring); `unknown_order` has none (Orders is a Pro screen).
-"Rebalance…" (N5) and "Open lesson" (N6) aren't built. The mix bar has a "Now" row and a
+"Rebalance…" (as built N5-05, next to "Review", `aria-label` "Rebalance… {sentence}") is on
+the drift and cash reasons and opens `/holdings#rebalance`; it asks the coach nothing by
+itself. "Open lesson" (N6) isn't built. The mix bar has a "Now" row and a
 "Your plan" row (only with an accepted plan), each a labelled `role="img"` bar plus visible
 percent text. Holdings: CASH rows hidden; SHARE OF PORTFOLIO = `market_value / equity`
 (one decimal); "over limit" for a `COMMON_STOCK` that isn't a core fund above the plan's
@@ -1567,6 +1569,38 @@ practice account yet → the empty state. "Finish your plan" uses `plan_get` and
   `/instrument/:id`. Footer: "Results come from ClearStreet's screener. Check the company
   page before you trade."
 
+**As built (N5-03):** `src/features/discover/` (`DiscoverPage`, `ideas.ts`, `fit.ts`,
+`FilterEditor`, `Results`, `discoverStore.ts`, `copy.ts`) replaces the `/discover` placeholder.
+Only "See the list" and "Run search" call `run_screener`.
+- The ideas' filters: `earnings_per_share` (`TRAILING_TWELVE_MONTHS`) > 0, `market_cap` >
+  10,000,000,000, `beta` < 1 and `dividend_yield` > 0. Each is checked against the live
+  catalog; one it can't run is left out together with its "why" line. **The API spec documents no
+  dividend field for the screener.** Without one the "Dividend payers" card reads "Large,
+  profitable companies" with "ClearStreet's search can't check for dividends, so this list can
+  include companies that don't pay one."; without `beta`, "Large, steady companies" reads
+  "Large companies" with "ClearStreet's search can't check price swings, so this list can
+  include companies whose price moves a lot." With no usable filter the button is disabled:
+  "ClearStreet's search can't run this idea right now."
+- "Core: broad funds" lists `guided_broad_funds` ("InvestPro's own list of broad funds. No search
+  is run."); funds without an instrument id are left out with "Some funds couldn't be found at
+  ClearStreet and are left out." "Companies you already know" is the normal symbol search and
+  opens the company page ("Search by name or ticker. The company page explains what it does.").
+- In your own words: a teal "SUGGESTED SEARCH" card, with "Run search" off when every filter is
+  removed ("There are no filters left, so there is nothing to search for."). Results are titled
+  "Your search". "Change filters" is also on the results; "Run search" shows there after a
+  change. Coach off: "The coach can turn your own words into a search. You check the filters
+  before it runs." + "Set up the coach".
+- Results are one page of up to 50 ("Showing {n} of {total}."), the largest first unless the
+  coach's search has its own order. Sorting by fit is within that page. Names come from the
+  screener's `name` column; without it only the ticker shows (no lookup per row).
+- FITS YOUR PLAN uses data the app already has, with the "over limit" rule of §10.3 after
+  adding $1,000. "Fits" needs an accepted plan, the holdings, a portfolio value above zero and
+  a price for every practice holding; otherwise "Single company", "Broad fund" or "—". Broad
+  funds have no company limit. Without a plan the default 10% can still say "Would be over…".
+- The list and the suggestion are kept while the app is open (Back finds them) and dropped on a
+  mode, money, account or session change. Also invented: "Searching…", "No companies match these
+  filters.", "Filters".
+
 ### 10.5 Holdings (`/holdings`) and the company page in Guided mode
 
 - `/holdings`: the Today holdings table (§10.3) full height, plus a "Mix" card (current vs
@@ -1613,6 +1647,12 @@ link are hidden in Guided mode.
   with "Retry", never "You don't own any." An unknown portfolio value leaves out the
   percentages and adds "Your portfolio's value isn't known right now, so some numbers are
   missing." The sector line is left out at 0 and reads "1 other {sector} company" at 1.
+
+**As built (N5-05), `/holdings`:** `src/features/holdings/` (`HoldingsPage`, `RebalanceReview`,
+`rebalanceStore.ts`, `copy.ts`) replaces the placeholder. Order: the "Mix" card, then the
+suggestion, the review or the results, then the holdings table of §10.3 (`useHoldings` is
+shared by Today, Holdings and Discover). The mix comes before the table so that "Rebalance…" and
+its review aren't below a long list. The rest of the rebalance is in §10.9.
 
 ### 10.6 Guided trade (`/trade`, `/trade/:instrumentId`)
 
@@ -1669,6 +1709,9 @@ step per screen, PRACTICE badge or REAL MONEY chip in the header.
    journal" (optional) and "Done".
 - Live trading off (real): step 6 shows "Turn on live trading to send real orders. Use
   the switch at the top." and the button is disabled (S-2 unchanged).
+
+**As built (N5-05):** preview, expiry, cool-off, live trading off, sending and its results are
+in `useOrderReview.ts` and `ReviewControls.tsx`, shared by step 6 and the rebalance review.
 
 **As built (N3-05):** `src/features/trade/` (`TradePage`, `ReviewStep`, `FactList`, `Gauge`,
 `copy.ts`, `tradeSchema.ts`, `queries.ts`) replaces the `/trade` and `/trade/:instrumentId`
@@ -1928,6 +1971,38 @@ which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
 - Over the limit the cap message shows with "Open Settings", and questions can't be sent.
 - N5: the suggested questions are `Suggestions.tsx`. What every coach surface shares (the
   finished answer, the "Stop" line, the disclaimer, the coach-off state) is in `CoachParts.tsx`.
+
+**As built (N5-04), alerts in words:** `src/features/alerts/AlertInWords.tsx`. `/alerts` is a Pro
+screen, so this is in the dock: a switch "Ask a question" / "Set an alert" (accessible name "What
+to do with the coach"), shown while the coach is on. Field "Describe your alert", placeholder
+"tell me if Apple drops below $180", button "Ask the coach". "Review alert" opens the normal alert
+form (§5.6) prefilled, in one column; only "Save alert" saves. Then "Alert saved: {SYM} ·
+{condition} · {repeat}" with the §5.6 line about alerts running only while the app is open.
+**Guided mode has no screen to see, turn off or delete a saved alert.**
+
+**As built (N5-05), rebalance:** `src/features/holdings/`.
+- "Rebalance…" ("The coach suggests orders that bring you closer to your own plan.") calls
+  `coach_rebalance` once per press. While asking: "The coach is comparing your holdings with
+  your plan. It can take a minute." Coach off: "The coach can suggest orders that bring you closer
+  to your own plan. Nothing is sent until you confirm." + "Set up the coach".
+- The card has "Dismiss"; without lines it has no "Review orders". An expired suggestion (a
+  `validation` error) is dropped with Rust's message; other errors keep it.
+- The review makes one preview with every draft and the proposal id as plan id, for the money in
+  use when it opened. The button counts the READY rows. No drafts: "None of these orders can be
+  placed right now." and no preview. A block (N-rules) fails the whole preview, as in §10.6, and
+  shows Rust's message; one order can't be taken out.
+- After a send: "Rebalance results", orders grouped by what happened to them, until "Done". An
+  error that may have sent something adds "Some of these orders may have been sent. Check your
+  holdings before you go on.", drops the suggestion and turns "Send" off; only "Preview again"
+  goes on.
+- Leaving the page closes the review and keeps the suggestion. Leaving during a send keeps the
+  result ("Your orders are being sent…"); a second rebalance can't start until it is back. A mode,
+  money, account or session change drops the suggestion and the review, but never the result of
+  orders on their way.
+
+The suggestion cards share `coach/{suggestion.ts,SuggestionCard,AskInWords,CoachGate}`. A question
+costs money, so nothing asks on opening a screen, focus or retry. Every card also has the
+disclaimer.
 
 ### 10.10 Coach consent, key and settings
 

@@ -7,7 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { Button, Card, ErrorState, RichText, Skeleton } from "../../components";
 import { fmtMoney, fmtTime } from "../../lib/format";
 import { toAppError, type CoachStatus } from "../../lib/types";
-import { SETTINGS_PATH } from "../coach/CoachPanel";
+import { SETTINGS_PATH } from "../coach/CoachGate";
 import { Answer, CoachOff, Disclaimer, TurnEnd, Working } from "../coach/CoachParts";
 import { isRunning, useCoachStore } from "../coach/coachStore";
 import { COACH_COPY } from "../coach/copy";

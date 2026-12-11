@@ -24,8 +24,8 @@ import { NEW, ON, TEXT_CHANGED, answer, appError, deferred } from "../coach/test
 import { useModeStore } from "../shell/modeStore";
 import { useSessionStore } from "../shell/sessionStore";
 import { TRADE_COPY } from "./copy";
-import { secondsUntil } from "./ReviewStep";
 import { TradePage } from "./TradePage";
+import { secondsUntil } from "./useOrderReview";
 
 type Listener = (e: { payload: unknown }) => void;
 const listeners = new Map<string, Listener>();

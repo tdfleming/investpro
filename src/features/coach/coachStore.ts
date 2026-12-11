@@ -37,17 +37,21 @@ export type CoachTurn = {
 };
 
 export type CoachTab = "coach" | "omni";
+/** What the coach tab shows: the chat, or the alert box (UI_SPEC §10.9). */
+export type CoachTask = "ask" | "alert";
 
 type CoachStore = {
   tab: CoachTab;
+  task: CoachTask;
   conversationId: string | null;
   /** The chat; a `brief` is never in here. */
   turns: CoachTurn[];
   /** The last `coach_daily_brief` asked for. */
   brief: CoachTurn | null;
-  /** Bumped to move focus to the question box. */
+  /** Bumped to move focus to the question box (and show the chat). */
   focusSeq: number;
   selectTab: (tab: CoachTab) => void;
+  selectTask: (task: CoachTask) => void;
   focusComposer: () => void;
   begin: (turn: Pick<CoachTurn, "kind" | "question" | "termId">) => string;
   /** The command replied. False when its turn is gone (cleared meanwhile). */
@@ -120,10 +124,12 @@ export function turnForEvent(e: CoachResponseEvent): CoachTurn | undefined {
 
 export const useCoachStore = create<CoachStore>((set, get) => ({
   tab: "coach",
+  task: "ask",
   ...EMPTY,
   focusSeq: 0,
   selectTab: (tab) => set({ tab }),
-  focusComposer: () => set((s) => ({ focusSeq: s.focusSeq + 1 })),
+  selectTask: (task) => set({ task }),
+  focusComposer: () => set((s) => ({ focusSeq: s.focusSeq + 1, task: "ask" })),
   begin: (turn) => {
     lastId += 1;
     const id = `turn-${lastId}`;
@@ -174,6 +180,13 @@ export const useCoachStore = create<CoachStore>((set, get) => ({
   clearConversation: () => set({ ...EMPTY }),
 }));
 
+const onCleared = new Set<() => void>();
+
+/** Runs `clear` whenever the coach's memory is cleared (suggestions outside the chat). */
+export function onCoachCleared(clear: () => void): void {
+  onCleared.add(clear);
+}
+
 /**
  * Account, session, mode or money change, opt-out, key removal: nothing carries over, the brief
  * included (it is about one account's holdings). Stops
@@ -189,6 +202,7 @@ export function clearCoachConversation(): void {
     }
   }
   clearConversation();
+  for (const clear of onCleared) clear();
 }
 
 /**

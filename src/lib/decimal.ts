@@ -43,6 +43,14 @@ export function compareDecimal(a: string, b: string): -1 | 0 | 1 | null {
   return x < y ? -1 : x > y ? 1 : 0;
 }
 
+/** Exact `a + b` as a decimal string, or null if either input is not a decimal. */
+export function addDecimal(a: string, b: string): string | null {
+  const x = toScaled(a);
+  const y = toScaled(b);
+  if (x === null || y === null) return null;
+  return fromScaled(x + y);
+}
+
 /** Exact `a - b` as a decimal string, or null if either input is not a decimal. */
 export function subtractDecimal(a: string, b: string): string | null {
   const x = toScaled(a);
