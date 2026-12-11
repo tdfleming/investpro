@@ -48,7 +48,7 @@ use crate::safety::live::test_support::{MARGIN, live, turn_on};
 use crate::safety::preview::{PreviewDeps, PreviewStore, preview_batch};
 use crate::safety::submit::{SubmitDeps, submit_batch};
 
-const ACCOUNT: i64 = 19816;
+pub(super) const ACCOUNT: i64 = 19816;
 const AAPL_ID: &str = "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8";
 const TSLA_CALL_ID: &str = "e5e6e7e8-f5f6-a5a6-b5b6-b7b8b9babcbe";
 const TSLA_CALL_OSI: &str = "TSLA  270115C00250000";
@@ -60,7 +60,7 @@ fn mock_url() -> String {
 }
 
 /// The base URL, after the guard: refuses (panics) unless the host is exactly local.
-fn local_base() -> String {
+pub(super) fn local_base() -> String {
     let base = mock_url();
     assert!(
         is_local_mock(&base),
@@ -70,16 +70,16 @@ fn local_base() -> String {
 }
 
 /// One recorded request: method, path and body.
-type Call = (Method, String, Option<Value>);
+pub(super) type Call = (Method, String, Option<Value>);
 
 /// Forwards everything to the real client (pointed at the local mock) and records it.
-struct Recording {
+pub(super) struct Recording {
     inner: HttpClient,
     calls: Mutex<Vec<Call>>,
 }
 
 impl Recording {
-    fn new(base: &str) -> Arc<Self> {
+    pub(super) fn new(base: &str) -> Arc<Self> {
         Arc::new(Self {
             inner: HttpClient::new(
                 base,
@@ -95,7 +95,7 @@ impl Recording {
         self.calls.lock().expect("lock").clone()
     }
 
-    fn non_gets(&self) -> Vec<Call> {
+    pub(super) fn non_gets(&self) -> Vec<Call> {
         self.calls()
             .into_iter()
             .filter(|(m, _, _)| *m != Method::GET)
@@ -154,7 +154,7 @@ fn draft(id: &str, inst: (&str, &str), side: &str, qty: &str, limit: &str) -> Or
 
 const AAPL: (&str, &str) = ("AAPL", AAPL_ID);
 
-async fn mock_reset(http: &reqwest::Client, base: &str) {
+pub(super) async fn mock_reset(http: &reqwest::Client, base: &str) {
     let status = http
         .post(format!("{base}/__mock/reset"))
         .send()
@@ -164,7 +164,7 @@ async fn mock_reset(http: &reqwest::Client, base: &str) {
     assert!(status.is_success(), "mock reset: {status}");
 }
 
-async fn mock_orders(http: &reqwest::Client, base: &str) -> Vec<Value> {
+pub(super) async fn mock_orders(http: &reqwest::Client, base: &str) -> Vec<Value> {
     let v: Value = http
         .get(format!("{base}/v1/accounts/{ACCOUNT}/orders"))
         .bearer_auth("mock")

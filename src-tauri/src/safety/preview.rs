@@ -44,7 +44,7 @@ use crate::commands::accounts::{fetch_balances, fetch_positions};
 use crate::commands::market::{fetch_borrow_rate_percent, fetch_instrument};
 use crate::db::{AuditAction, Db};
 use crate::error::{AppError, ErrorKind};
-use crate::guided::journal::TradeSeed;
+use crate::guided::journal::{TradeSeed, check_batch_drafts};
 use crate::guided::rules::RuleDraft;
 use crate::mode::Money;
 use crate::orders::draft::parse_decimal;
@@ -248,8 +248,9 @@ pub struct StoredBatch {
     /// reads it from here, so the acknowledgment and the cool-off can't be skipped.
     pub guided: Option<GuidedStored>,
     /// The Guided plan's journal part (`guidedPlanId`, N3-04; Guided mode only):
-    /// `submit_batch` writes the trade entry from it after the dialog, before sending.
-    pub journal: Option<TradeSeed>,
+    /// `submit_batch` writes the trade entries from it after the dialog, before sending.
+    /// One for a Guided trade, one per draft for a coach rebalance (N5-05), else empty.
+    pub journal: Vec<TradeSeed>,
 }
 
 impl StoredBatch {
@@ -348,7 +349,7 @@ impl PreviewStore {
     /// (`preview-invalidated {reason:'edited'}`): one live preview at a time. Starts the
     /// 60 s expiry timer.
     pub fn insert(&self, account_id: i64, orders: Vec<StoredOrder>) -> Arc<StoredBatch> {
-        let batch = self.new_batch(account_id, orders, None, None);
+        let batch = self.new_batch(account_id, orders, None, vec![]);
         let replaced = Self::replace_all(&mut lock(&self.inner), &batch);
         self.emit_all(replaced);
         self.start_timer(&batch);
@@ -386,7 +387,7 @@ impl PreviewStore {
         orders: Vec<StoredOrder>,
         guided: Option<GuidedStored>,
     ) -> Result<Arc<StoredBatch>, AppError> {
-        self.insert_if_current_guided(generation, account_id, orders, guided, None)
+        self.insert_if_current_guided(generation, account_id, orders, guided, vec![])
     }
 
     /// [`Self::insert_if_current_with`] plus the Guided plan's journal part (N3-04).
@@ -396,7 +397,7 @@ impl PreviewStore {
         account_id: i64,
         orders: Vec<StoredOrder>,
         guided: Option<GuidedStored>,
-        journal: Option<TradeSeed>,
+        journal: Vec<TradeSeed>,
     ) -> Result<Arc<StoredBatch>, AppError> {
         let batch = self.new_batch(account_id, orders, guided, journal);
         let replaced = {
@@ -421,7 +422,7 @@ impl PreviewStore {
         account_id: i64,
         orders: Vec<StoredOrder>,
         guided: Option<GuidedStored>,
-        journal: Option<TradeSeed>,
+        journal: Vec<TradeSeed>,
     ) -> Arc<StoredBatch> {
         let now = Utc::now();
         let ttl = chrono::Duration::from_std(self.ttl).unwrap_or(chrono::Duration::seconds(60));
@@ -1000,15 +1001,16 @@ pub async fn preview_batch(
 }
 
 /// [`preview_batch`] with the Guided plan's journal part (`preview_batch(drafts,
-/// guidedPlanId)`, N3-04). The seed is checked against the drafts and kept with the token
-/// only in Guided mode; Pro mode ignores it (and the UI never sends one there), so a Pro
+/// guidedPlanId)`, N3-04): the seed of a Guided trade, or one per draft of a coach
+/// rebalance. The seeds are checked against the drafts and kept with the token
+/// only in Guided mode; Pro mode ignores them (and the UI never sends one there), so a Pro
 /// submit writes no journal entry.
 pub async fn preview_batch_guided(
     deps: &PreviewDeps<'_>,
     account_id: i64,
     drafts: &[OrderDraft],
     now: DateTime<Utc>,
-    journal: Option<TradeSeed>,
+    journal: impl IntoIterator<Item = TradeSeed>,
 ) -> Result<PreviewResult, AppError> {
     // A pasted key is being validated: nothing may be previewed with it yet. The
     // generation detects a session change while this preview is in flight.
@@ -1023,17 +1025,15 @@ pub async fn preview_batch_guided(
         return Err(limit_error());
     }
     let api = deps.api;
-    let journal = match journal {
-        Some(seed) if guided_mode => {
-            seed.check_drafts(Money::Real, drafts)?;
-            Some(seed)
-        }
-        Some(_) => {
+    let mut journal: Vec<TradeSeed> = journal.into_iter().collect();
+    if !journal.is_empty() {
+        if guided_mode {
+            check_batch_drafts(&journal, Money::Real, drafts)?;
+        } else {
             tracing::warn!("guided plan id on a Pro mode preview; ignored");
-            None
+            journal.clear();
         }
-        None => None,
-    };
+    }
 
     // S-8: fresh positions, open orders and balances; fresh instruments.
     let (ctx, balances) = fetch_account_context_and_balances(api, account_id).await?;

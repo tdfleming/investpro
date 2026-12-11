@@ -223,6 +223,12 @@ describe("coach endpoint: scenarios", () => {
     assert.equal(await answerFor("constructor"), await answerFor("ask"));
   });
 
+  it("nl_alert: uses the number the user typed", async () => {
+    const messages = [{ role: "user", content: "Tell me if Apple goes above $1,200.50" }];
+    const { json } = await post(body({ system: "route: nl_alert", messages }));
+    assert.equal(JSON.parse(textOf(json)).value, "1200.50");
+  });
+
   it("stream: sends the documented events that add up to the same answer", async () => {
     await scenario("tool_use");
     const plain = (await post(body())).json;

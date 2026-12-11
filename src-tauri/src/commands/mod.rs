@@ -18,6 +18,7 @@ pub mod orders;
 pub mod paper;
 pub mod plan;
 pub mod profile;
+pub mod rebalance;
 pub mod research;
 pub mod screeners;
 pub mod session;

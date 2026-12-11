@@ -13,6 +13,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use super::answer::CoachAnswer;
 use super::api::CoachError;
@@ -20,15 +22,21 @@ use super::cache::DbCache;
 use super::chat::{Chats, Ticket};
 use super::context::{LocalReads, Scope};
 use super::gate::{CoachGate, CoachStatus};
+use super::proposals::{self, CoachProposal, ProposedOrder};
 use super::route::CoachRoute;
 use super::routes::ask::{AskRequest, AskStarted};
-use super::routes::{ask, company_summary, explain_term, invalid};
-use super::run::{self, Cancel, RunDeps, RunEvent, RunRequest};
+use super::routes::{
+    ask, company_summary, explain_term, invalid, nl_alert, nl_screener, plan_draft, rebalance,
+};
+use super::run::{self, Cancel, Completed, RunDeps, RunEvent, RunRequest};
 use super::tools::Sources;
+use crate::clearstreet::models::Instrument;
+use crate::clearstreet::models::screener::Catalog;
 use crate::clearstreet::read_only::ReadOnlyApi;
 use crate::commands::accounts::new_york_date;
 use crate::db::{self, CoachFeedback, Db};
 use crate::error::AppError;
+use crate::guided::plan;
 use crate::learn::BroadFundList;
 use crate::session::KnownAccounts;
 
@@ -101,7 +109,7 @@ impl CoachService {
         request: RunRequest,
         cancel: &Cancel,
         progress: &(dyn Fn(RunEvent) + Send + Sync),
-    ) -> Result<CoachAnswer, AppError> {
+    ) -> Result<Completed, AppError> {
         let work = async {
             let sources = Sources {
                 api: self.api.as_ref(),
@@ -117,7 +125,7 @@ impl CoachService {
                 cancel,
                 progress,
             };
-            Ok(run::run(&deps, request).await?.answer)
+            run::run(&deps, request).await
         };
         tokio::select! {
             biased;
@@ -129,8 +137,57 @@ impl CoachService {
     async fn once(&self, request: RunRequest) -> Result<CoachAnswer, AppError> {
         let (ticket, scope) = self.scope().await?;
         let run = self.chats.start_once(ticket)?;
-        let answer = self.answer(scope, request, run.cancel(), &|_| {}).await;
-        run.finish(answer)
+        let done = self.answer(scope, request, run.cancel(), &|_| {}).await;
+        run.finish(done.map(|d| d.answer))
+    }
+
+    /// [`Self::once`] for a structured answer that becomes a proposal: what to store the
+    /// proposal under, the text to show (figures written out) and the model's JSON, which is
+    /// untrusted.
+    async fn once_json(&self, request: RunRequest) -> Result<(Ticket, String, Value), AppError> {
+        let (ticket, scope) = self.scope().await?;
+        let run = self.chats.start_once(ticket)?;
+        let done = self.answer(scope, request, run.cancel(), &|_| {}).await;
+        let (answer, json) = match done {
+            Ok(done) => (Ok(done.answer), done.json),
+            Err(e) => (Err(e), None),
+        };
+        let answer = run.finish(answer)?;
+        let json = json.ok_or_else(proposals::unsupported)?;
+        Ok((ticket, answer.plain_text(), json))
+    }
+
+    /// Hands a proposal out only if it still belongs to the same money, account and consent.
+    fn propose(
+        &self,
+        ticket: Ticket,
+        proposal: CoachProposal,
+        orders: Option<Vec<ProposedOrder>>,
+    ) -> Result<CoachProposal, AppError> {
+        let now = (self.clock)();
+        self.chats.store_proposal(ticket, &proposal, orders, now)?;
+        Ok(proposal)
+    }
+
+    async fn read<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>, AppError> {
+        match self.api.get_json(path, &[]).await?.data {
+            Some(data) if !data.is_null() => Ok(Some(serde_json::from_value(data)?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The instrument an id stands for. `id` is a UUID. An id ClearStreet doesn't know is the
+    /// model's mistake.
+    async fn instrument(&self, id: &str) -> Result<Instrument, AppError> {
+        match self
+            .read::<Instrument>(&format!("/v1/instruments/{id}"))
+            .await
+        {
+            Ok(Some(found)) if found.id == id => Ok(found),
+            Ok(_) => Err(proposals::unsupported()),
+            Err(e) if matches!(e.http_status, Some(400 | 404)) => Err(proposals::unsupported()),
+            Err(e) => Err(e),
+        }
     }
 
     /// `coach_ask`. Everything that can be checked without the API is an error of the
@@ -154,7 +211,7 @@ impl CoachService {
             tokio::time::sleep(this.start_delay).await;
             let progress = |event| run.progress(event);
             let answer = this.answer(scope, request, run.cancel(), &progress).await;
-            let _ = run.finish(answer);
+            let _ = run.finish(answer.map(|d| d.answer));
         });
         Ok(started)
     }
@@ -182,6 +239,84 @@ impl CoachService {
         let today = new_york_date((self.clock)());
         let request = company_summary::request(settings, instrument_id, refresh, today)?;
         self.once(request).await
+    }
+
+    /// `coach_nl_screener`. Nothing is searched.
+    pub async fn nl_screener(&self, text: String) -> Result<CoachProposal, AppError> {
+        self.gate.ensure_on().await?;
+        let settings = self.gate.route_settings(CoachRoute::NlScreener);
+        let (ticket, _, json) = self
+            .once_json(nl_screener::request(settings, text)?)
+            .await?;
+        let mut catalog: Catalog = self
+            .read("/v1/screener/catalog")
+            .await?
+            .ok_or_else(|| AppError::api("ClearStreet didn't return the screener catalog."))?;
+        catalog.normalise();
+        self.propose(ticket, nl_screener::proposal(&catalog, &json)?, None)
+    }
+
+    /// `coach_nl_alert`. Nothing is saved.
+    pub async fn nl_alert(&self, text: String) -> Result<CoachProposal, AppError> {
+        self.gate.ensure_on().await?;
+        let settings = self.gate.route_settings(CoachRoute::NlAlert);
+        let request = nl_alert::request(settings, text.clone())?;
+        let (ticket, explanation, json) = self.once_json(request).await?;
+        let form = nl_alert::form(&json)?;
+        let instrument = self.instrument(&form.instrument_id()?).await?;
+        let proposal = nl_alert::proposal(form, &instrument, &text, explanation)?;
+        self.propose(ticket, proposal, None)
+    }
+
+    /// `coach_rebalance`. The orders have no price yet and have met no Guided rule:
+    /// `coach_proposal_to_drafts` does that with fresh data.
+    pub async fn rebalance(&self) -> Result<CoachProposal, AppError> {
+        self.gate.ensure_on().await?;
+        if LocalReads::new(self.db.clone()).plan().await?.is_none() {
+            return Err(AppError::blocked(rebalance::MSG_NO_PLAN));
+        }
+        let settings = self.gate.route_settings(CoachRoute::Rebalance);
+        let (ticket, explanation, json) = self.once_json(rebalance::request(settings)).await?;
+        let mut orders = Vec::new();
+        for order in proposals::rebalance_orders(&json)? {
+            let instrument = self.instrument(&order.instrument_id).await?;
+            orders.push(ProposedOrder::new(order, &instrument));
+        }
+        let proposal = CoachProposal::Rebalance {
+            proposal_id: proposals::new_id(),
+            lines: orders.iter().map(ProposedOrder::line).collect(),
+            explanation,
+        };
+        self.propose(ticket, proposal, Some(orders))
+    }
+
+    /// `coach_plan_draft`: the coach's plan, or the rules-based one when the coach is off or
+    /// gives nothing usable. `blocked` without a saved profile. Nothing is saved.
+    pub async fn plan_draft(&self) -> Result<CoachProposal, AppError> {
+        let db = self.db.clone();
+        let (template, accepted) = tokio::task::spawn_blocking(move || {
+            Ok::<_, AppError>((plan::template(&db)?, plan::accepted_plan(&db)?))
+        })
+        .await
+        .map_err(AppError::from)??;
+        let of = |plan| CoachProposal::PlanChange {
+            proposal_id: proposals::new_id(),
+            changes: plan_draft::changes(accepted.as_ref(), &plan),
+            plan,
+        };
+        let drafted = async {
+            self.gate.ensure_on().await?;
+            let settings = self.gate.route_settings(CoachRoute::PlanDraft);
+            let (ticket, summary, json) = self.once_json(plan_draft::request(settings)).await?;
+            self.propose(ticket, of(plan_draft::plan(&json, &summary)?), None)
+        };
+        match drafted.await {
+            Ok(proposal) => Ok(proposal),
+            Err(e) => {
+                tracing::info!(kind = ?e.kind, "no plan from the coach; using the template");
+                Ok(of(template))
+            }
+        }
     }
 
     /// `coach_feedback`: only ever written to the local database, so it also works while the

@@ -1356,7 +1356,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `monthly_review` | high | text | yes | 32,000 | journal, holdings, portfolio history, plan |
 | `nl_screener` | low | JSON schema (`ScreenerSearchRequest` subset) | no | 4,000 | screener catalog |
 | `nl_alert` | low | JSON schema (`AlertRuleInput`) | no | 2,000 | instrument search |
-| `rebalance` | high | JSON schema (orders) | no | 16,000 | holdings, balances, plan, quotes |
+| `rebalance` | high | JSON schema (orders) | no | 16,000 | holdings, balances, plan, quotes, broad funds |
 | `plan_draft` | medium | JSON schema (`PlanInput`) | no | 8,000 | profile, broad funds |
 | `trade_reason_tag` | low | JSON schema (tag) | no | 500 | none |
 | `thesis_revisit` | medium | text | no | 4,000 | journal, holdings, news, events |
@@ -1466,6 +1466,28 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
   submit, and a failure leaves the tag out. `journal_update` can't change it.
 - Explanations describe, because C-8 removes orders ("This would sell 5 shares…", never "Sell
   5 shares…"). `lines` are written by Rust, not by the model.
+
+**As built (N5-03, N5-04, N5-05, N5-06 plan draft), Rust:** `coach/proposals.rs`,
+`coach/routes/{nl_screener,nl_alert,rebalance,plan_draft}.rs`, `commands/rebalance.rs`.
+- `proposalId` starts with `cp-`. A `guidedPlanId` that starts so is a proposal: expired or
+  unknown → `validation` "This suggestion has expired. Ask the coach again."; drafts that
+  aren't the proposal's, unchanged and once each → `blocked` "These orders don't match the
+  suggestion. Ask the coach again.". Calling `coach_proposal_to_drafts` again makes new drafts;
+  the earlier ones stop working.
+- `coach_proposal_to_drafts`: Guided mode only, and an accepted plan is needed here too. It also
+  answers `blocked` "Couldn't check which of your holdings are broad funds. Try again." when
+  the broad-fund list couldn't be read for a symbol it needs. Other messages in `notAdded`
+  come from SAFETY.md §9.2 and the field checks, plus the two in §9.4.
+- `coach_nl_screener`: at most 10 filters; the rest go to `dropped`. Nothing usable → an empty
+  `request.filters`, with the reasons in `dropped`. `request` has only `filters`.
+- `coach_nl_alert`: an alert always has an instrument. No number in the text, or another one
+  in the answer → `validation` `details.text` "Include the price or percent the alert should
+  use, like $180 or 5%.". For the profit and loss alerts a loss may be typed without its
+  minus sign.
+- `coach_plan_draft` rejects only without a saved profile (as `plan_template`). Coach off, not
+  connected, failed, over the cap, stopped or out of bounds → the template
+  (`plan.source: 'template'`). `changes` compares with the accepted plan, one line per changed
+  number, and is empty without one.
 
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
 `get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,

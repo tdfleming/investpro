@@ -13,6 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -20,10 +21,13 @@ use super::answer::CoachAnswer;
 use super::api::{CoachError, CoachModel, MSG_REFUSED, MSG_UNAVAILABLE};
 use super::context::{MAX_TURNS, Turn};
 use super::gate::CoachGate;
+use super::proposals::{CoachProposal, ProposalStore, ProposedOrder, expired};
 use super::route::CoachRoute;
 use super::run::{Cancel, RunEvent};
 use crate::error::{AppError, ErrorKind};
+use crate::guided::journal::TradeSeed;
 use crate::mode::{ModeService, Money};
+use crate::orders::OrderDraft;
 use crate::session::{Session, SessionState};
 
 /// Conversations kept; the one used longest ago goes first.
@@ -121,6 +125,7 @@ struct State {
     conversations: VecDeque<Conversation>,
     running: HashMap<String, Running>,
     rateable: VecDeque<(String, CoachModel)>,
+    proposals: ProposalStore,
     clears: u64,
     /// The account last seen by [`Chats::observe_session`].
     session_account: Option<i64>,
@@ -131,6 +136,7 @@ impl State {
         self.clears = self.clears.wrapping_add(1);
         self.conversations.clear();
         self.rateable.clear();
+        self.proposals.clear();
         // Each stays listed until its task has sent the `cancelled` event.
         for running in self.running.values() {
             running.cancel.cancel();
@@ -183,7 +189,7 @@ impl Chats {
         state.clears == ticket.clears && self.basis() == Some(ticket.basis)
     }
 
-    /// Drops every conversation and stops every running request.
+    /// Drops every conversation and proposal, and stops every running request.
     pub fn clear(&self) {
         self.lock().clear();
     }
@@ -289,6 +295,73 @@ impl Chats {
         let state = self.lock();
         let found = state.rateable.iter().find(|(id, _)| id == answer_id);
         found.map(|(_, model)| *model)
+    }
+
+    /// Keeps `proposal` for its 30 minutes, with the orders it makes, if it makes any.
+    /// `cancelled_by_user` when the ticket is out of date, like an answer that came too late.
+    pub fn store_proposal(
+        &self,
+        ticket: Ticket,
+        proposal: &CoachProposal,
+        orders: Option<Vec<ProposedOrder>>,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        let mut state = self.lock();
+        if !self.is_current(&state, &ticket) {
+            return Err(CoachError::Cancelled.into());
+        }
+        let id = proposal.id().to_owned();
+        state.proposals.insert(ticket, id, orders, now);
+        Ok(())
+    }
+
+    /// Runs `f` on the proposals after checking that `id` is still about the present money,
+    /// account and consent.
+    fn with_proposal<T>(
+        &self,
+        id: &str,
+        now: DateTime<Utc>,
+        f: impl FnOnce(&mut ProposalStore, Basis) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let mut state = self.lock();
+        let ticket = state.proposals.ticket(id, now)?;
+        if !self.is_current(&state, &ticket) {
+            return Err(expired());
+        }
+        f(&mut state.proposals, ticket.basis)
+    }
+
+    /// Whose money a rebalance is about, and its orders.
+    pub fn proposed_orders(
+        &self,
+        id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Basis, Vec<ProposedOrder>), AppError> {
+        self.with_proposal(id, now, |p, basis| Ok((basis, p.orders(id, now)?)))
+    }
+
+    /// Remembers the drafts made from a rebalance, so that a preview can be held to them.
+    pub fn set_proposal_drafts(
+        &self,
+        id: &str,
+        seeds: Vec<TradeSeed>,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        self.with_proposal(id, now, |p, _| p.set_seeds(id, seeds, now))
+    }
+
+    /// The journal part of a preview that names a proposal (`guidedPlanId`).
+    pub fn proposal_seeds(
+        &self,
+        id: &str,
+        money: Money,
+        account_id: Option<i64>,
+        drafts: &[OrderDraft],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<TradeSeed>, AppError> {
+        self.with_proposal(id, now, |p, _| {
+            p.seeds_for(id, money, account_id, drafts, now)
+        })
     }
 
     /// Conversations and running requests.

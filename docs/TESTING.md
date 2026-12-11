@@ -387,8 +387,10 @@ As built (N4-01), with these details:
 - `injection`: the coach asks for `get_news`; while the scenario is on, `GET
   /v1/news?instrument_ids=…` returns the hostile article; then it asks for the unlisted tool
   `place_order`, then answers. `fallback` without `fallbacks` in the request is a refusal.
-- The JSON of the structured routes is provisional until N5 fixes their schemas, except
-  `company_summary` (N4-05).
+- The JSON of the structured routes matches the app's schemas. `company_summary`: N4-05.
+  `nl_screener`, `nl_alert`, `rebalance`, `plan_draft` (N5): the rebalance is SELL 5 AAPL and
+  BUY 5 SPY, valid for account 19816; the alert uses the first number in the user's text. The
+  index ETFs of `mock/markets.mjs` can be previewed and ordered for this.
 
 ### 7.3 Practice (paper) tests
 
@@ -451,6 +453,12 @@ As built (N4-01), with these details:
   covered by this smoke plus `n9_paper_cycle_makes_only_get_requests` (always run, fake).
   Not automated: the app-level clicks (there is no practice order ticket until N3's
   Guided trade flow) and Prism's own request log.
+- As built (N5-05), a coach rebalance headless: `src-tauri/src/testing/rebalance_mock_smoke.rs`
+  (`#[ignore]`; run `pnpm mock`, then `cd src-tauri && cargo test rebalance_mock_smoke --
+  --ignored --test-threads=1`). The mock must be on port 4011, because the coach's address is
+  fixed. Proposal → drafts → one batch preview → one dialog, with practice money (only GETs)
+  and with real money (one POST with both orders to the mock), and the other three proposals
+  (nothing saved or run).
 - As built (N3-06), the Guided mock smoke headless:
   `src-tauri/src/testing/guided_mock_smoke.rs` (`#[ignore]`; run `pnpm mock`, then
   `cd src-tauri && cargo test guided_mock_smoke -- --ignored --test-threads=1`, one at a

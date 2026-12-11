@@ -335,7 +335,7 @@ pub fn check_filter(catalog: &Catalog, f: &SearchFilter) -> Result<(), String> {
 
 /// Label for messages (`GREATER_OR_EQUAL` → `At least`), the same words as the builder's
 /// operator select (src/features/screener/model.ts `OPERATORS`).
-fn op_label(op: &str) -> &str {
+pub fn op_label(op: &str) -> &str {
     match op {
         "LESS_THAN" => "Less than",
         "LESS_OR_EQUAL" => "At most",

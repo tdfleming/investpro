@@ -13,7 +13,7 @@ use super::advice::{CLAIM_PHRASES, INSTRUCTION_PHRASES};
 use super::route::CoachRoute;
 
 /// Goes into every cache key and `coach_cache.prompt_version`.
-pub const PROMPT_VERSION: &str = "2";
+pub const PROMPT_VERSION: &str = "3";
 
 macro_rules! prompt_file {
     ($name:literal) => {
@@ -136,8 +136,8 @@ mod tests {
         assert_eq!(
             (PROMPT_VERSION, sha256_hex(all.as_bytes()).as_str()),
             (
-                "2",
-                "cacb9c6edb533b542c5791f7ce469234aebf9ed10a9ce83735b2011b8c97f78f"
+                "3",
+                "0b53a7ed0fd73ef9920d177f654162bc8ce5e36d71cdc9b6aea3cbb7385decc1"
             ),
             "a prompt or a tool changed: bump PROMPT_VERSION, then update this hash"
         );
