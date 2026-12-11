@@ -156,7 +156,10 @@ fn day_move(
     let price = parse_decimal(row.price_at_time.as_deref()?)?;
     let day = new_york_date(row.created_at);
     let before = closes.get(row.instrument_id.as_deref()?)?;
-    let last = before.iter().filter(|c| c.date < day).max_by_key(|c| c.date)?;
+    let last = before
+        .iter()
+        .filter(|c| c.date < day)
+        .max_by_key(|c| c.date)?;
     (last.close > Decimal::ZERO).then(|| price.cmp(&last.close))
 }
 
@@ -179,7 +182,10 @@ pub fn habits(rows: &[JournalRow], closes: &BTreeMap<String, Vec<DailyCloseRow>>
             *reasons.entry(reason.as_str()).or_default() += 1;
         }
         let words = [&row.reason_note, &row.note, &row.outcome_note];
-        if !words.iter().any(|w| w.as_deref().is_some_and(|w| !w.trim().is_empty())) {
+        if !words
+            .iter()
+            .any(|w| w.as_deref().is_some_and(|w| !w.trim().is_empty()))
+        {
             h.without_own_words += 1;
         }
         let facts = facts_of(row);
@@ -291,9 +297,15 @@ fn data(
         }
     });
     let h = habits(rows, closes);
-    data.add(scope, Source::Journal, "Habits the app counted", as_of, |e| {
-        write_habits(e, &h);
-    });
+    data.add(
+        scope,
+        Source::Journal,
+        "Habits the app counted",
+        as_of,
+        |e| {
+            write_habits(e, &h);
+        },
+    );
     data
 }
 
@@ -331,13 +343,37 @@ fn write_habits(e: &mut Evidence<'_>, h: &Habits) {
         ("sells", h.sells, "sells in the month"),
         ("notes", h.notes, "notes without a trade"),
         ("not_sent", h.not_sent, "trades never sent"),
-        ("sells_day_known", h.sells_day_known, "sells with the day's move known"),
-        ("sells_on_down_days", h.sells_on_down_days, "sells on a down day"),
-        ("buys_day_known", h.buys_day_known, "buys with the day's move known"),
+        (
+            "sells_day_known",
+            h.sells_day_known,
+            "sells with the day's move known",
+        ),
+        (
+            "sells_on_down_days",
+            h.sells_on_down_days,
+            "sells on a down day",
+        ),
+        (
+            "buys_day_known",
+            h.buys_day_known,
+            "buys with the day's move known",
+        ),
         ("buys_on_up_days", h.buys_on_up_days, "buys on an up day"),
-        ("over_plan_limits", h.over_plan_limits, "trades over a plan limit"),
-        ("with_warnings", h.with_warnings, "trades the app's checks warned about"),
-        ("without_own_words", h.without_own_words, "trades without a note"),
+        (
+            "over_plan_limits",
+            h.over_plan_limits,
+            "trades over a plan limit",
+        ),
+        (
+            "with_warnings",
+            h.with_warnings,
+            "trades the app's checks warned about",
+        ),
+        (
+            "without_own_words",
+            h.without_own_words,
+            "trades without a note",
+        ),
         ("trading_days", h.trading_days, "days with a trade"),
         ("busiest_day", h.busiest_day, "most trades on one day"),
     ];
@@ -357,9 +393,11 @@ fn write_habits(e: &mut Evidence<'_>, h: &Habits) {
     e.set("trades_by_reason", json!(reasons));
     e.set(
         "how_counted",
-        json!("A down or up day compares the price when the trade was prepared with the last \
+        json!(
+            "A down or up day compares the price when the trade was prepared with the last \
                recorded close before that day, or uses the app's own check of the day's move. \
-               Days the app had no price for are not counted either way."),
+               Days the app had no price for are not counted either way."
+        ),
     );
 }
 
@@ -369,7 +407,12 @@ fn count(e: &mut Evidence<'_>, id: &str, n: usize, name: &str) -> serde_json::Va
 
 /// The month's portfolio value at its start and end (real money). Nothing when ClearStreet has
 /// no days for it.
-pub fn add_history(data: &mut RouteData, scope: &Scope, month: Month, history: PortfolioHistoryResponse) {
+pub fn add_history(
+    data: &mut RouteData,
+    scope: &Scope,
+    month: Month,
+    history: PortfolioHistoryResponse,
+) {
     let mut days = history.segments;
     days.retain(|d| d.date >= month.first && d.date <= month.last());
     days.sort_by_key(|d| d.date);
@@ -378,24 +421,30 @@ pub fn add_history(data: &mut RouteData, scope: &Scope, month: Month, history: P
     };
     let title = format!("Your portfolio in {}", month.name());
     let (first, last) = (first.clone(), last.clone());
-    data.add(scope, Source::PortfolioHistory, &title, last.date.to_string(), |e| {
-        let start = e.money(
-            "month_portfolio:start",
-            first.sod_equity,
-            &format!("Portfolio value at the start of {}", first.date),
-        );
-        e.set("value_at_start", start);
-        let end = e.money(
-            "month_portfolio:end",
-            last.eod_equity,
-            &format!("Portfolio value at the end of {}", last.date),
-        );
-        e.set("value_at_end", end);
-        e.set(
-            "note",
-            json!("Deposits and withdrawals are included, so a change is not a gain or loss."),
-        );
-    });
+    data.add(
+        scope,
+        Source::PortfolioHistory,
+        &title,
+        last.date.to_string(),
+        |e| {
+            let start = e.money(
+                "month_portfolio:start",
+                first.sod_equity,
+                &format!("Portfolio value at the start of {}", first.date),
+            );
+            e.set("value_at_start", start);
+            let end = e.money(
+                "month_portfolio:end",
+                last.eod_equity,
+                &format!("Portfolio value at the end of {}", last.date),
+            );
+            e.set("value_at_end", end);
+            e.set(
+                "note",
+                json!("Deposits and withdrawals are included, so a change is not a gain or loss."),
+            );
+        },
+    );
 }
 
 #[cfg(test)]
@@ -414,8 +463,14 @@ mod tests {
     fn only_a_finished_month_in_the_right_shape_is_taken() {
         let today = day("2026-12-11");
         let first = Month::parse("2026-11", today).expect("november");
-        assert_eq!((first.first, first.last()), (day("2026-11-01"), day("2026-11-30")));
-        assert_eq!(Month::parse("2025-12", today).expect("ok").next(), day("2026-01-01"));
+        assert_eq!(
+            (first.first, first.last()),
+            (day("2026-11-01"), day("2026-11-30"))
+        );
+        assert_eq!(
+            Month::parse("2025-12", today).expect("ok").next(),
+            day("2026-01-01")
+        );
         for (text, message) in [
             ("2026-12", MSG_NOT_FINISHED),
             ("2027-01", MSG_NOT_FINISHED),
@@ -425,13 +480,18 @@ mod tests {
             ("", MSG_BAD_MONTH),
         ] {
             let err = Month::parse(text, today).expect_err(text);
-            assert_eq!(err.details.as_ref().map(|d| d["month"].as_str()), Some(message));
+            assert_eq!(
+                err.details.as_ref().map(|d| d["month"].as_str()),
+                Some(message)
+            );
         }
     }
 
     #[test]
     fn the_month_is_new_york_time() {
-        let (from, to) = Month::parse("2026-11", day("2026-12-11")).expect("ok").bounds();
+        let (from, to) = Month::parse("2026-11", day("2026-12-11"))
+            .expect("ok")
+            .bounds();
         let at = |y, m, d, h| Utc.with_ymd_and_hms(y, m, d, h, 0, 0).single().expect("t");
         // EDT until 1 November, EST after.
         assert_eq!((from, to), (at(2026, 11, 1, 4), at(2026, 12, 1, 5)));
@@ -479,7 +539,13 @@ mod tests {
             // Down from the close of the 2nd: a down day.
             trade("SELL", "need_cash", "2026-11-04T15:00:00Z", "99", "[]"),
             // The app's own check says down, whatever the closes say.
-            trade("SELL", "going_up_fast", "2026-11-04T16:00:00Z", "150", panic),
+            trade(
+                "SELL",
+                "going_up_fast",
+                "2026-11-04T16:00:00Z",
+                "150",
+                panic,
+            ),
             // Up: not a down day.
             trade("SELL", "rebalancing", "2026-11-09T15:00:00Z", "130", "[]"),
             not_sent,

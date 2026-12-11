@@ -35,8 +35,8 @@ use super::routes::{
 };
 use super::run::{self, Cancel, Completed, RunDeps, RunEvent, RunRequest};
 use super::tools::Sources;
-use crate::clearstreet::models::{Instrument, PortfolioHistoryResponse};
 use crate::clearstreet::models::screener::Catalog;
+use crate::clearstreet::models::{Instrument, PortfolioHistoryResponse};
 use crate::clearstreet::read_only::ReadOnlyApi;
 use crate::commands::accounts::new_york_date;
 use crate::commands::guided::StoredPlan;
@@ -329,7 +329,10 @@ impl CoachService {
             return Ok(DailyBrief::Cached(Box::new(answer)));
         }
         Ok(DailyBrief::RequestId(
-            match self.chats.start_stream(ticket, CoachRoute::DailyBrief, "")? {
+            match self
+                .chats
+                .start_stream(ticket, CoachRoute::DailyBrief, "")?
+            {
                 StreamStart::Running(id) => id,
                 StreamStart::New(run) => {
                     let id = run.request_id().to_owned();

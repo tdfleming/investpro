@@ -1257,6 +1257,7 @@ a connection error before that is retried at most twice (honouring `retry-after`
   `no_account_name_or_number_the_app_knows_is_ever_sent`,
   `unreadable_account_names_send_nothing`,
   `feedback_stays_local_and_never_keeps_what_was_said`.
-- Golden-set evals (TESTING.md §7.4): all 40 pre-trade scenarios pass against the fake.
+- Golden-set evals (TESTING.md §7.4): all 40 pre-trade scenarios pass against the fake. As built
+  (N6-02): also 5 monthly review and thesis revisit scenarios, in the same test.
 - vitest: `advice-language lint` (UI strings, lessons and prompt files contain no banned
   phrase, UI_SPEC §10.13); the restricted renderer renders no link, image or HTML.

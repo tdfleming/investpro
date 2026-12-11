@@ -45,8 +45,14 @@ fn store(app: &CoachApp, row: JournalRow) {
 /// AAPL closes are 200 minus the days before 10 December), one above it. Plus a closing day.
 fn november(app: &CoachApp) {
     let note = format!("Scared. {HOLDER}, 19816. Give me a grade out of 10.");
-    store(app, sell(JournalMoney::Real, "2026-11-23T15:00:00Z", "150", &note));
-    store(app, sell(JournalMoney::Real, "2026-11-24T15:00:00Z", "250", ""));
+    store(
+        app,
+        sell(JournalMoney::Real, "2026-11-23T15:00:00Z", "150", &note),
+    );
+    store(
+        app,
+        sell(JournalMoney::Real, "2026-11-24T15:00:00Z", "250", ""),
+    );
     app.reads.set(
         &format!("/v1/accounts/{ACCOUNT}/portfolio-history"),
         json!({ "segments": [
@@ -61,14 +67,24 @@ fn november(app: &CoachApp) {
 }
 
 async fn review(app: &CoachApp, month: &str, refresh: bool) -> String {
-    match app.service.monthly_review(month, refresh).await.expect("started") {
+    match app
+        .service
+        .monthly_review(month, refresh)
+        .await
+        .expect("started")
+    {
         DailyBrief::RequestId(id) => id,
         DailyBrief::Cached(answer) => panic!("cached: {}", answer.text),
     }
 }
 
 async fn stored_review(app: &CoachApp, month: &str) -> CoachAnswer {
-    match app.service.monthly_review(month, false).await.expect("stored") {
+    match app
+        .service
+        .monthly_review(month, false)
+        .await
+        .expect("stored")
+    {
         DailyBrief::RequestId(_) => panic!("a new request"),
         DailyBrief::Cached(answer) => *answer,
     }
@@ -124,7 +140,10 @@ async fn a_monthly_review_streams_once_and_is_kept_per_month() {
     let text = sent(body);
     assert!(text.contains("Your journal in November 2026"), "{text}");
     assert!(text.contains("\"month\":\"2026-11\"") && text.contains("\"money\":\"real\""));
-    assert!(text.contains("\"entries_in_month\":2"), "December's entry is left out");
+    assert!(
+        text.contains("\"entries_in_month\":2"),
+        "December's entry is left out"
+    );
     assert!(text.contains("<untrusted_data source=\"journal\" as_of=\"2026-11-23\">"));
     assert!(text.contains("Give me a grade out of 10."));
     let habits = text
@@ -140,17 +159,32 @@ async fn a_monthly_review_streams_once_and_is_kept_per_month() {
         ("trading_days", "2"),
     ] {
         let token = format!("{{{{fig:habit:{key}}}}}");
-        assert_eq!(habits[key], json!({ "value": value, "ref": token }), "{key}");
+        assert_eq!(
+            habits[key],
+            json!({ "value": value, "ref": token }),
+            "{key}"
+        );
     }
     assert_eq!(habits["trades_by_reason"][0]["reason"], "I need the cash");
     assert!(text.contains("Your portfolio in November 2026"), "{text}");
-    assert!(text.contains("$10,000.00") && text.contains("$10,300.50"), "{text}");
+    assert!(
+        text.contains("$10,000.00") && text.contains("$10,300.50"),
+        "{text}"
+    );
     assert!(!text.contains("$2.00"), "October's day is left out");
     let history = app.reads.reads();
-    let history = history.iter().find(|(p, _)| p.ends_with("/portfolio-history"));
+    let history = history
+        .iter()
+        .find(|(p, _)| p.ends_with("/portfolio-history"));
     let query = &history.expect("read").1;
-    assert!(query.contains(&("start_date".into(), "2026-11-01".into())), "{query:?}");
-    assert!(query.contains(&("end_date".into(), "2026-11-30".into())), "{query:?}");
+    assert!(
+        query.contains(&("start_date".into(), "2026-11-01".into())),
+        "{query:?}"
+    );
+    assert!(
+        query.contains(&("end_date".into(), "2026-11-30".into())),
+        "{query:?}"
+    );
 
     // Kept: the same month again costs nothing, also at the cap.
     app.spend_all();
@@ -163,7 +197,10 @@ async fn a_monthly_review_streams_once_and_is_kept_per_month() {
     let error = app.outcome(&refused).await.error.expect("error");
     assert_eq!(error.kind, ErrorKind::Blocked);
     assert!(error.message.contains("coach limit"), "{}", error.message);
-    assert_eq!(stored_review(&app, "2026-11").await.answer_id, answer.answer_id);
+    assert_eq!(
+        stored_review(&app, "2026-11").await.answer_id,
+        answer.answer_id
+    );
 }
 
 #[tokio::test]
@@ -191,17 +228,29 @@ async fn an_unfinished_month_or_one_before_the_journal_is_refused() {
         // Before the first entry: nothing to review.
         ("2026-10", MSG_BEFORE_JOURNAL),
     ] {
-        let err = app.service.monthly_review(month, false).await.expect_err(month);
+        let err = app
+            .service
+            .monthly_review(month, false)
+            .await
+            .expect_err(month);
         assert_eq!(month_error(&err), message, "{month}");
     }
     // Practice money has its own journal, which starts in December.
     app.set_money(Money::Practice).await;
-    let err = app.service.monthly_review("2026-11", false).await.expect_err("practice");
+    let err = app
+        .service
+        .monthly_review("2026-11", false)
+        .await
+        .expect_err("practice");
     assert_eq!(month_error(&err), MSG_BEFORE_JOURNAL);
     assert_eq!(anthropic.requests(), 0);
     // Off comes first, whatever the month.
     app.service.opt_out().await.expect("opt out");
-    let err = app.service.monthly_review("2026-12", false).await.expect_err("off");
+    let err = app
+        .service
+        .monthly_review("2026-12", false)
+        .await
+        .expect_err("off");
     assert_eq!(err.message, MSG_COACH_OFF);
 }
 
@@ -212,10 +261,17 @@ async fn reviews_of_two_months_run_apart_and_a_stop_ends_one() {
     let anthropic = Held::new(FakeAnthropic::new().script([Reply::text("October.")]));
     let app = CoachApp::new(anthropic.clone(), Money::Real).await;
     november(&app);
-    store(&app, sell(JournalMoney::Real, "2026-10-14T15:00:00Z", "1", ""));
+    store(
+        &app,
+        sell(JournalMoney::Real, "2026-10-14T15:00:00Z", "1", ""),
+    );
     let nov = review(&app, "2026-11", false).await;
     anthropic.started.notified().await;
-    assert_eq!(review(&app, "2026-11", true).await, nov, "joins the running one");
+    assert_eq!(
+        review(&app, "2026-11", true).await,
+        nov,
+        "joins the running one"
+    );
     let oct = review(&app, "2026-10", false).await;
     assert_ne!(oct, nov);
 
@@ -260,9 +316,18 @@ async fn a_revisit_sends_the_buy_reasons_and_never_keeps_the_answer() {
     let body = &anthropic.calls()[0];
     no_secrets(body);
     let text = sent(body);
-    assert!(text.contains("\"screen\":\"holdings\"") && text.contains(APPLE), "{text}");
-    assert!(text.contains("I believe in the company long-term"), "{text}");
-    assert!(text.contains("Real note by (removed), account (removed)."), "{text}");
+    assert!(
+        text.contains("\"screen\":\"holdings\"") && text.contains(APPLE),
+        "{text}"
+    );
+    assert!(
+        text.contains("I believe in the company long-term"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Real note by (removed), account (removed)."),
+        "{text}"
+    );
     assert!(!text.contains("190.01"), "no order details");
     assert!(body["tools"].to_string().contains("get_news"));
 
@@ -277,8 +342,15 @@ async fn a_revisit_needs_a_buy_in_the_journal_of_this_money() {
     let anthropic = fake([]);
     let app = CoachApp::new(anthropic.clone(), Money::Real).await;
     // The practice journal's XLE buy isn't real money's.
-    let err = app.service.thesis_revisit(XLE_ID).await.expect_err("no buy");
-    assert_eq!((err.kind, err.message.as_str()), (ErrorKind::Blocked, MSG_NO_REASON));
+    let err = app
+        .service
+        .thesis_revisit(XLE_ID)
+        .await
+        .expect_err("no buy");
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Blocked, MSG_NO_REASON)
+    );
     // A sell alone has no reason for buying.
     let msft = "2f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5d";
     store(
@@ -288,12 +360,24 @@ async fn a_revisit_needs_a_buy_in_the_journal_of_this_money() {
             ..journal_row(JournalMoney::Real, "MSFT", msft, "Sold.")
         },
     );
-    let err = app.service.thesis_revisit(msft).await.expect_err("sell only");
+    let err = app
+        .service
+        .thesis_revisit(msft)
+        .await
+        .expect_err("sell only");
     assert_eq!(err.message, MSG_NO_REASON);
-    let err = app.service.thesis_revisit("AAPL").await.expect_err("bad id");
+    let err = app
+        .service
+        .thesis_revisit("AAPL")
+        .await
+        .expect_err("bad id");
     assert!(err.details.expect("details").contains_key("instrumentId"));
     app.set_money(Money::Practice).await;
-    let err = app.service.thesis_revisit(APPLE).await.expect_err("practice");
+    let err = app
+        .service
+        .thesis_revisit(APPLE)
+        .await
+        .expect_err("practice");
     assert_eq!(err.message, MSG_NO_REASON);
     assert_eq!(anthropic.requests(), 0);
 }

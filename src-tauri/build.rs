@@ -124,6 +124,8 @@ const COMMANDS: &[&str] = &[
     "coach_company_summary",
     "coach_pretrade_review",
     "coach_daily_brief",
+    "coach_monthly_review",
+    "coach_thesis_revisit",
     "coach_feedback",
     // N5 coach: proposals (nothing is sent, saved or run)
     "coach_nl_screener",

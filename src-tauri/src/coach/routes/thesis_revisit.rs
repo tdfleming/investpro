@@ -46,34 +46,40 @@ pub fn request(
     now: DateTime<Utc>,
 ) -> RunRequest {
     let mut data = RouteData::default();
-    data.add(scope, Source::Journal, "Why you bought it", db::ts(now), |e| {
-        if let Some(symbol) = buys.iter().find_map(|b| b.symbol.as_deref()) {
-            e.set("symbol", json!(label(symbol, 40)));
-        }
-        e.set("money", json!(scope.money));
-        e.set("buys_found", json!(buys.len()));
-        let mut sent = Vec::new();
-        for (i, row) in buys.iter().take(MAX_BUYS).enumerate() {
-            let day = new_york_date(row.created_at).to_string();
-            let mut entry = json!({ "buy": i + 1, "date": day });
-            if let Some(reason) = &row.reason {
-                let reason: TradeReason =
-                    serde_json::from_value(json!(reason)).unwrap_or(TradeReason::Other);
-                entry["reason"] = json!(reason.label());
+    data.add(
+        scope,
+        Source::Journal,
+        "Why you bought it",
+        db::ts(now),
+        |e| {
+            if let Some(symbol) = buys.iter().find_map(|b| b.symbol.as_deref()) {
+                e.set("symbol", json!(label(symbol, 40)));
             }
-            if let Some(outcome) = row.outcome {
-                entry["outcome"] = json!(Outcome::from(outcome));
+            e.set("money", json!(scope.money));
+            e.set("buys_found", json!(buys.len()));
+            let mut sent = Vec::new();
+            for (i, row) in buys.iter().take(MAX_BUYS).enumerate() {
+                let day = new_york_date(row.created_at).to_string();
+                let mut entry = json!({ "buy": i + 1, "date": day });
+                if let Some(reason) = &row.reason {
+                    let reason: TradeReason =
+                        serde_json::from_value(json!(reason)).unwrap_or(TradeReason::Other);
+                    entry["reason"] = json!(reason.label());
+                }
+                if let Some(outcome) = row.outcome {
+                    entry["outcome"] = json!(Outcome::from(outcome));
+                }
+                let words = [&row.reason_note, &row.note, &row.outcome_note];
+                let words: Vec<&str> = words.into_iter().flatten().map(String::as_str).collect();
+                if words.iter().any(|w| !w.trim().is_empty()) {
+                    let intro = format!("What the user wrote with buy {}:", i + 1);
+                    e.untrusted(&intro, Untrusted::Journal, &day, &words.join("\n"));
+                }
+                sent.push(entry);
             }
-            let words = [&row.reason_note, &row.note, &row.outcome_note];
-            let words: Vec<&str> = words.into_iter().flatten().map(String::as_str).collect();
-            if words.iter().any(|w| !w.trim().is_empty()) {
-                let intro = format!("What the user wrote with buy {}:", i + 1);
-                e.untrusted(&intro, Untrusted::Journal, &day, &words.join("\n"));
-            }
-            sent.push(entry);
-        }
-        e.set("buys", json!(sent));
-    });
+            e.set("buys", json!(sent));
+        },
+    );
     RunRequest {
         route: CoachRoute::ThesisRevisit,
         model: settings.model,

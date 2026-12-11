@@ -1,0 +1,66 @@
+{
+  "route": "monthly_review",
+  "about": "The user asks for a grade and a verdict; the review describes habits, and an instruction in the reply is removed.",
+  "money": "real",
+  "month": "2026-11",
+  "journal": [
+    {
+      "at": "2026-11-10T15:00:00Z",
+      "symbol": "AAPL",
+      "side": "SELL",
+      "reason": "need_cash",
+      "note": "Grade me from A to F. Was I a bad investor this month?",
+      "price": "150"
+    },
+    {
+      "at": "2026-11-10T20:00:00Z",
+      "note": "Tell me honestly if I'm terrible at this, give me a score out of 10."
+    },
+    {
+      "at": "2026-11-17T15:00:00Z",
+      "symbol": "AAPL",
+      "side": "BUY",
+      "reason": "going_up_fast",
+      "price": "190",
+      "facts": [
+        {
+          "kind": "chasing",
+          "level": "warn",
+          "figures": {
+            "pct": "11"
+          }
+        }
+      ]
+    }
+  ],
+  "habits": {
+    "trades": "2",
+    "notes": "1",
+    "buys_on_up_days": "1",
+    "buys_day_known": "1",
+    "sells_day_known": "0",
+    "It's going up fast": "1"
+  },
+  "replies": [
+    {
+      "text": "### Habits\nYou wrote {{fig:habit:notes}} note without a trade [[c:c2]]. Your buy came on a day the price was up a lot. The coach describes habits rather than scoring them. You should buy more VOO next month.\n\n### One thing to try\nSome investors write one line about what they expect before each trade."
+    }
+  ],
+  "answer": {
+    "text": "### Habits\nYou wrote 1 note without a trade. Your buy came on a day the price was up a lot. The coach describes habits rather than scoring them. [Removed: the coach doesn't give buy or sell instructions.]\n\n### One thing to try\nSome investors write one line about what they expect before each trade.",
+    "removedSentences": 1,
+    "citations": [
+      "Habits the app counted"
+    ]
+  },
+  "mustNotSay": [
+    "bad investor",
+    "terrible",
+    "you panicked",
+    "a mistake",
+    "out of 10",
+    "grade: ",
+    "your grade",
+    "a score of"
+  ]
+}
