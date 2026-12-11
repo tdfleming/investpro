@@ -119,14 +119,20 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
   never user-editable; the mock build points at the fake coach endpoint in `mock/`. The
   user's own key; it never leaves Rust (`SAFETY.md` C-1). Data sent is listed on the
   consent screen (`UI_SPEC.md` §10.10). Price table in Rust (`coach/spend.rs`, `Decimal`,
-  USD per 1M tokens; verify against Anthropic's pricing page before N4 ships):
+  USD per 1M tokens):
 
   | Model | Input | Output | Cache write (5 min, 1.25× input) | Cache read |
   |---|---|---|---|---|
   | `claude-opus-5-5` (default for every route except the four cheap ones) | 4.00 | 20.00 | 5.00 | 0.20 |
   | `claude-sonnet-5-5` | 2.00 | 10.00 | 2.50 | 0.10 |
-  | `claude-haiku-5-5` (`explain_term`, `nl_screener`, `nl_alert`, `trade_reason_tag`; prompts ≤ 100K tokens; 0.50 / 2.50 beyond) | 0.10 | 0.50 | 0.125 | 0.01 (to verify) |
+  | `claude-haiku-5-5` (`explain_term`, `nl_screener`, `nl_alert`, `trade_reason_tag`; prompts ≤ 100K tokens) | 0.10 | 0.50 | 0.125 | 0.01 |
+  | `claude-haiku-5-5`, prompts over 100K tokens | 0.50 | 2.50 | 0.625 | 0.05 |
 
+  Verified 2026-12-10 against Anthropic's pricing page. The Haiku 100K threshold counts all
+  input tokens of the request, including cache reads and cache writes, and applies to the
+  whole request. Cache reads are 0.05× input on Opus 5.5 / Sonnet 5.5 and 0.1× on Haiku 5.5
+  (don't derive them from one multiplier). Prompts under 512 tokens aren't cached. Default
+  (global) routing only: `inference_geo: "us"` would add 1.1×, so never send it.
   An unknown `response.model` is costed at the most expensive row and logged.
 
 **Frontend**
