@@ -951,6 +951,8 @@ rule 8; TESTING.md §7).
 - **Done when**: consent screen and key entry with exact copy; Settings → Coach; the dock
   with `coach_ask` streaming, Stop, citations, thumbs, spend meter, disclaimer; Omni tab when
   entitled; `RichText` tests (TESTING §7.6) pass; no Markdown library added.
+- **As built, Rust half**: IPC "As built (N4-04, N4-05)", SAFETY §9.4 and §9.5, DB_SCHEMA
+  `0006`, TESTING §7.1. `coach/{chat,service}.rs`, `coach/routes/ask.rs`; no migration.
 
 #### N4-05 Explain term and the company card
 - **Depends on**: N4-04, N1-05
@@ -961,6 +963,9 @@ rule 8; TESTING.md §7).
   plan" cards work on the mock with citations and figures, cached as specified, and fall
   back to non-AI content with the coach off. **Phase N4 done when** the coach answers
   grounded questions with citations and the registry test proves there's no write path.
+- **As built, Rust half**: the same sections, and `guided_instrument_fit` (added 2026-12-10)
+  in `commands/guided.rs`, IPC "As built (N4-05)". `PROMPT_VERSION` is now "2": the
+  `company_summary` prompt asks for the five sections of UI_SPEC §10.5.
 
 ### Phase N5: Coach everywhere
 

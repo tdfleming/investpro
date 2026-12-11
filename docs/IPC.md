@@ -1071,6 +1071,19 @@ type InstrumentFit = {
 Percents have one decimal. Holdings that can't be read are an error, never "you don't own any".
 A holding whose sector can't be read makes `sameSectorCount` `null`, not a lower count.
 
+**As built (N4-05):** `commands/guided.rs` `instrument_fit`, with the holdings, limits and
+weight maths of `guided_plan_order`.
+- `blocked`: "How it fits your plan is only available in Guided mode."; "Your mode or account
+  changed. Try again." (during the reads; the result is dropped); "Create a practice account
+  first."; "Options are view-only in Guided mode." / "Guided mode trades stocks and funds
+  only."; "No live price for {SYM} right now." (a held practice position). A bad id →
+  `validation`; real money without an account → `not_connected`.
+- Percents are written like those of `guided_plan_order`: at most one decimal, "10" for 10.0.
+- Sectors: one `fundamentals` read per held company, 4 at a time, 10 s in all, remembered for
+  24 hours. More than 30 other companies → `sameSectorCount` `null` without reading them. The
+  API doesn't say what is a fund: one that isn't on the broad-fund list counts as a company,
+  and usually has no sector, which makes the count `null`.
+
 **As built (N1-05):** `guided_broad_funds` (TS `guidedBroadFunds()`, type `BroadFund`) works
 in both modes. The list is `src-tauri/resources/broad_funds.json`, embedded at build time
 (`include_str!`) and parsed by `learn.rs` (`learn::broad_funds()`, `learn::BroadFunds`; meant
@@ -1391,6 +1404,36 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `coach_usage`: a bad `month` → `validation` `details.month` "Use a month like 2026-12.".
 - Any coach request while the coach is off → `blocked` "The coach is off. Turn it on in
   Settings."; over the cap → `blocked` with C-10's text.
+
+**As built (N4-04, N4-05), Rust:** `coach_ask`, `coach_cancel`, `coach_explain_term`,
+`coach_company_summary`, `coach_feedback` (`coach/{service,chat}.rs`, `coach/routes/`).
+- The three answer commands check in this order: coach on (else `blocked`, also when the
+  answer is stored; a stored answer is fine at the cap), input (`validation` with
+  `details.text`, `details.termId` or `details.instrumentId`), ClearStreet connected (else
+  `not_connected`: without the account names the app can't keep them out of a request).
+- `coach_ask` returns those as command errors. Everything later, the cap included, is the
+  final event. The request starts 200 ms after the command has its ids, so events don't
+  arrive first; still, listen once for the whole app rather than after the reply.
+- Events of one request: any number of `streaming` and `tool`, then exactly one of `done`
+  (with `answer`), `refused` or `error` (with `error`), `cancelled` (neither). Nothing
+  follows it. `answer` replaces the streamed text.
+- A `conversationId` the app doesn't have (cleared, or pushed out: 10 are kept) starts a new
+  conversation; the reply has its new id, so always take the id from the reply. The last 10
+  turns are sent. Only a `done` answer becomes a turn. A second question while the first is
+  running → `blocked` "The coach is still answering. Wait, or press Stop.".
+- Account switch, any session state other than connected, a pasted key, any mode or money
+  change, opt-out and removing the coach key drop all conversations and end running requests:
+  `cancelled` for `coach_ask`, the error `cancelled_by_user` for the other two.
+- `coach_cancel` with an unknown or finished id does nothing.
+- `coach_explain_term`: `context` is accepted but not sent, because the stored answer is
+  shared by every screen.
+- `coach_company_summary`: `text` has the five `### ` sections of UI_SPEC §10.5, with titles
+  from Rust. Unusable JSON from the model → `internal` "Coach unavailable. Try again in a
+  moment.", nothing stored. No tool gives data about similar companies, so the last section
+  often says that it can't compare.
+- `coach_feedback` works while the coach is off; rating again replaces. An answer the app no
+  longer knows → `validation` `details.answerId`; a comment over 1,000 characters →
+  `details.comment`. `ask` answers can be rated until the conversations are cleared.
 
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
 `get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,

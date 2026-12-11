@@ -13,7 +13,7 @@ use super::answer::BANNED_PHRASES;
 use super::route::CoachRoute;
 
 /// Goes into every cache key and `coach_cache.prompt_version`.
-pub const PROMPT_VERSION: &str = "1";
+pub const PROMPT_VERSION: &str = "2";
 
 macro_rules! prompt_file {
     ($name:literal) => {
@@ -131,8 +131,8 @@ mod tests {
         assert_eq!(
             (PROMPT_VERSION, sha256_hex(all.as_bytes()).as_str()),
             (
-                "1",
-                "3704ebfd11dfe1d73830cea8a67715b0531eafa05f2ca890d0822198e81591ca"
+                "2",
+                "7fa68dade917e2dccb6af616e2029e37a7abd9b3db71201c4c54620a64addce4"
             ),
             "a prompt or a tool changed: bump PROMPT_VERSION, then update this hash"
         );

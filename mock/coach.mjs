@@ -48,10 +48,15 @@ const TEXT_ANSWERS = {
 /** Structured routes: money and quantities are strings, as C-4 requires. */
 const JSON_ANSWERS = {
   company_summary: {
-    sections: [
-      { title: "What it does", text: "Apple sells phones, computers and services." },
-      { title: "How it fits your plan", text: "It would be {fig} of your portfolio {cite}." },
-    ],
+    what_it_does: "Apple sells phones, computers and services {cite}.",
+    how_it_makes_money: "Most of its money comes from selling phones.",
+    biggest_risks: {
+      first: "People may keep their phones for longer.",
+      second: "New rules could change how its app store works.",
+      third: "Most of its products are made in a few places.",
+    },
+    recent_results: "Sales grew a little in the latest quarter.",
+    price_compared: "It is priced higher than most similar companies.",
   },
   pretrade_review: {
     notes: [{ kind: "fits_plan", note: "This stays within the limit in your plan: {fig}." }],

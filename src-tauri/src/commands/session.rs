@@ -28,14 +28,19 @@ pub async fn connect_account(
 ) -> Result<SessionState, AppError> {
     // A pasted key is a new session for Omni too: drop its polls and stored answers.
     state.omni.clear();
-    crate::session::connect_with_new_key(
+    let result = crate::session::connect_with_new_key(
         &state.session,
         &state.live,
         &state.previews,
         state.api.as_ref(),
         SecretString::from(key),
     )
-    .await
+    .await;
+    // The coach's conversations too. After the change, so a question asked while the key
+    // was being checked goes as well: the new key may open the same account, which the
+    // session emitter doesn't see as a change.
+    state.coach_answers.chats.clear();
+    result
 }
 
 #[tauri::command]

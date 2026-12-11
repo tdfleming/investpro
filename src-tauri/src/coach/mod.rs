@@ -6,13 +6,16 @@
 //!   handling (C-9).
 //! - [`answer`]: what happens to the model's text (C-5, C-7, C-8).
 //! - [`cache`]: cache keys and the storage trait.
+//! - [`chat`]: conversations and running requests, in memory, and when they are dropped.
 //! - [`client`]: the real client (fixed base URL, headers, timeouts, retries).
 //! - [`consent`], [`settings`], [`key`]: what the user agreed to, chose and pasted.
 //! - [`context`]: the data a request carries, and how untrusted text is wrapped (C-7).
 //! - [`gate`]: the only way to send a request: consent, key and spend cap first (C-10).
 //! - [`prompts`]: the frozen system prompts and `PROMPT_VERSION`.
 //! - [`route`]: the routes, their default model and effort, and output limits.
+//! - [`routes`]: what each route asks for.
 //! - [`run`]: the one entry point for every route, with its tool loop.
+//! - [`service`]: what the answer commands do.
 //! - [`spend`]: the price table, reservations and usage rows.
 //! - [`sse`]: the streaming parser and message assembler.
 //! - [`tools`]: the fixed list of read-only tools (C-3).
@@ -20,6 +23,7 @@
 pub mod answer;
 pub mod api;
 pub mod cache;
+pub mod chat;
 pub mod client;
 pub mod consent;
 pub mod context;
@@ -27,7 +31,9 @@ pub mod gate;
 pub mod key;
 pub mod prompts;
 pub mod route;
+pub mod routes;
 pub mod run;
+pub mod service;
 pub mod settings;
 pub mod spend;
 pub mod sse;
@@ -37,6 +43,7 @@ pub use api::{AnthropicApi, CoachError, MessagesResponse, StreamEvent};
 pub use client::AnthropicClient;
 pub use gate::CoachGate;
 pub use route::CoachRoute;
+pub use service::CoachService;
 
 #[cfg(test)]
 mod tests {

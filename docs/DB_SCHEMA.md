@@ -469,6 +469,10 @@ As built (N4-02):
   money, the account and the accepted plan version, so an answer is never served for
   another one. `feedback` is not part of the answer: replacing a row clears it. A row that
   can't be parsed counts as missing.
+- `coach_cache` feedback (as built, N4-04): a stored answer is rated in its own row, found by
+  the `answerId` in `answer_json`. An `ask` answer isn't stored, so its rating gets a row of
+  its own: `cache_key` `feedback:<answerId>`, empty `input_hash`, `answer_json`
+  `{"answerId": …}` without any text, kept 30 days. No request has such a key.
 - Migration test `migration_6_keeps_v5_rows_and_adds_the_coach_tables`.
 
 ### `0007_lessons.sql` (N6)

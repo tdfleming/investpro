@@ -15,6 +15,7 @@ use rust_decimal::Decimal;
 
 use crate::coach::api::CoachModel;
 use crate::coach::cache::CacheRow;
+use crate::coach::prompts::PROMPT_VERSION;
 use crate::coach::route::CoachRoute;
 use crate::error::AppError;
 
@@ -1598,6 +1599,71 @@ pub fn put_coach_answer(db: &Db, row: &CacheRow) -> Result<(), AppError> {
         ],
     )?;
     Ok(())
+}
+
+/// The user's rating of one answer (IPC.md `coach_feedback`).
+pub struct CoachFeedback<'a> {
+    pub answer_id: &'a str,
+    /// `up` or `down`.
+    pub rating: &'a str,
+    pub comment: Option<&'a str>,
+}
+
+/// Rates the stored answer with this id, replacing an earlier rating. `false`: there is no
+/// such row.
+pub fn rate_coach_answer(db: &Db, f: &CoachFeedback<'_>) -> Result<bool, AppError> {
+    // CASE: json_extract would fail the whole statement on a row that isn't JSON.
+    let changed = db.conn()?.execute(
+        "UPDATE coach_cache SET feedback = ?2, feedback_note = ?3
+          WHERE CASE WHEN json_valid(answer_json)
+                     THEN json_extract(answer_json, '$.answerId') END = ?1",
+        params![f.answer_id, f.rating, f.comment],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Keeps the rating of an `ask` answer, which isn't stored itself: a row with its id and no
+/// text. No request ever has this `cache_key`, so it is never served as an answer.
+pub fn put_ask_feedback(
+    db: &Db,
+    f: &CoachFeedback<'_>,
+    model: CoachModel,
+    today: NaiveDate,
+    now: DateTime<Utc>,
+    keep: chrono::Duration,
+) -> Result<(), AppError> {
+    db.conn()?.execute(
+        "INSERT OR REPLACE INTO coach_cache (cache_key, route, prompt_version, model,
+           input_hash, as_of_date, answer_json, feedback, feedback_note, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            format!("feedback:{}", f.answer_id),
+            CoachRoute::Ask.as_str(),
+            PROMPT_VERSION,
+            model.id(),
+            today.to_string(),
+            serde_json::json!({ "answerId": f.answer_id }).to_string(),
+            f.rating,
+            f.comment,
+            ts(now),
+            ts(now + keep),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Every ClearStreet account number in the local tables. (The paper tables have ids of their
+/// own.)
+pub fn known_account_ids(db: &Db) -> Result<Vec<i64>, AppError> {
+    let conn = db.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT account_id FROM journal_entries WHERE account_id IS NOT NULL
+         UNION SELECT account_id FROM audit_log WHERE account_id IS NOT NULL
+         UNION SELECT account_id FROM unknown_orders WHERE account_id IS NOT NULL
+         UNION SELECT account_id FROM option_instructions WHERE account_id IS NOT NULL",
+    )?;
+    let ids = stmt.query_map([], |r| r.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Inserts one journal entry (trade or note).
