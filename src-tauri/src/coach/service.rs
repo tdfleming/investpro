@@ -6,6 +6,7 @@
 //! the account names and numbers that must never be sent: if they can't be read, nothing is
 //! sent.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,14 +27,15 @@ use super::proposals::{self, CoachProposal, ProposedOrder};
 use super::route::CoachRoute;
 use super::routes::ask::{AskRequest, AskStarted};
 use super::routes::daily_brief::{self, DailyBrief};
+use super::routes::monthly_review::{self, MSG_BEFORE_JOURNAL, Month};
 use super::routes::pretrade::{self, PretradeReview};
 use super::routes::{
     ask, company_summary, explain_term, invalid, nl_alert, nl_screener, plan_draft, reason_tag,
-    rebalance,
+    rebalance, thesis_revisit,
 };
 use super::run::{self, Cancel, Completed, RunDeps, RunEvent, RunRequest};
 use super::tools::Sources;
-use crate::clearstreet::models::Instrument;
+use crate::clearstreet::models::{Instrument, PortfolioHistoryResponse};
 use crate::clearstreet::models::screener::Catalog;
 use crate::clearstreet::read_only::ReadOnlyApi;
 use crate::commands::accounts::new_york_date;
@@ -43,6 +45,7 @@ use crate::error::AppError;
 use crate::guided::journal::{TradeReason, TradeToTag};
 use crate::guided::plan;
 use crate::learn::BroadFundList;
+use crate::mode::Money;
 use crate::session::KnownAccounts;
 
 /// A streamed request starts this long after its command has the request id, so that no
@@ -161,9 +164,28 @@ impl CoachService {
 
     /// Runs a request whose answer goes out as events, after [`Self::start_delay`].
     fn spawn(self: &Arc<Self>, run: Run, scope: Scope, request: RunRequest) {
+        self.spawn_with(run, scope, async move { request });
+    }
+
+    /// [`Self::spawn`] for a request that still has reads to do: `prepare` runs in the task,
+    /// so the command doesn't wait for it, and a cancel stops it too.
+    fn spawn_with(
+        self: &Arc<Self>,
+        run: Run,
+        scope: Scope,
+        prepare: impl Future<Output = RunRequest> + Send + 'static,
+    ) {
         let this = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(this.start_delay).await;
+            let request = tokio::select! {
+                biased;
+                () = run.cancel().cancelled() => {
+                    let _ = run.finish(Err(CoachError::Cancelled.into()));
+                    return;
+                }
+                request = prepare => request,
+            };
             let progress = |event| run.progress(event);
             let done = this.answer(scope, request, run.cancel(), &progress).await;
             let _ = run.finish(done.map(|d| d.answer));
@@ -307,7 +329,7 @@ impl CoachService {
             return Ok(DailyBrief::Cached(Box::new(answer)));
         }
         Ok(DailyBrief::RequestId(
-            match self.chats.start_stream(ticket, CoachRoute::DailyBrief)? {
+            match self.chats.start_stream(ticket, CoachRoute::DailyBrief, "")? {
                 StreamStart::Running(id) => id,
                 StreamStart::New(run) => {
                     let id = run.request_id().to_owned();
@@ -316,6 +338,84 @@ impl CoachService {
                 }
             },
         ))
+    }
+
+    /// `coach_monthly_review`: the month's stored review, else the id of the request that
+    /// makes one. Like the brief, a second call for the same month while one runs gets its id.
+    pub async fn monthly_review(
+        self: &Arc<Self>,
+        month: &str,
+        refresh: bool,
+    ) -> Result<DailyBrief, AppError> {
+        self.gate.ensure_on().await?;
+        let now = (self.clock)();
+        let today = new_york_date(now);
+        let month = Month::parse(month, today)?;
+        let (ticket, scope) = self.scope().await?;
+        let local = LocalReads::new(self.db.clone());
+        let (from, to) = month.bounds();
+        // Newest first: anything at all up to the month's end means the journal had begun.
+        let mut rows = local.journal(&scope, None, None, Some(to)).await?;
+        if rows.is_empty() {
+            return Err(invalid("month", MSG_BEFORE_JOURNAL));
+        }
+        rows.retain(|r| r.created_at >= from);
+        let mut closes = BTreeMap::new();
+        for id in monthly_review::traded_instruments(&rows) {
+            let days = month.close_days(today);
+            match local.closes(id.clone(), days, now).await {
+                Ok(found) => {
+                    closes.insert(id, found);
+                }
+                // The day's move of those trades is then unknown.
+                Err(e) => tracing::warn!(kind = ?e.kind, "no recorded closes for a review"),
+            }
+        }
+        let settings = self.gate.route_settings(CoachRoute::MonthlyReview);
+        let request =
+            monthly_review::request(settings, month, refresh, &scope, &rows, &closes, now);
+        let cache = DbCache(self.db.clone());
+        if let Some(answer) = run::stored(&cache, &local, &scope, now, &request).await? {
+            self.chats.check(&ticket)?;
+            return Ok(DailyBrief::Cached(Box::new(answer)));
+        }
+        let run = match self
+            .chats
+            .start_stream(ticket, CoachRoute::MonthlyReview, &month.key())?
+        {
+            StreamStart::Running(id) => return Ok(DailyBrief::RequestId(id)),
+            StreamStart::New(run) => run,
+        };
+        let id = run.request_id().to_owned();
+        let api = self.api.clone();
+        let for_history = scope.clone();
+        self.spawn_with(run, scope, async move {
+            let mut request = request;
+            if let Some(history) = month_history(api.as_ref(), &for_history, month).await {
+                monthly_review::add_history(&mut request.data, &for_history, month, history);
+            }
+            request
+        });
+        Ok(DailyBrief::RequestId(id))
+    }
+
+    /// `coach_thesis_revisit`: needs a buy of the instrument in the journal of this money.
+    pub async fn thesis_revisit(&self, instrument_id: &str) -> Result<CoachAnswer, AppError> {
+        self.gate.ensure_on().await?;
+        let instrument_id = thesis_revisit::instrument_id(instrument_id)?;
+        let (ticket, scope) = self.scope().await?;
+        let local = LocalReads::new(self.db.clone());
+        let rows = local
+            .journal(&scope, Some(instrument_id.clone()), None, None)
+            .await?;
+        let buys = thesis_revisit::buys(rows);
+        if buys.is_empty() {
+            return Err(AppError::blocked(thesis_revisit::MSG_NO_REASON));
+        }
+        let settings = self.gate.route_settings(CoachRoute::ThesisRevisit);
+        let now = (self.clock)();
+        let request = thesis_revisit::request(settings, instrument_id, &scope, &buys, now);
+        Ok(self.once_for(ticket, scope, request).await?.answer)
     }
 
     /// `trade_reason_tag`: `None` when none of the reasons fits. An error when the coach is off,
@@ -470,6 +570,31 @@ impl CoachService {
     }
 }
 
+/// The real account's days in `month`; `None` for practice money or when ClearStreet has none
+/// (the review then says it couldn't tell).
+async fn month_history(
+    api: &dyn ReadOnlyApi,
+    scope: &Scope,
+    month: Month,
+) -> Option<PortfolioHistoryResponse> {
+    let account = match (scope.money, scope.account_id) {
+        (Money::Real, Some(id)) => id,
+        _ => return None,
+    };
+    let path = format!("/v1/accounts/{account}/portfolio-history");
+    let query = [
+        ("start_date", month.first.to_string()),
+        ("end_date", month.last().to_string()),
+    ];
+    match api.get_json(&path, &query).await {
+        Ok(env) => env.data.and_then(|d| serde_json::from_value(d).ok()),
+        Err(e) => {
+            tracing::warn!(kind = ?e.kind, request_id = ?e.request_id, "no portfolio history");
+            None
+        }
+    }
+}
+
 /// Every account number and holder name the app knows: those of the connected key, and the
 /// accounts older local rows belong to. Longest first, so that a full name goes before a
 /// short name inside it.
@@ -500,3 +625,7 @@ mod tests;
 #[cfg(test)]
 #[path = "review_tests.rs"]
 mod review_tests;
+
+#[cfg(test)]
+#[path = "learn_review_tests.rs"]
+mod learn_review_tests;
