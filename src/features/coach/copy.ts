@@ -74,7 +74,6 @@ export const COACH_COPY = {
   on: "On",
   off: "Off",
   saveLimit: "Save limit",
-  limitSaved: "Limit saved.",
   models: "Models",
   modelFor: (route: string) => `Model for ${route}`,
   modelDefault: "(default)",

@@ -1285,7 +1285,7 @@ live trading or errors. Amber stays reserved (§1).
   focus). Both render nothing until `mode_get` has answered, so the Pro top bar is 0.1.2
   plus the "Pro" chip.
 - **As built (N4-04, tokens)**: the `--coach*` tokens, their `@theme` colours and the
-  contrast rows and ratios above in `contrast.test.ts`. No screen uses them yet.
+  contrast rows and ratios above in `contrast.test.ts`. Used by the dock, §10.9.
 - **As built (N2-03, shell part)**: the `--practice*` tokens with
   the contrast rows above in `src/styles/contrast.test.ts` (which also checks the listed
   ratios). `src/components/PracticeBadge.tsx` (`role="img"` with the `aria-label`, so screen
@@ -1571,6 +1571,22 @@ colours, built before the `--coach*` tokens). "Finish your plan" uses
   - Buttons "Buy", "Sell" open `/trade/:instrumentId`. Pro-only buttons (Option chain,
     Research) are hidden; Research data feeds the coach card.
 
+**As built (N4-05):** `src/features/market/guided/{PlainEnglishCard,PlanFitCard}.tsx`, below
+the quote and above the buttons. Still to do: hiding Option chain and Research, and the
+analysts' target line.
+- "In plain English": opening the page asks for the summary once per company, account and kind
+  of money in each run of the app. After that only "Refresh" or "Try again" asks; a window
+  focus, reconnect, remount, invalidation or failure never does, because each request can cost
+  money. While loading: "The coach is writing this summary. It can take a minute." On an error
+  the message and "Try again" sit above ClearStreet's description. No description: "ClearStreet
+  has no description of this company."
+- "How it fits your plan": `guided_instrument_fit`, shown with the coach on or off, with the
+  PRACTICE badge in practice. Amber comes only from `overLimit`. It is read again every 60 s
+  and when the plan, money, account or held quantities change. A failed read shows the error
+  with "Retry", never "You don't own any." An unknown portfolio value leaves out the
+  percentages and adds "Your portfolio's value isn't known right now, so some numbers are
+  missing." The sector line is left out at 0 and reads "1 other {sector} company" at 1.
+
 ### 10.6 Guided trade (`/trade`, `/trade/:instrumentId`)
 
 A stepper (`aria-label` "Trade steps", "Step {n} of 6: {name}"), Back/Next buttons, one
@@ -1849,6 +1865,20 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   question", footer spend meter "This month: {spent} of {cap}" (12 px `--muted`; `--live`
   at ≥ 80 %).
 
+**As built (N4-04, without proposal cards, N5):** `src/features/coach/` (`CoachDock`,
+`CoachPanel`, `coachStore.ts`, `queries.ts`, `copy.ts`) in `src/features/omni/DockFrame.tsx`,
+which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
+- The conversation lives in memory only and is cleared when the account, money or mode changes.
+  A `validation` error from `coach_ask` starts a new conversation with the next question.
+- Streamed text is plain and outside the live region; screen readers hear only status changes
+  ("Getting an answer…", "The coach answered."). Esc closes an open tooltip first, then the
+  dock.
+- "Stop" ends the turn and keeps the text so far, with "Stopped. This answer still counts
+  toward your monthly limit." An error also keeps the text; a refusal removes it.
+- Citation chips are inline and repeated in a "Sources" row. The disclaimer is under each
+  answer and in the footer.
+- Over the limit the cap message shows with "Open Settings", and questions can't be sent.
+
 ### 10.10 Coach consent, key and settings
 
 **Consent screen** (`/coach/consent`): title "Turn on the coach?". Body: "The coach sends
@@ -1883,6 +1913,18 @@ after the route's default model: Haiku for Explain a term, Find stocks in words,
 words and Tag trade reason; Opus for the rest), "Replace key…", "Remove key…" (native confirm), "Turn off the coach" (opt-out),
 "Review what's sent" → consent screen. Hint: "Usage is counted from Anthropic's replies.
 Your Anthropic bill is the final word."
+
+**As built (N4-04):** `src/features/coach/{ConsentPage,KeyFields}.tsx` and
+`src/features/settings/CoachCard.tsx` (Guided only, `/settings#coach`).
+- The order is consent, key, limit. Each step can be retried after a failure without repeating
+  the ones that worked. With a key already saved, the key input is replaced by "Your Anthropic
+  API key is already saved." Opened while the coach is on, the screen is titled "What the coach
+  sends" and has only "Done".
+- The key is held only in the input's local state (never a store, query or mutation) and is
+  cleared on success and on leaving. "Passphrase" appears only when Rust asks for it, and the
+  hint then says the key is in an encrypted file, not the keychain.
+- If only the limit fails, the coach stays on: "The coach is on, but your monthly limit wasn't
+  saved. {message}".
 
 ### 10.11 Mode switch, Pro check and native dialog copy
 
@@ -1983,8 +2025,9 @@ streaming, text is shown raw (no parsing) and re-rendered once on `done`.
 
 **As built (N4-04):** `RichText` (props `text`, `figures?`, `citations?`, `unverified?`,
 `streaming?`, `className?`; the shapes of `CoachAnswer`) over our own linear-time parser
-`src/components/richTextParser.ts`. Not used by a screen yet: the plan summary only appears
-in its edit textarea on `/plan` (§10.2), and the coach and lesson screens come later.
+`src/components/richTextParser.ts`. Used by the coach dock (§10.9) and the "In plain English"
+card (§10.5). The plan summary only appears in its edit textarea on `/plan` (§10.2), and the
+lesson screens come later. A tooltip near the right edge moves left so it isn't cut off.
 - Emphasis: italic inside bold or bold inside italic, no deeper. Markers must hug their text
   and sit at a word edge, so "2*3*4" and "5 * 3" stay as typed; runs of four or more
   asterisks and markers without a partner are literal. Emphasis may cross a line break but
@@ -2092,3 +2135,8 @@ caller passes `onAskCoach` (pass it only while the coach is enabled). An id that
 the glossary, or a glossary that hasn't loaded, renders the text plainly (no tab stop).
 The 25 terms are in `src-tauri/resources/glossary.json` (draft, awaiting the user's
 review like lessons, D-N7).
+
+As built (N4-05): `TermCoachContext`, provided by the shell only in Guided mode with the coach
+enabled, gives every `Term` "Ask the coach about this" (an `onAskCoach` prop still wins). It
+opens the coach dock and shows the `coach_explain_term` answer there as the turn "What does
+"{term}" mean?".
