@@ -1384,7 +1384,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_company_summary` | `instrumentId: string, refresh?: boolean` | `CoachAnswer` | Cached per instrument per New York day, the same for every account and kind of money. Streamed inside Rust (a long answer may take over 60 s), but nothing partial reaches the UI. |
 | `coach_pretrade_review` | `guidedPlanId: string` | `PretradeReview` | `facts` always (Rust); `answer` only when the coach is enabled; a coach failure fills `coachError` and never blocks the trade flow. |
 | `coach_daily_brief` | `refresh?: boolean` | `{ cached: CoachAnswer } \| { requestId: string }` | Cached per New York day (OQ-9: on demand). |
-| `coach_monthly_review` | `month: string` | `{ cached: CoachAnswer } \| { requestId: string }` | `month` = "YYYY-MM", a finished month only. |
+| `coach_monthly_review` | `month: string, refresh?: boolean` | `{ cached: CoachAnswer } \| { requestId: string }` | `month` = "YYYY-MM", a finished month only. |
 | `coach_thesis_revisit` | `instrumentId: string` | `CoachAnswer` | Uses the journal's buy reasons for it. |
 | `coach_nl_screener` | `text: string` | `CoachProposal` (`screener`) | Filters checked with `run_screener` validation; never run until the user presses Run. |
 | `coach_nl_alert` | `text: string` | `CoachProposal` (`alert`) | Rule checked with `save_alert` validation; saved only by the user. |
@@ -1473,6 +1473,27 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - Explanations describe, because C-8 removes orders ("This would sell 5 shares…", never "Sell
   5 shares…"). `lines` are written by Rust, not by the model.
 
+**N6 decisions (contract for N6-01…N6-04):**
+- `learn_lessons` / `learn_lesson` add `minutes`, `topic` (`'basics' | 'orders' | 'risk' |
+  'taxes'`, UI_SPEC §10.15 groups) and `done` (TS `LessonSummary`, `Lesson`). Lessons are
+  `src-tauri/resources/lessons/<id>.md` with front matter (title, minutes, topic, quiz), embedded
+  with `include_str!`. Unknown id → `not_found`.
+- `learn_mark_done(id, quizAnswers?)`: every quiz question needs a right answer for `done`;
+  `wrong` lists the wrong or missing question ids. Progress is kept (`0008_lessons.sql`) per
+  lesson, not per account or kind of money.
+- `learn_graduation`: `plan_accepted` (an accepted plan), `practice_trades` (at least 3 filled
+  practice orders), `rebalance_done` (a practice rebalance: a filled practice order with the
+  reason `rebalancing`), `basics_done` (every "basics" lesson done). `detail` is a short sentence
+  ("2 of 3 practice trades"). A suggestion, never a gate.
+- `coach_monthly_review(month, refresh?)`: like the brief (cached per month, prompt version and
+  model; events `route: 'monthly_review'`, no `conversationId`; `coach_cancel` stops it). A month
+  that isn't finished, or is before the first journal entry → `validation` `details.month`.
+  Scope: the current kind of money.
+- `coach_thesis_revisit(instrumentId)`: needs a journal buy for the instrument in the current kind
+  of money, else `blocked` "There's no reason saved for this one yet.". Not streamed, not cached.
+  The UI shows "Revisit why you bought it" on Guided Holdings rows with a journal buy when the
+  day move is at least 5% either way, the gain or loss on the position is at least 20%, or
+  earnings are within 7 days (when the screen already has the date).
 **As built (N5-01, N5-02, N5-06 tagging), Rust:** `coach/routes/{pretrade,daily_brief,reason_tag}.rs`.
 - `coach_pretrade_review` rejects with the journal's texts: plan gone or expired, plan for the
   other kind of money, or (real money) for another account; and "Guided trades are only

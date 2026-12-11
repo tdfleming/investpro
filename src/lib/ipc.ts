@@ -60,6 +60,11 @@ import type {
   ResearchPage,
   BroadFund,
   GlossaryTerm,
+  Graduation,
+  Lesson,
+  LessonMarkDoneResult,
+  LessonSummary,
+  MonthlyReviewResult,
   GuidedOrderPlan,
   GuidedOrderRequest,
   InstrumentFit,
@@ -394,6 +399,12 @@ export const getAvailableUpdate = () => invoke<UpdateCheck | null>("get_availabl
 
 // commands/learn.rs (N1: glossary; static, shipped with the app, no API call)
 export const learnGlossary = () => invoke<GlossaryTerm[]>("learn_glossary");
+// commands/learn.rs (N6: lessons and the graduation checklist; local only, no API call)
+export const learnLessons = () => invoke<LessonSummary[]>("learn_lessons");
+export const learnLesson = (id: string) => invoke<Lesson>("learn_lesson", { id });
+export const learnMarkDone = (id: string, quizAnswers?: Record<string, string>) =>
+  invoke<LessonMarkDoneResult>("learn_mark_done", { id, quizAnswers });
+export const learnGraduation = () => invoke<Graduation>("learn_graduation");
 
 // commands/guided.rs (N1-05 broad funds, N3-03 order plan). Read-only.
 /** The shipped broad-fund list; Rust resolves instrument ids once per run (null = unknown). */
@@ -553,6 +564,11 @@ export const coachPlanDraft = () => invoke<CoachProposalOf<"plan_change">>("coac
 /** Drafts for `previewBatch` / `paperPreview`; pass `proposalId` there as the plan id. */
 export const coachProposalToDrafts = (proposalId: string) =>
   invoke<ProposalDrafts>("coach_proposal_to_drafts", { proposalId });
+/** `month` = "YYYY-MM", a finished month. A stored review, or a stream in `coach-response`. */
+export const coachMonthlyReview = (month: string, refresh?: boolean) =>
+  invoke<MonthlyReviewResult>("coach_monthly_review", { month, refresh });
+export const coachThesisRevisit = (instrumentId: string) =>
+  invoke<CoachAnswer>("coach_thesis_revisit", { instrumentId });
 /** Stored on this computer only. */
 export const coachFeedback = (answerId: string, rating: "up" | "down", comment?: string) =>
   invoke<void>("coach_feedback", { answerId, rating, comment });
