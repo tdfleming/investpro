@@ -2375,8 +2375,8 @@ section per shared version). A failed item blocks sharing.
 - Lessons are linked where the idea comes up (glossary chips, facts in step 5, health
   reasons).
 
-As built (N6-01, N6-03, Rust): the 8 lessons are `src-tauri/resources/lessons/*.md` (drafts,
-awaiting the user's approval, D-N7); topics: 3 Basics, 1 Placing orders, 2 Risk, 2 Taxes basics.
+As built (N6-01, N6-03, Rust): the 8 lessons are `src-tauri/resources/lessons/*.md` (approved
+by the user on 2026-12-11, D-N7); topics: 3 Basics, 1 Placing orders, 2 Risk, 2 Taxes basics.
 Unit tests (`learn.rs`) hold every lesson to §10.13 (banned list, "price target", hype words),
 §10.12 (no links, code, HTML, tokens), §10.0 (sentences of at most 20 words) and, for tax
 lessons, "may" and "check with a tax professional". Invented copy, from Rust: "That lesson
