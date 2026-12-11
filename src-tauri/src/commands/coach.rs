@@ -1,0 +1,212 @@
+//! `commands/coach.rs` group (docs/IPC.md): status, consent, key, settings and usage over
+//! `crate::coach::CoachGate`; questions and answers over `crate::coach::CoachService`. The pasted key is wrapped in
+//! `SecretString` at once and never logged or returned (SAFETY.md C-1).
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use secrecy::SecretString;
+use tauri::State;
+
+use crate::coach::answer::CoachAnswer;
+use crate::coach::consent::{CoachConsent, consent_text};
+use crate::coach::context::CoachScreenContext;
+use crate::coach::gate::CoachStatus;
+use crate::coach::routes::ask::{AskRequest, AskStarted};
+use crate::coach::service::Rating;
+use crate::coach::settings::{CoachSettings, CoachSettingsPatch};
+use crate::coach::spend::CoachUsage;
+use crate::coach::{CoachGate, CoachService};
+use crate::db::{AuditAction, Db};
+use crate::error::AppError;
+use crate::safety::audit;
+use crate::safety::dialog::ConfirmDialog;
+use crate::session::Session;
+use crate::state::AppState;
+
+/// No network.
+#[tauri::command]
+pub async fn coach_status(state: State<'_, AppState>) -> Result<CoachStatus, AppError> {
+    state.coach.status().await
+}
+
+#[tauri::command]
+pub async fn coach_consent_text() -> Result<CoachConsent, AppError> {
+    Ok(consent_text())
+}
+
+#[tauri::command]
+pub async fn coach_consent_accept(
+    version: u32,
+    state: State<'_, AppState>,
+) -> Result<CoachStatus, AppError> {
+    state.coach.accept_consent(version).await
+}
+
+#[tauri::command]
+pub async fn coach_opt_out(state: State<'_, AppState>) -> Result<CoachStatus, AppError> {
+    state.coach_answers.opt_out().await
+}
+
+#[tauri::command]
+pub async fn coach_set_key(
+    key: String,
+    passphrase: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<CoachStatus, AppError> {
+    set_key(
+        &state.coach,
+        &state.session,
+        &state.db,
+        SecretString::from(key),
+        passphrase.map(SecretString::from),
+    )
+    .await
+}
+
+/// Raises the native "Remove the coach key?" dialog (safe button → `cancelled_by_user`).
+#[tauri::command]
+pub async fn coach_forget_key(state: State<'_, AppState>) -> Result<CoachStatus, AppError> {
+    forget_with_confirm(&state.coach_answers, state.dialog.clone(), &state.db).await
+}
+
+#[tauri::command]
+pub async fn coach_get_settings(state: State<'_, AppState>) -> Result<CoachSettings, AppError> {
+    Ok(state.coach.settings())
+}
+
+#[tauri::command]
+pub async fn coach_update_settings(
+    patch: CoachSettingsPatch,
+    state: State<'_, AppState>,
+) -> Result<CoachSettings, AppError> {
+    state.coach.update_settings(patch).await
+}
+
+#[tauri::command]
+pub async fn coach_usage(
+    month: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<CoachUsage, AppError> {
+    state.coach.usage(month).await
+}
+
+/// Returns at once; the answer arrives as `coach-response` events.
+#[tauri::command]
+pub async fn coach_ask(
+    req: AskRequest,
+    state: State<'_, AppState>,
+) -> Result<AskStarted, AppError> {
+    state.coach_answers.ask(req).await
+}
+
+/// An unknown or finished request id is ignored.
+#[tauri::command]
+pub async fn coach_cancel(request_id: String, state: State<'_, AppState>) -> Result<(), AppError> {
+    state.coach_answers.cancel(&request_id);
+    Ok(())
+}
+
+/// `context` is accepted but not sent: the answer is shared by every screen.
+#[tauri::command]
+pub async fn coach_explain_term(
+    term_id: String,
+    context: Option<CoachScreenContext>,
+    state: State<'_, AppState>,
+) -> Result<CoachAnswer, AppError> {
+    let _ = context;
+    state.coach_answers.explain_term(&term_id).await
+}
+
+#[tauri::command]
+pub async fn coach_company_summary(
+    instrument_id: String,
+    refresh: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<CoachAnswer, AppError> {
+    state
+        .coach_answers
+        .company_summary(&instrument_id, refresh.unwrap_or(false))
+        .await
+}
+
+/// Local only: nothing is sent anywhere.
+#[tauri::command]
+pub async fn coach_feedback(
+    answer_id: String,
+    rating: Rating,
+    comment: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    state
+        .coach_answers
+        .feedback(answer_id, rating, comment)
+        .await
+}
+
+/// Service function behind `coach_set_key`.
+pub async fn set_key(
+    coach: &Arc<CoachGate>,
+    session: &Arc<Session>,
+    db: &Arc<Db>,
+    key: SecretString,
+    passphrase: Option<SecretString>,
+) -> Result<CoachStatus, AppError> {
+    // Linux fallback (OQ-7): one passphrase opens both key files, so it must be the
+    // ClearStreet file's. Argon2 is CPU-heavy: off the async runtime.
+    if let Some(passphrase) = passphrase.clone() {
+        let session = session.clone();
+        tokio::task::spawn_blocking(move || {
+            session.check_key_file_passphrase(&passphrase, Instant::now())
+        })
+        .await
+        .map_err(AppError::from)??;
+    }
+    let status = coach.set_key(key, passphrase).await?;
+    let entry = audit::entry(
+        AuditAction::CoachKeySet,
+        None,
+        None,
+        vec![],
+        "coach key set".to_owned(),
+    );
+    audit::record(db, entry, "ok", None).await;
+    Ok(status)
+}
+
+/// Service function behind `coach_forget_key`, testable with a fake dialog. A cancelled
+/// dialog changes nothing; after the confirm button the conversations go too.
+pub async fn forget_with_confirm(
+    coach: &CoachService,
+    dialog: Arc<dyn ConfirmDialog>,
+    db: &Arc<Db>,
+) -> Result<CoachStatus, AppError> {
+    let confirmed = tokio::task::spawn_blocking(move || {
+        dialog.confirm(
+            "Remove the coach key?",
+            "The coach turns off until you add a key again. Your Anthropic account isn't changed.",
+            "Keep key",
+            "Remove key",
+        )
+    })
+    .await
+    .map_err(AppError::from)?;
+    if !confirmed {
+        return Err(AppError::cancelled_by_user());
+    }
+    let result = coach.gate.forget_key().await;
+    coach.chats.clear();
+    let entry = audit::entry(
+        AuditAction::CoachKeyForgotten,
+        None,
+        None,
+        vec![],
+        "coach key removed".to_owned(),
+    );
+    let outcome = if result.is_ok() { "ok" } else { "error" };
+    audit::record(db, entry, outcome, None).await;
+    result
+}
+
+#[cfg(test)]
+mod tests;

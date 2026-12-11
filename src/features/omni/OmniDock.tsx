@@ -2,14 +2,13 @@
 // pushes the content area, 460 px by default, resizable 380–640 px (saved as settings
 // `omniDockWidth`). Entitlement gates the chat; the consent screen replaces the body.
 
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { Button, ErrorState, IconButton, Select, Skeleton } from "../../components";
-import { CloseIcon } from "../../components/icons";
+import { useEffect, useRef, useState } from "react";
+import { Button, ErrorState, Select, Skeleton } from "../../components";
 import { useTauriEvent, type PollerHealthEvent } from "../../lib/events";
-import { useSettings, useUpdateSettings } from "../../lib/settings";
 import { toAppError } from "../../lib/types";
 import { Composer } from "./Composer";
 import { ConsentScreen, NotEntitled } from "./Consent";
+import { DockFrame } from "./DockFrame";
 import { MessageList } from "./MessageList";
 import { useOmniStore } from "./omniStore";
 import {
@@ -21,16 +20,7 @@ import {
 } from "./queries";
 import { isPolling } from "./turns";
 
-export const DOCK_MIN = 380;
-export const DOCK_MAX = 640;
-export const DOCK_DEFAULT = 460;
-const KEY_STEP = 20;
 const NEW_THREAD = "__new__";
-
-export function clampDockWidth(px: number): number {
-  if (!Number.isFinite(px)) return DOCK_DEFAULT;
-  return Math.round(Math.min(DOCK_MAX, Math.max(DOCK_MIN, px)));
-}
 
 function Chat() {
   const threadId = useOmniStore((s) => s.threadId);
@@ -129,89 +119,24 @@ function Body() {
   return <Chat />;
 }
 
-export function OmniDock() {
-  const open = useOmniStore((s) => s.open);
-  const setOpen = useOmniStore((s) => s.setOpen);
-  const settings = useSettings();
-  const saveSettings = useUpdateSettings();
-  const saved = clampDockWidth(settings.data?.omniDockWidth ?? DOCK_DEFAULT);
-  const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const drag = useRef<{ x: number; w: number } | null>(null);
-  const width = dragWidth ?? saved;
-
-  if (!open) return null;
-
-  function persist(px: number) {
-    const w = clampDockWidth(px);
-    if (w !== saved) saveSettings.mutate({ omniDockWidth: w });
-  }
-
-  function onPointerDown(e: PointerEvent<HTMLDivElement>) {
-    drag.current = { x: e.clientX, w: width };
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-  }
-  function onPointerMove(e: PointerEvent<HTMLDivElement>) {
-    if (!drag.current) return;
-    // The dock is on the right: dragging left widens it.
-    setDragWidth(clampDockWidth(drag.current.w + (drag.current.x - e.clientX)));
-  }
-  function onPointerUp() {
-    if (!drag.current) return;
-    drag.current = null;
-    if (dragWidth !== null) persist(dragWidth);
-    setDragWidth(null);
-  }
-  function onHandleKey(e: KeyboardEvent<HTMLDivElement>) {
-    let next: number | null = null;
-    if (e.key === "ArrowLeft") next = width + KEY_STEP;
-    else if (e.key === "ArrowRight") next = width - KEY_STEP;
-    else if (e.key === "Home") next = DOCK_MIN;
-    else if (e.key === "End") next = DOCK_MAX;
-    if (next === null) return;
-    e.preventDefault();
-    persist(next);
-  }
-  function onDockKey(e: KeyboardEvent<HTMLElement>) {
-    if (e.key === "Escape" && !e.defaultPrevented) {
-      e.preventDefault();
-      setOpen(false);
-    }
-  }
-
+/** Everything under the dock's header. Also the coach dock's "Ask ClearStreet Omni" tab. */
+export function OmniPanel() {
   return (
-    <aside
-      id="omni-dock"
-      aria-labelledby="omni-dock-title"
-      className="relative flex h-full shrink-0 flex-col border-l border-line bg-bg-side"
-      style={{ width }}
-      onKeyDown={onDockKey}
-      data-testid="omni-dock"
-    >
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize Omni panel"
-        aria-valuemin={DOCK_MIN}
-        aria-valuemax={DOCK_MAX}
-        aria-valuenow={width}
-        tabIndex={0}
-        className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-line"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        onKeyDown={onHandleKey}
-      />
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line px-3">
-        <h2 id="omni-dock-title" className="text-[15px] font-semibold text-text">
-          Omni
-        </h2>
-        <IconButton label="Close Omni" icon={<CloseIcon />} onClick={() => setOpen(false)} />
-      </header>
+    <>
       <OmniHealth />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         <Body />
       </div>
-    </aside>
+    </>
+  );
+}
+
+export function OmniDock() {
+  const open = useOmniStore((s) => s.open);
+  if (!open) return null;
+  return (
+    <DockFrame id="omni-dock" title="Omni" closeLabel="Close Omni" resizeLabel="Resize Omni panel">
+      <OmniPanel />
+    </DockFrame>
   );
 }

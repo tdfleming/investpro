@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { balancesKey } from "../../lib/events";
 import { fmtAccount } from "../../lib/format";
+import { clearCoachOnSessionChange } from "../coach/coachStore";
 import { resetOmniState } from "../omni/queries";
 import { getBalances, listAccounts, selectAccount } from "../../lib/ipc";
 import { toAppError, type Account, type AccountBalances } from "../../lib/types";
@@ -61,6 +62,8 @@ export function AccountPicker() {
       const next = await selectAccount(nextId);
       // Omni threads, turns and suggestions belong to the previous account.
       resetOmniState(queryClient);
+      // Usually `session-changed` got here first, and a question may already follow it.
+      clearCoachOnSessionChange(useSessionStore.getState().session, next);
       setSession(next);
       // Refetch everything on screen for the new account.
       await queryClient.invalidateQueries();

@@ -47,6 +47,13 @@
   --practice-soft: #211a38; /* badge / banner background */
   --practice-line: #6a56b0; /* practice borders, practice frame */
 
+  /* coach (UI_SPEC §10.1, §10.9): dock accents, coach cards. Teal only ever marks coach
+     content: never numbers, gain/loss, live trading or errors. */
+  --coach: #4cc9be; /* icons, accents */
+  --coach-text: #b5ede7; /* body text inside coach cards */
+  --coach-soft: #0e2422; /* coach card background */
+  --coach-line: #2c7a72; /* coach borders */
+
   --focus: var(--accent-text);
 
   /* type */

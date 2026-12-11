@@ -82,6 +82,22 @@ function ThumbButton({
 
 /** Feedback row for one completed assistant message (`messageId` = spec Message id). */
 export function Feedback({ messageId }: { messageId: string }) {
+  return <FeedbackRow messageId={messageId} send={omniFeedback} testId="omni-feedback" />;
+}
+
+/** The row itself, shared with the coach's answers (UI_SPEC §10.9). */
+export function FeedbackRow({
+  messageId,
+  send,
+  testId,
+  hint,
+}: {
+  messageId: string;
+  send: (id: string, rating: FeedbackRating, comment?: string) => Promise<unknown>;
+  testId: string;
+  /** Shown under the comment box, e.g. where the feedback goes. */
+  hint?: string;
+}) {
   const sent = useFeedbackStore((s) => s.sent[messageId]);
   const markSent = useFeedbackStore((s) => s.markSent);
   const commentId = useId();
@@ -96,7 +112,7 @@ export function Feedback({ messageId }: { messageId: string }) {
     setError(null);
     try {
       // A blank comment is left out (Rust drops it too).
-      await omniFeedback(messageId, rating, comment.trim() === "" ? undefined : comment);
+      await send(messageId, rating, comment.trim() === "" ? undefined : comment);
       markSent(messageId, rating);
     } catch (e) {
       setError(toAppError(e));
@@ -109,7 +125,7 @@ export function Feedback({ messageId }: { messageId: string }) {
   const locked = sent !== undefined || busy;
 
   return (
-    <div className="flex flex-col gap-2" data-testid="omni-feedback">
+    <div className="flex flex-col gap-2" data-testid={testId}>
       <div className="flex items-center gap-2">
         <span className="text-[12px] text-muted">{FEEDBACK_COPY.prompt}</span>
         {(["up", "down"] as const).map((r) => (
@@ -150,6 +166,7 @@ export function Feedback({ messageId }: { messageId: string }) {
             onChange={(e) => setComment(e.target.value)}
             className="resize-none rounded-sm border border-line bg-s1 px-3 py-2 text-[13px] leading-5 text-text"
           />
+          {hint && <p className="text-[12px] text-muted">{hint}</p>}
           <div className="flex items-center gap-2">
             <Button type="submit" variant="secondary" size="sm" disabled={busy}>
               {busy ? FEEDBACK_COPY.sending : FEEDBACK_COPY.send}

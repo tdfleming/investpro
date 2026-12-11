@@ -8,7 +8,7 @@ use std::time::Instant;
 use secrecy::SecretString;
 use tauri::State;
 
-use crate::error::AppError;
+use crate::error::{AppError, ErrorKind};
 use crate::omni::poller::OmniPoller;
 use crate::safety::dialog::ConfirmDialog;
 use crate::safety::live::LiveTrading;
@@ -28,14 +28,19 @@ pub async fn connect_account(
 ) -> Result<SessionState, AppError> {
     // A pasted key is a new session for Omni too: drop its polls and stored answers.
     state.omni.clear();
-    crate::session::connect_with_new_key(
+    let result = crate::session::connect_with_new_key(
         &state.session,
         &state.live,
         &state.previews,
         state.api.as_ref(),
         SecretString::from(key),
     )
-    .await
+    .await;
+    // The coach's conversations too. After the change, so a question asked while the key
+    // was being checked goes as well: the new key may open the same account, which the
+    // session emitter doesn't see as a change.
+    state.coach_answers.chats.clear();
+    result
 }
 
 #[tauri::command]
@@ -45,10 +50,14 @@ pub async fn set_key_file_passphrase(
 ) -> Result<SessionState, AppError> {
     let session = state.session.clone();
     let passphrase = SecretString::from(passphrase);
+    let coach_passphrase = passphrase.clone();
     // Argon2 with 64 MiB is CPU-heavy: keep it off the async runtime.
-    tokio::task::spawn_blocking(move || session.set_key_file_passphrase(passphrase))
+    let next = tokio::task::spawn_blocking(move || session.set_key_file_passphrase(passphrase))
         .await
-        .map_err(AppError::from)?
+        .map_err(AppError::from)??;
+    // Both key files keep one passphrase (OQ-7).
+    state.coach.use_passphrase(coach_passphrase).await;
+    Ok(next)
 }
 
 #[tauri::command]
@@ -56,14 +65,22 @@ pub async fn unlock_key_file(
     passphrase: String,
     state: State<'_, AppState>,
 ) -> Result<SessionState, AppError> {
-    state
+    let passphrase = SecretString::from(passphrase);
+    let result = state
         .session
-        .unlock(
-            state.api.as_ref(),
-            SecretString::from(passphrase),
-            Instant::now(),
-        )
-        .await
+        .unlock(state.api.as_ref(), passphrase.clone(), Instant::now())
+        .await;
+    // The same passphrase opens the coach's file (OQ-7), also when only loading the
+    // accounts failed. Not after a wrong one: that would allow twice as many guesses.
+    if !passphrase_refused(&result) {
+        state.coach.use_passphrase(passphrase).await;
+    }
+    result
+}
+
+/// Wrong passphrase (`validation`) or locked out (`blocked`).
+fn passphrase_refused(result: &Result<SessionState, AppError>) -> bool {
+    matches!(result, Err(e) if matches!(e.kind, ErrorKind::Validation | ErrorKind::Blocked))
 }
 
 #[tauri::command]
@@ -151,7 +168,6 @@ pub fn remember_account(settings: &SettingsService, account_id: i64) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ErrorKind;
     use crate::keystore::{KeyBackend, KeyStore};
     use crate::safety::dialog::fake::FakeDialog;
     use crate::safety::live::test_support as live_support;

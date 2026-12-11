@@ -81,7 +81,12 @@ impl HttpClient {
     ) -> Result<Self, AppError> {
         let base_url = Url::parse(base_url)
             .map_err(|e| AppError::bug(format_args!("invalid ClearStreet base URL: {e}")))?;
-        let http = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        // The mock build only talks to this machine: a proxy from the environment can't reach
+        // it, and would see the requests. The prod build keeps the user's proxy settings.
+        #[cfg(not(feature = "prod"))]
+        let builder = builder.no_proxy();
+        let http = builder
             .user_agent(concat!("InvestPro/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
             // S-12: no automatic resend of any kind. reqwest's default policy retries
@@ -505,6 +510,44 @@ mod tests {
                 .unwrap_or_default()
                 .starts_with("InvestPro/")
         );
+    }
+
+    /// A request to this machine must never go through a proxy from the environment: it would
+    /// see the key and the account data. The test runs itself again with the proxy variables set, since
+    /// they are read once per process.
+    #[cfg(not(feature = "prod"))]
+    #[tokio::test]
+    async fn a_local_base_url_ignores_the_proxy_settings() {
+        const CHILD: &str = "INVESTPRO_PROXY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let server = TestServer::start(vec![ok(json!([]))]).await;
+            client(&server)
+                .get_json("/v1/accounts", &[])
+                .await
+                .expect("direct");
+            return;
+        }
+        let proxy = TestServer::start(vec![Reply::status(502); 8]).await;
+        let url = proxy.base_url();
+        let child = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "clearstreet::client::tests::a_local_base_url_ignores_the_proxy_settings",
+                ])
+                .env(CHILD, "1")
+                .env("HTTP_PROXY", &url)
+                .env("http_proxy", &url)
+                .env("ALL_PROXY", &url)
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .output()
+                .expect("run")
+        });
+        let out = child.await.expect("joined");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        assert!(proxy.requests().is_empty(), "the proxy saw a request");
     }
 
     #[tokio::test]

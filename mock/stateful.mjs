@@ -3,13 +3,15 @@
 //
 // Listens on http://127.0.0.1:4011 by default and proxies unhandled paths to Prism on
 // http://127.0.0.1:4010. Order, execution and position-instruction routes live in
-// ./orders.mjs (task P3-01), Omni AI routes in ./omni.mjs (Phase 4); scenarios are switched with POST /__mock/scenario.
+// ./orders.mjs (task P3-01), Omni AI routes in ./omni.mjs (Phase 4), the fake
+// coach endpoint (/coach/*, docs/TESTING.md §7.2) in ./coach.mjs; scenarios are switched with POST /__mock/scenario.
 
 import http from "node:http";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { COACH_SCENARIOS, SLOW_HOLD_MS, createCoachRoutes, injectionNews } from "./coach.mjs";
 import { addExpiringOption } from "./expiring.mjs";
 import { createMarketsRoutes } from "./markets.mjs";
 import { OMNI_SCENARIOS, createOmniRoutes } from "./omni.mjs";
@@ -163,20 +165,31 @@ export const SCENARIO_VALUES = {
   rateLimit: [false, true],
   omni: OMNI_SCENARIOS,
   prices: PRICE_SCENARIOS,
+  coach: COACH_SCENARIOS,
 };
 
 function defaultScenario() {
-  return { submit: "ok", instruction: "ok", rateLimit: false, omni: "auto", prices: "static" };
+  return {
+    submit: "ok",
+    instruction: "ok",
+    rateLimit: false,
+    omni: "auto",
+    prices: "static",
+    coach: "ok",
+  };
 }
 
 /**
  * Builds the request handler and mutable mock state. Exposed for unit testing.
- * `holdMs` shortens the `timeout` scenarios in tests.
+ * `holdMs` shortens the `timeout` scenarios in tests; `coachSlowMs` / `coachDeltaMs` the
+ * coach's `slow` scenario and streaming pace.
  */
 export function createMockHandler({
   prismUrl = DEFAULT_PRISM_URL,
   proxy = proxyToPrism,
   holdMs = TIMEOUT_HOLD_MS,
+  coachSlowMs = SLOW_HOLD_MS,
+  coachDeltaMs = undefined,
 } = {}) {
   let state = createSeedState();
   // `/__mock/scenario` switches; they persist until changed or `/__mock/reset`.
@@ -212,6 +225,14 @@ export function createMockHandler({
 
   // Markets screen (P8-01): economic calendar and general headlines, ./markets.mjs.
   const marketsRoutes = createMarketsRoutes({ envelope, sendJson, sendApiError });
+
+  const coachRoutes = createCoachRoutes({
+    getScenario: () => scenario,
+    sendJson,
+    readJsonBody,
+    slowMs: coachSlowMs,
+    deltaMs: coachDeltaMs,
+  });
 
   async function handleScenario(req, res) {
     let body;
@@ -719,6 +740,13 @@ export function createMockHandler({
       return;
     }
 
+    const segs = pathname.split("/").filter(Boolean);
+    // The coach stands in for another company's API: its own key and errors, none of
+    // ClearStreet's.
+    if (coachRoutes.handle(method, segs, req, res)) {
+      return;
+    }
+
     // Auth / expired-key gate applies to every API request, including proxied ones.
     if (state.keyExpired) {
       sendApiError(res, 401, "API key expired or revoked (mock).");
@@ -733,7 +761,6 @@ export function createMockHandler({
       return;
     }
 
-    const segs = pathname.split("/").filter(Boolean);
     if (segs[0] === "v1" && segs[1] === "watchlists") {
       void handleWatchlists(method, segs, req, res);
       return;
@@ -748,6 +775,17 @@ export function createMockHandler({
     }
 
     if (orderRoutes.handle(method, segs, url, req, res, { parseAccountId, getListParam })) {
+      return;
+    }
+
+    const newsIds = getListParam(url.searchParams, "instrument_ids");
+    if (
+      scenario.coach === "injection" &&
+      method === "GET" &&
+      pathname === "/v1/news" &&
+      newsIds.length > 0
+    ) {
+      sendJson(res, 200, envelope(injectionNews(newsIds)));
       return;
     }
 

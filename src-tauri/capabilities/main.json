@@ -90,6 +90,7 @@
     "allow-learn-glossary",
     "allow-guided-broad-funds",
     "allow-guided-plan-order",
+    "allow-guided-instrument-fit",
     "allow-mode-get",
     "allow-mode-set-pro",
     "allow-mode-set-guided",
@@ -115,6 +116,20 @@
     "allow-paper-cancel-order",
     "allow-journal-list",
     "allow-journal-add",
-    "allow-journal-update"
+    "allow-journal-update",
+    "allow-coach-status",
+    "allow-coach-consent-text",
+    "allow-coach-consent-accept",
+    "allow-coach-opt-out",
+    "allow-coach-set-key",
+    "allow-coach-forget-key",
+    "allow-coach-get-settings",
+    "allow-coach-update-settings",
+    "allow-coach-usage",
+    "allow-coach-ask",
+    "allow-coach-cancel",
+    "allow-coach-explain-term",
+    "allow-coach-company-summary",
+    "allow-coach-feedback"
   ]
 }

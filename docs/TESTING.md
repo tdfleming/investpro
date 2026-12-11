@@ -265,7 +265,7 @@ example only lists `ANALYST_RATING`).
 
 ## 7. Novice redesign: Guided, Practice and coach tests (planned, N-phases)
 
-**Status: planned.** Rules under test: `SAFETY.md` §9. **No test, script or CI job may
+**Status: planned, except where a part says "As built".** Rules under test: `SAFETY.md` §9. **No test, script or CI job may
 ever reach `api.anthropic.com`** (same as ClearStreet). The only code that can is the
 manual real-model eval (§7.5), which never runs by default.
 
@@ -284,7 +284,7 @@ pub trait AnthropicApi: Send + Sync {
     async fn messages_stream(&self, body: serde_json::Value,
                              tx: tokio::sync::mpsc::Sender<StreamEvent>)
         -> Result<MessagesResponse, CoachError>;
-    /// POST /v1/messages/count_tokens → input_tokens.
+    /// POST /v1/messages/count_tokens → input_tokens (drops max_tokens and fallbacks).
     async fn count_tokens(&self, body: serde_json::Value) -> Result<u64, CoachError>;
     /// GET /v1/models?limit=1 with this key (C-1 validation). Never logs the key.
     async fn validate_key(&self, key: &secrecy::SecretString) -> Result<(), CoachError>;
@@ -322,8 +322,30 @@ timeout (`SCREENER_SEARCH_PATH`, `SCREENER_SEARCH_TIMEOUT`); the path is fixed. 
   tests use `ReadOnlyClient::new(Arc<FakeApi>)` and assert on the shared `FakeApi`'s
   recorded calls (`calls()`, `submits()`, `mutations()`), which catches any non-GET even
   where `FakeApi` would answer it.
-- Prompt-prefix test helper: `assert_prefix_stable(req_a, req_b)` compares the serialised
-  `tools` + `system` bytes (C-7 `c7_system_prompt_prefix_is_byte_stable`).
+- **As built (N4-01):** the trait above is `coach/api.rs`, the real client `coach/client.rs`,
+  the SSE parser and assembler `coach/sse.rs`. Bodies come from `MessagesRequest::body()`.
+  `StreamEvent` is `TextDelta(String)` or `ToolStart { name }`. `FakeAnthropic` has every
+  `Reply` listed above, runs the same `check_body` as the client, answers streams through
+  the real assembler, and panics when the script runs out; `validate_key` rejects the key
+  `bad`. The client tests use a local socket server. `coach_mock_smoke` (ignored) runs the
+  client against `pnpm mock:state`. `FakeAnthropic::requests()` counts every request, the
+  free ones included (N4-02). Log tests use `logging::test_support::capture`.
+- Prompt-prefix test helper (as built N4-03, `coach/run_tests.rs`):
+  `assert_prefix_stable(req_a, req_b)` compares the serialised `tools` + `system` bytes (C-7
+  `c7_system_prompt_prefix_is_byte_stable`).
+- **As built (N4-03):** `testing/fake_reads.rs` has `FakeReads`, a `ReadOnlyApi` that answers
+  the tools' reads from fixtures and panics on anything else, and `local_db()` with a plan,
+  practice account and journal. Its `SECRETS` (account number, holder, ids) must never be in
+  a request. `Reply::content` scripts raw content blocks. The run tests use a real
+  `CoachGate` over `FakeAnthropic`. `prompt_version_pins_the_prompts_and_tools` fails when
+  a prompt or tool definition changes: raise `PROMPT_VERSION`, then update the hash.
+  `coach_run_mock_smoke` (ignored) does a whole run against `pnpm mock:state`.
+- **As built (N4-04, N4-05):** `testing/coach_app.rs` has `CoachApp`, the answer commands over
+  a real session, mode service, gate and database, wired like `lib.rs`; `outcome(id)` also
+  checks that there is exactly one final event. `Held` is a `FakeAnthropic` that waits until
+  released, for anything that must happen while a request runs. `FakeApi::with_sector` serves
+  `fundamentals`. `coach_ask_mock_smoke` (ignored) streams `coach_ask` against
+  `pnpm mock:state`. Run all three smokes with `cargo test -- --ignored coach_`.
 - `cache_read_input_tokens` check: a FakeAnthropic test sends two requests with the same
   prefix and asserts the spend calculation uses the cache-read price for the scripted
   cache tokens; the manual eval (§7.5) prints real `usage.cache_read_input_tokens` to
@@ -353,6 +375,19 @@ dependencies). The **mock build's coach base URL is `http://localhost:4011/coach
   (C-8 replacement).
 - `mock/coach.test.mjs` (`node --test mock/`) covers each scenario's shape.
 - Add the endpoints to `mock/README.md` with `curl` examples.
+
+As built (N4-01), with these details:
+- The route marker is a line `route: <name>` in the system prompt (N4-03's prompts must
+  include it); without one the answer is `ask`'s. Tokens use the first `{{fig:<id>}}` and
+  `[[c:<id>]]` written in the request's `messages`.
+- `/coach/*` ignores the ClearStreet key, `expire-key` and `rateLimit`. It also answers 400
+  to what C-2 forbids (sampling, `thinking`, `inference_geo`, forced `tool_choice`, prefill,
+  `fallbacks` on Haiku or without the beta header).
+- `injection`: the coach asks for `get_news`; while the scenario is on, `GET
+  /v1/news?instrument_ids=…` returns the hostile article; then it asks for the unlisted tool
+  `place_order`, then answers. `fallback` without `fallbacks` in the request is a refusal.
+- The JSON of the structured routes is provisional until N5 fixes their schemas, except
+  `company_summary` (N4-05).
 
 ### 7.3 Practice (paper) tests
 
@@ -482,7 +517,9 @@ the total cost. The user reads the advice-language results before any build is s
 ### 7.6 Frontend tests (planned)
 
 - `RichText`: every supported construct; links, images, HTML and code fences render as
-  literal text; unknown `{{fig}}` / `[[c]]` render nothing.
+  literal text; unknown `{{fig}}` / `[[c]]` render nothing. As built (N4-04):
+  `src/components/RichText.test.tsx`, plus hostile input (200,000-character lines, unclosed
+  and nested markers), every prefix of an answer, and streaming.
 - Advice-language lint (`src/lib/adviceLint.test.ts`): scans Guided UI string modules,
   lesson files and the coach prompt files (read from `src-tauri/resources/`) for the
   UI_SPEC §10.13 banned list.
@@ -490,4 +527,5 @@ the total cost. The user reads the advice-language results before any build is s
   `money == 'practice'`; absent in real; the live toggle hidden in practice.
 - Trade stepper: Next disabled while blocked; cool-off countdown from `coolOffUntil`;
   every step reachable by keyboard.
-- Contrast rows for `--practice*` / `--coach*` (UI_SPEC §10.1) in `contrast.test.ts`.
+- Contrast rows for `--practice*` / `--coach*` (UI_SPEC §10.1) in `contrast.test.ts` (as
+  built, N2-03 / N4-04).

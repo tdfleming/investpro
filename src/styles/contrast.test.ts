@@ -130,6 +130,19 @@ const PAIRS: Pair[] = [
   { fg: "practice-line", bg: "bg", level: "ui", where: "practice frame / borders" },
   { fg: "practice-line", bg: "s1", level: "ui", where: "practice frame / borders" },
   { fg: "focus", bg: "practice-soft", level: "ui", where: "focus ring" },
+  // Coach (UI_SPEC §10.1): dock accents, coach and proposal cards.
+  ...["bg", "s1", "coach-soft"].map((bg) => ({
+    fg: "coach",
+    bg,
+    level: "text" as const,
+    where: "coach accents and icons",
+  })),
+  { fg: "coach-text", bg: "coach-soft", level: "text", where: "coach card body" },
+  { fg: "text", bg: "coach-soft", level: "text", where: "coach card title" },
+  { fg: "muted", bg: "coach-soft", level: "text", where: "coach card meta" },
+  { fg: "coach-line", bg: "bg", level: "ui", where: "coach card borders" },
+  { fg: "coach-line", bg: "s1", level: "ui", where: "coach card borders" },
+  { fg: "focus", bg: "coach-soft", level: "ui", where: "focus ring" },
   // Non-text: input/control edges. Inputs are `--bg` with a `--line` border on `--s1` cards.
   { fg: "line", bg: "bg", level: "ui", where: "TextInput/Select/NumberInput border" },
   { fg: "line", bg: "s1", level: "ui", where: "TextInput/Select/NumberInput border" },
@@ -185,7 +198,7 @@ describe("token contrast (WCAG AA)", () => {
   }
 });
 
-describe("practice token ratios match UI_SPEC §10.1", () => {
+describe("practice and coach token ratios match UI_SPEC §10.1", () => {
   const t = parseTokens(tokensCss);
   it.each<[string, string, number]>([
     ["practice", "bg", 8.48],
@@ -197,6 +210,14 @@ describe("practice token ratios match UI_SPEC §10.1", () => {
     ["muted", "practice-soft", 6.25],
     ["practice-line", "bg", 3.29],
     ["practice-line", "s1", 3.08],
+    ["coach", "bg", 9.58],
+    ["coach", "s1", 8.98],
+    ["coach", "coach-soft", 8.04],
+    ["coach-text", "coach-soft", 12.54],
+    ["text", "coach-soft", 13.56],
+    ["muted", "coach-soft", 6.13],
+    ["coach-line", "bg", 3.8],
+    ["coach-line", "s1", 3.57],
   ])("%s on %s ≈ %s", (fg, bg, ratio) => {
     expect(contrast(t[fg], t[bg])).toBeCloseTo(ratio, 1);
   });

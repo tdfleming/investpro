@@ -3,7 +3,9 @@
 One SQLite file, owned by the Rust core (`src-tauri/src/db.rs`, crate `rusqlite` with the
 `bundled` feature). The webview never touches it.
 
-- Path: `<app_data_dir>/investpro.sqlite3` (`app.path().app_data_dir()`), created with
+- Path: `<app_data_dir>/investpro.sqlite3` in the `prod` build and
+  `<app_data_dir>/investpro-mock.sqlite3` in the mock build (`config::DB_FILE`, decided
+  2026-12-10: mock data must never show in the live app) (`app.path().app_data_dir()`), created with
   `0600` permissions on Unix.
 - Open once at startup; wrap in `Arc<Mutex<Connection>>` (low traffic; no pool needed).
   Run DB work in `tokio::task::spawn_blocking`.
@@ -146,7 +148,7 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
 
 ## Novice redesign migrations (N-phases)
 
-**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006`–`0007` planned.** Each file
+**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006` as built (N4-02, `user_version` = 6); `0007` planned.** Each file
 lands with the phase in brackets (`TASKS.md` § Novice redesign). Numbering continues from
 `0002`; `PRAGMA user_version` follows the file number as today. Same rules: TEXT
 timestamps (RFC 3339 UTC), TEXT decimal strings for money/quantity/percent, INTEGER 0/1
@@ -373,6 +375,10 @@ request) with outcome `submitted`, then updated from the submit result / reconci
 (`filled` once an execution for the client id is seen). `journal_update` may change only
 `note` and `outcome_note`. Never deleted (a paper reset keeps practice entries).
 
+A free note (kind `note`) has `account_id` NULL with real money too, so free notes are shared
+between the user's real accounts, on the Journal screen and in what the coach can read
+(SAFETY.md §9.4). Trade entries belong to their account.
+
 As built (N3-04; SQL in `db.rs`, typed view and services in `src-tauri/src/guided/journal.rs`):
 - **Added column `broker_order_ids`** (not in the plan above): executions carry
   ClearStreet's order id, not our client id, so fills are matched on the ids learned from
@@ -450,6 +456,29 @@ CREATE INDEX idx_coach_usage_month ON coach_usage(month);
 New `kv` keys: `coach_consent` (`{"version":1,"acceptedAt":"…"}` or `{"optedOut":true}`),
 `coach_settings` (`CoachSettings` JSON). The key itself: keychain only (C-1). No prompt
 or answer text is logged; `coach_usage` holds counts and cost only.
+
+As built (N4-02):
+- A `coach_usage` row is written before its request, with the worst-case cost, 0 tokens, the
+  requested model and `stop_reason` `reserved`, then settled (SAFETY.md §9.4). A request that
+  wasn't billed leaves no row.
+- `stop_reason` is the API's (`end_turn`, `refusal`, …), or ours when the usage isn't known
+  and `cost_usd` stays the worst case: `cancelled`, `timeout`, `connection_lost`,
+  `interrupted`, `stream_error`, `bad_response`, `no_usage`, or `unsettled` (dropped, or the
+  app stopped: `reserved` rows become this at startup). `none`: usage but no stop reason.
+- Token counts are totals over `usage.iterations`. `request_id` stays NULL for now (the
+  client doesn't return the header).
+- `coach_cache` (as built, N4-03; `coach/cache.rs`): `as_of_date` is left out of the key of
+  an answer that isn't about a day (`explain_term`, kept 30 days); the column then holds the
+  New York day it was written. For all other answers except `company_summary`, `input_hash`
+  also covers the kind of money, the account and the accepted plan version, so an answer is
+  never served for another one. `explain_term` and `company_summary` hold nothing about the
+  user, so one row serves every account and kind of money. `feedback` is not part of the answer: replacing a row clears it. A row that
+  can't be parsed counts as missing.
+- `coach_cache` feedback (as built, N4-04): a stored answer is rated in its own row, found by
+  the `answerId` in `answer_json`. An `ask` answer isn't stored, so its rating gets a row of
+  its own: `cache_key` `feedback:<answerId>`, empty `input_hash`, `answer_json`
+  `{"answerId": …}` without any text, kept 30 days. No request has such a key.
+- Migration test `migration_6_keeps_v5_rows_and_adds_the_coach_tables`.
 
 ### `0007_lessons.sql` (N6)
 
@@ -543,4 +572,8 @@ pub fn upsert_daily_closes(db: &Db, rows: &[DailyClose]) -> Result<usize, AppErr
 pub fn get_daily_closes(db: &Db, instrument_id: &str, from: NaiveDate,
                         to: NaiveDate) -> Result<Vec<DailyClose>, AppError>; // inclusive, oldest first
 pub fn prune_daily_closes(db: &Db, today: NaiveDate) -> Result<usize, AppError>;
+
+// 0006 (N4-03). CacheRow is in coach/cache.rs.
+pub fn get_coach_answer(db: &Db, cache_key: &str, now: DateTime<Utc>) -> Result<Option<CacheRow>, AppError>; // None once expired
+pub fn put_coach_answer(db: &Db, row: &CacheRow) -> Result<(), AppError>; // replaces, clears feedback
 ```

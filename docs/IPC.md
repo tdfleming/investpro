@@ -1050,6 +1050,38 @@ are stored sorted.
 |---|---|---|---|
 | `guided_plan_order` | `req: GuidedOrderRequest` | `GuidedOrderPlan` | Guided mode only (else `blocked`). Fresh snapshot + instrument + positions + balances (paper in practice). Converts dollars → quantity and the protected limit (SAFETY.md §9.2), runs `guided::rules::check` and `guided::facts`. Sends nothing; previews nothing. |
 | `guided_broad_funds` | — | `{ symbol: string; instrumentId: string \| null; name: string; whatItIs: string }[]` | The shipped broad-fund list (static), ids resolved once per session. |
+| `guided_instrument_fit` | `instrumentId: string` | `InstrumentFit` | Added 2026-12-10 (user decision) for the "How it fits your plan" card (UI_SPEC §10.5). Guided mode only (else `blocked`). Read-only, no AI: current money's holdings and the accepted plan. Creates no plan, draft or order. |
+
+```ts
+type InstrumentFit = {
+  money: Money;
+  instrumentId: string;
+  symbol: string;
+  owned: { value: string; weightPct: string | null } | null;  // null = you don't own any
+  exampleAmount: string;        // "1000.00", the example purchase
+  weightAfterPct: string | null; // with the example added; null = portfolio value unknown
+  limitPct: string | null;      // null = no single-position limit applies (broad funds, N-5)
+  overLimit: boolean;           // weightAfterPct > limitPct, decided in Rust on unrounded values
+  sector: string | null;        // null = unknown, or a fund
+  sameSectorCount: number | null; // OTHER held companies in that sector; null = can't tell
+  asOf: string;
+};
+```
+Percents have at most one decimal ("14.2", "10"). Holdings that can't be read are an error, never "you don't own any".
+A holding whose sector can't be read makes `sameSectorCount` `null`, not a lower count.
+
+**As built (N4-05):** `commands/guided.rs` `instrument_fit`, with the holdings, limits and
+weight maths of `guided_plan_order`.
+- `blocked`: "How it fits your plan is only available in Guided mode."; "Your mode or account
+  changed. Try again." (during the reads; the result is dropped); "Create a practice account
+  first."; "Options are view-only in Guided mode." / "Guided mode trades stocks and funds
+  only."; "No live price for {SYM} right now." (a held practice position). A bad id →
+  `validation`; real money without an account → `not_connected`.
+- Percents are written like those of `guided_plan_order`: at most one decimal, "10" for 10.0.
+- Sectors: one `fundamentals` read per held company, 4 at a time, 10 s in all, remembered for
+  24 hours. More than 30 other companies → `sameSectorCount` `null` without reading them. The
+  API doesn't say what is a fund: one that isn't on the broad-fund list counts as a company,
+  and usually has no sector, which makes the count `null`.
 
 **As built (N1-05):** `guided_broad_funds` (TS `guidedBroadFunds()`, type `BroadFund`) works
 in both modes. The list is `src-tauri/resources/broad_funds.json`, embedded at build time
@@ -1283,16 +1315,20 @@ type Figure = { value: string; format: 'money' | 'signedMoney' | 'price' | 'qty'
 type CitationSource = 'positions' | 'balances' | 'plan' | 'profile' | 'quote' | 'fundamentals'
   | 'news' | 'transcript' | 'analysts' | 'events' | 'journal' | 'lesson' | 'glossary' | 'portfolio_history' | 'paper';
 type Citation = { id: string; source: CitationSource; label: string; asOf: string;
-  instrumentId?: string; newsUrl?: string /* plain text only, never a link */ };
+  instrumentId?: string; newsUrl?: string /* plain text only, never a link */;
+  // News: `label` is the publisher; the article's own headline is only for the source details.
+  headline?: string };
 type CoachAnswer = {
   answerId: string;           // uuid v7
   route: CoachRoute;
   model: CoachModel;          // requested
-  servedBy: string;           // response.model (differs after a fallback)
+  servedBy: string;           // `model`, or response.model after a fallback
   text: string;               // restricted markdown (UI_SPEC §10.12) with {{fig:id}} and [[c:id]] tokens
   figures: Record<string, Figure>;
   citations: Citation[];
-  unverified: { start: number; end: number }[]; // spans in `text` (C-5)
+  // Spans in `text` (C-5), in UTF-16 code units (JavaScript string indexes): Rust must
+  // convert from byte offsets, or non-ASCII text is underlined in the wrong place.
+  unverified: { start: number; end: number }[];
   removedSentences: number;   // C-8 replacements
   asOf: string;
   cached: boolean;
@@ -1313,7 +1349,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 |---|---|---|---|---|---|
 | `explain_term` | low | text | no | 2,000 | glossary, lesson |
 | `ask` | medium | text | yes | 16,000 | all read tools |
-| `company_summary` | medium | JSON schema (sections) | no | 8,000 | instrument, fundamentals, news, events, analysts, transcript excerpt, plan, holdings |
+| `company_summary` | medium | JSON schema (sections) | no | 8,000 | instrument, fundamentals, news, events, analysts, transcript excerpt (no plan or holdings: the card is about the company only) |
 | `pretrade_review` | medium | JSON schema (one note per fact + summary) | no | 4,000 | none (facts in the prompt) |
 | `daily_brief` | medium | text | yes | 16,000 | holdings, news, events, plan health |
 | `monthly_review` | high | text | yes | 32,000 | journal, holdings, portfolio history, plan |
@@ -1338,7 +1374,7 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_ask` | `req: { conversationId?: string; text: string; context: CoachScreenContext }` | `{ requestId: string; conversationId: string }` | Text 1–4,000 chars, sent as typed. Streams `coach-response`. Conversation kept in memory only (OQ-10), cleared on account switch, session change, mode change and opt-out. |
 | `coach_cancel` | `requestId: string` | `void` | Drops the stream; the partial answer is not cached; tokens already used are still counted. |
 | `coach_explain_term` | `termId: string, context?: CoachScreenContext` | `CoachAnswer` | Cached by (term, prompt version, model) for 30 days. The static glossary definition shows first; this is the "Ask the coach about this" follow-up. |
-| `coach_company_summary` | `instrumentId: string, refresh?: boolean` | `CoachAnswer` | Cached per instrument per New York day. |
+| `coach_company_summary` | `instrumentId: string, refresh?: boolean` | `CoachAnswer` | Cached per instrument per New York day, the same for every account and kind of money. Streamed inside Rust (a long answer may take over 60 s), but nothing partial reaches the UI. |
 | `coach_pretrade_review` | `guidedPlanId: string` | `PretradeReview` | `facts` always (Rust); `answer` only when the coach is enabled; a coach failure fills `coachError` and never blocks the trade flow. |
 | `coach_daily_brief` | `refresh?: boolean` | `{ cached: CoachAnswer } \| { requestId: string }` | Cached per New York day (OQ-9: on demand). |
 | `coach_monthly_review` | `month: string` | `{ cached: CoachAnswer } \| { requestId: string }` | `month` = "YYYY-MM", a finished month only. |
@@ -1350,6 +1386,61 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_proposal_to_drafts` | `proposalId: string` | `{ drafts: OrderDraft[]; notAdded: { symbol: string; message: string }[] }` | N-10 / C-4. Proposals live in memory 30 min, dropped on mode/money/account/session change (then `validation` "This suggestion has expired. Ask the coach again."). |
 | `coach_feedback` | `answerId: string, rating: 'up' \| 'down', comment?: string` | `void` | Stored locally only (`coach_cache.feedback`); never sent anywhere. |
 
+**As built (N4-02):** `coach_status`, `coach_consent_text`, `coach_consent_accept`,
+`coach_opt_out`, `coach_set_key`, `coach_forget_key`, `coach_get_settings`,
+`coach_update_settings` and `coach_usage`. Details:
+- `spent` is rounded up to a cent and leaves out requests still running; `capReached` is
+  `spent >= cap`. A request whose worst case doesn't fit is refused before that (SAFETY §9.4).
+- `coach_consent_text`: `detail` is `""` for a row without one.
+- `coach_set_key`: before consent → `blocked` "Review what the coach sends and accept it
+  first."; empty → `validation` `details.key` "Paste your Anthropic API key."; no connection →
+  `network` "Couldn't reach Anthropic. Check your connection and try again."; Linux without
+  `passphrase` → `validation` `details.passphrase`; a passphrase that doesn't open the
+  ClearStreet key file → the errors of `unlock_key_file`; opt-out or key removal meanwhile →
+  `cancelled_by_user`. The previous key stays on every error.
+- `keySet` is `false` while the Linux key file is locked. `unlock_key_file` and
+  `set_key_file_passphrase` also open or re-save the coach's file.
+- `coach_update_settings`: `routes` may hold only some routes; the others don't change. A cap
+  outside the bounds → `validation` `details.monthlyCap`.
+- `coach_usage`: a bad `month` → `validation` `details.month` "Use a month like 2026-12.".
+- `coach_opt_out` and `coach_forget_key` can fail to save or delete. The coach is then off for
+  this run all the same, and the error is UI_SPEC §10.10's text: read `coach_status` again
+  after an error.
+- Any coach request while the coach is off → `blocked` "The coach is off. Turn it on in
+  Settings."; over the cap → `blocked` with C-10's text.
+
+**As built (N4-04, N4-05), Rust:** `coach_ask`, `coach_cancel`, `coach_explain_term`,
+`coach_company_summary`, `coach_feedback` (`coach/{service,chat}.rs`, `coach/routes/`).
+- The three answer commands check in this order: coach on (else `blocked`, also when the
+  answer is stored; a stored answer is fine at the cap), input (`validation` with
+  `details.text`, `details.termId` or `details.instrumentId`), ClearStreet connected (else
+  `not_connected`: without the account names the app can't keep them out of a request).
+- `coach_ask` returns those as command errors. Everything later, the cap included, is the
+  final event. The request starts 200 ms after the command has its ids, so events don't
+  arrive first; still, listen once for the whole app rather than after the reply.
+- Events of one request: any number of `streaming` and `tool`, then exactly one of `done`
+  (with `answer`), `refused` or `error` (with `error`), `cancelled` (neither). Nothing
+  follows it. `answer` replaces the streamed text.
+- A `conversationId` the app doesn't have (cleared, or pushed out: 10 are kept) starts a new
+  conversation; the reply has its new id, so always take the id from the reply. The last 10
+  turns are sent. Only a `done` answer becomes a turn. A second question while the first is
+  running → `blocked` "The coach is still answering. Wait, or press Stop.".
+- Account switch, any session state other than connected, a pasted key, any mode or money
+  change, opt-out and removing the coach key drop all conversations and end running requests:
+  `cancelled` for `coach_ask`, the error `cancelled_by_user` for the other two.
+- `coach_cancel` with an unknown or finished id does nothing.
+- An answer over the size limits (SAFETY §9.4) → `api` "The coach's answer was too long to show.
+  Try a shorter question.".
+- `coach_explain_term`: `context` is accepted but not sent, because the stored answer is
+  shared by every screen.
+- `coach_company_summary`: `text` has the five `### ` sections of UI_SPEC §10.5, with titles
+  from Rust. Unusable JSON from the model → `internal` "Coach unavailable. Try again in a
+  moment.", nothing stored. No tool gives data about similar companies, so the last section
+  often says that it can't compare.
+- `coach_feedback` works while the coach is off; rating again replaces. An answer the app no
+  longer knows → `validation` `details.answerId`; a comment over 1,000 characters →
+  `details.comment`. `ask` answers can be rated until the conversations are cleared.
+
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
 `get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,
 `get_instrument`, `search_instruments`, `get_fundamentals`, `get_news`, `get_events`,
@@ -1357,6 +1448,35 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 `run_screener`, `get_journal`, `get_portfolio_history`, `get_daily_closes`, `get_lesson`,
 `get_glossary_term`, `get_broad_funds`. Each returns a citation id and an `as_of`.
 In practice mode, `get_holdings`/`get_balances_summary` read the paper account.
+
+As built (N4-03); a route gets only the tools in its row of the route table:
+
+| Tool | Sent to Claude | `toolLabel` |
+|---|---|---|
+| `get_plan` | real or practice, version, accepted date, review period, won't-do list, target mix, limits, plan health with reasons and current mix, title and summary | your plan |
+| `get_profile_summary` | goals, time frame, experience, reaction to a drop, emergency fund, debt, risk score | your About you answers |
+| `get_holdings` | portfolio value; up to 60 holdings: symbol, instrument id, kind, shares, value, average cost, share of the portfolio, change since the last close, fund name | your holdings |
+| `get_balances_summary` | portfolio value, cash, cash share | your cash |
+| `get_quote` | symbol, name, price, previous close, day's high and low, change | the price |
+| `get_instrument` | id, symbol, name, type, broad-fund flag, tradable, fractional, country | the company |
+| `search_instruments` | up to 10: id, symbol, name, type, broad-fund flag | that name |
+| `get_fundamentals` | sector, industry, list date, market value, EPS, P/E, beta, dividend yield, 52-week range, description | company facts |
+| `get_news` | up to 8 articles: headline, publisher, text, date, symbol (not the link) | recent news |
+| `get_events` | earnings, dividends, splits | company events |
+| `get_analyst_consensus` | rating, counts, price targets | analyst ratings |
+| `get_transcript_excerpt` | up to 8,000 characters of the latest call | the earnings call |
+| `get_screener_catalog` | fields, periods, operators | the search fields |
+| `run_screener` | up to 20 matches | matching companies |
+| `get_journal` | up to 20 entries: date, symbol, bought/sold/note, reason, outcome, the user's notes | your journal |
+| `get_portfolio_history` | real money only: up to 12 end-of-day values | your portfolio history |
+| `get_daily_closes` | up to 12 closes and the change | past prices |
+| `get_lesson` | "no lessons yet" until N6 | the lesson |
+| `get_glossary_term` | the app's definition | the glossary |
+| `get_broad_funds` | the broad-fund list | broad funds |
+
+Every request also has the New York date and weekday, real or practice (not for `explain_term`
+and `company_summary`), the screen and its instrument, term or lesson id, the question as typed and up to 10 earlier turns.
+Broad funds and screener results are cited with source `fundamentals`.
 
 ### `commands/learn.rs` (N1 glossary, N6 lessons)
 | Command | Args | Returns | Notes |
@@ -1397,7 +1517,7 @@ never the reverse.
 | `mode-changed` | `ModeState` | `mode.rs` after any change (as built N1-03; main window only) | Swap navigation (Guided/Pro), reset Guided stores, route to `/today` (Guided) or `/portfolio` (Pro). As built N1-07: `useModeSync` in `src/features/shell/modeStore.ts`. |
 | `plan-health` | `PlanHealth` | portfolio poller (real) or paper engine (practice), only when `status` or `reasons` changed; also after `plan_accept`, and after every committed mode change (after `mode-changed`; payload `money` is the new money; as built N1 integration) | `setQueryData(['plan','health'])`. As built N1-09: `usePlanHealthUpdates` in `src/lib/events.ts` (mounted in the Shell; key `planHealthKey`), which drops a payload whose `money` isn't the mode store's current money (review fix L2; the poll path also re-checks money and account in Rust before it emits, and runs one at a time), which also invalidates `['plan','health']` on `mode-changed`; Today refetches `plan_health` once a minute for fresh figures. |
 | `paper-update` | `{ at: string; account: PaperAccount; positions: PaperPosition[]; openOrders: PaperOrder[]; recentFills: PaperFill[] }` | paper engine (submit, fill on a quote poll, cancel, DAY expiry, reset) | Update `['paper', …]` queries; announce fills in the live region ("Practice order filled: …"). As built N2-02: main window only; `recentFills` newest first, up to 20; the paper engine also emits `plan-health` (practice) after a fill or reset that changed it. TS: `usePaperUpdates` in `src/lib/events.ts` (keys `paperKeys`), mounted in the Shell (N2-03): also invalidates `['plan','health']` (the mix moves with every fill even when `plan-health` is not emitted) and announces each fill it has not seen that is within 60 s of `at` ("Practice order filled: Bought 4 AAPL at 210.14."), only while the current money is `practice` (with real money the caches still refresh, and those fills count as seen so they are not announced later). |
-| `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
+| `coach-response` | `{ requestId: string; conversationId?: string; route: CoachRoute; status: 'streaming' \| 'tool' \| 'done' \| 'refused' \| 'error' \| 'cancelled'; textDelta?: string; toolLabel?: string; answer?: CoachAnswer; proposals?: CoachProposal[]; error?: AppError }` | coach engine, for streamed routes (`ask`, `daily_brief`, `monthly_review`) | Append `textDelta` (as built N4-03: whole sentences that passed the C-5/C-8 processing, with figures written out; shown as plain text while streaming; re-rendered from `answer` when `done`); `tool` shows "Looking up {toolLabel}…"; final statuses stop the indicator and invalidate `['coach','status']` (spend meter). |
 
 ---
 

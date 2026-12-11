@@ -8,6 +8,9 @@
 //! re-plans as the user types, the plan path keeps the last 30 days of executions (per
 //! account) and an instrument's events for [`READ_CACHE_SECONDS`]; `preview_batch` never
 //! uses this cache. N3-04: a stored plan is the journal entry's source ([`TradeSeed`]).
+//!
+//! N4-05: `guided_instrument_fit`, the "How it fits your plan" card: the same holdings,
+//! limits and weight maths, with nothing stored.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,7 +26,7 @@ use crate::checked;
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{
     AccountSubtype, Execution, Instrument, MarketDataSnapshot, MarketHoursDetail, Order, OrderType,
-    Position, PositionType, Side, TimeInForce,
+    Position, PositionType, SecurityType, Side, TimeInForce,
 };
 use crate::clearstreet::pagination::fetch_all;
 use crate::clearstreet::read_only::ReadOnlyClient;
@@ -44,6 +47,7 @@ use crate::history::TradingCalendar;
 use crate::learn::{BroadFundEntry, BroadFunds};
 use crate::mode::{Mode, Money};
 use crate::orders::draft::{DraftSource, OrderDraft, StrategyKind, parse_decimal, present};
+use crate::orders::validate::looks_like_osi;
 use crate::paper::engine::{paper_open_order_facts, practice_portfolio};
 use crate::paper::ledger::{self, PaperOrderType, PaperSide};
 use crate::pollers::orders::fetch_open_orders;
@@ -196,6 +200,8 @@ struct ReadCache {
     executions: HashMap<i64, (DateTime<Utc>, Vec<Execution>)>,
     /// By instrument id: its earnings dates.
     events: HashMap<String, (DateTime<Utc>, Vec<NaiveDate>)>,
+    /// By instrument id: its sector, `None` when ClearStreet has none ([`SECTOR_HOURS`]).
+    sectors: HashMap<String, (DateTime<Utc>, Option<String>)>,
 }
 
 fn fresh_enough(at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
@@ -976,7 +982,7 @@ async fn practice(
                 .map(|p| Position {
                     account_id: 0,
                     instrument_id: p.instrument_id,
-                    instrument_type: crate::clearstreet::models::SecurityType::CommonStock,
+                    instrument_type: SecurityType::CommonStock,
                     symbol: p.symbol,
                     position_type: PositionType::Long,
                     quantity: p.quantity,
@@ -1195,6 +1201,329 @@ pub async fn guided_plan_order(
     )
     .await
 }
+
+// ---------------------------------------------------------------------------------------
+// guided_instrument_fit (N4-05)
+// ---------------------------------------------------------------------------------------
+
+/// `blocked` outside Guided mode.
+pub const FIT_GUIDED_ONLY_MESSAGE: &str = "How it fits your plan is only available in Guided mode.";
+/// `blocked` when the mode, the money or the account changed during the reads.
+pub const FIT_CHANGED_MESSAGE: &str = "Your mode or account changed. Try again.";
+/// The example purchase.
+const FIT_EXAMPLE: Decimal = dec!(1000.00);
+/// Other held companies whose sector is looked up (one read each); with more the count is
+/// unknown.
+const MAX_SECTOR_COMPANIES: usize = 30;
+const SECTOR_READS_AT_ONCE: usize = 4;
+/// All sector reads of one call together.
+const SECTOR_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a sector is remembered; a company rarely changes it.
+const SECTOR_HOURS: i64 = 24;
+const MAX_CACHED_SECTORS: usize = 500;
+
+/// IPC.md `InstrumentFit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstrumentFit {
+    pub money: Money,
+    pub instrument_id: String,
+    pub symbol: String,
+    /// `null`: no shares owned. A short or option position isn't owned shares.
+    pub owned: Option<OwnedShares>,
+    pub example_amount: String,
+    pub weight_after_pct: Option<String>,
+    pub limit_pct: Option<String>,
+    pub over_limit: bool,
+    pub sector: Option<String>,
+    pub same_sector_count: Option<u32>,
+    pub as_of: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedShares {
+    pub value: String,
+    pub weight_pct: Option<String>,
+}
+
+/// Whose holdings a fit is about. It must be the same before and after the reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FitBasis {
+    pub mode: Mode,
+    pub money: Money,
+    /// Changes with every mode or money change, also there and back.
+    pub epoch: u64,
+    pub account_id: Option<i64>,
+}
+
+/// What [`instrument_fit`] needs from the app.
+pub struct FitDeps<'a> {
+    pub api: Arc<dyn ClearStreetApi>,
+    pub db: &'a Arc<Db>,
+    pub broad_funds: &'a BroadFunds,
+    pub planner: &'a GuidedPlanner,
+    pub basis: &'a (dyn Fn() -> FitBasis + Send + Sync),
+    pub now: DateTime<Utc>,
+}
+
+impl GuidedPlanner {
+    fn cached_sector(&self, id: &str, now: DateTime<Utc>) -> Option<Option<String>> {
+        let reads = self.reads();
+        let (at, sector) = reads.sectors.get(id)?;
+        (now >= *at && now - *at < Duration::hours(SECTOR_HOURS)).then(|| sector.clone())
+    }
+
+    fn store_sector(&self, id: String, sector: Option<String>, now: DateTime<Utc>) {
+        let mut reads = self.reads();
+        let keep = |at: DateTime<Utc>| now >= at && now - at < Duration::hours(SECTOR_HOURS);
+        reads.sectors.retain(|_, (at, _)| keep(*at));
+        if reads.sectors.len() >= MAX_CACHED_SECTORS {
+            reads.sectors.clear();
+        }
+        reads.sectors.insert(id, (now, sector));
+    }
+
+    /// The sector of each instrument (fundamentals, `GET`), a few at a time. `None`: it has
+    /// no sector. An id missing from the result couldn't be read in time (logged).
+    async fn sectors(
+        &self,
+        api: &Arc<dyn ClearStreetApi>,
+        ids: &[String],
+        now: DateTime<Utc>,
+    ) -> HashMap<String, Option<String>> {
+        let mut found = HashMap::new();
+        let mut missing = Vec::new();
+        for id in ids {
+            match self.cached_sector(id, now) {
+                Some(sector) => {
+                    found.insert(id.clone(), sector);
+                }
+                None => missing.push(id.clone()),
+            }
+        }
+        let mut missing = missing.into_iter();
+        let mut running = tokio::task::JoinSet::new();
+        let mut start = |running: &mut tokio::task::JoinSet<_>| {
+            if let Some(id) = missing.next() {
+                let api = api.clone();
+                running.spawn(async move {
+                    let read = fetch_research(api.as_ref(), &id, "fundamentals", None).await;
+                    (id, read)
+                });
+            }
+        };
+        for _ in 0..SECTOR_READS_AT_ONCE {
+            start(&mut running);
+        }
+        let read_all = async {
+            while let Some(done) = running.join_next().await {
+                match done {
+                    Ok((id, Ok(read))) => {
+                        let sector = match read {
+                            Research::Fundamentals(Some(f)) => f.sector,
+                            _ => None,
+                        };
+                        let sector = sector
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty());
+                        self.store_sector(id.clone(), sector.clone(), now);
+                        found.insert(id, sector);
+                    }
+                    Ok((_, Err(e))) => log_soft("sector", &e),
+                    Err(e) => tracing::warn!(error = %e, "guided fit: a sector read failed"),
+                }
+                start(&mut running);
+            }
+        };
+        if tokio::time::timeout(SECTOR_DEADLINE, read_all)
+            .await
+            .is_err()
+        {
+            tracing::warn!("guided fit: the sector reads took too long");
+        }
+        found
+    }
+}
+
+/// `guided_instrument_fit`: how this instrument sits next to the current money's holdings
+/// and the accepted plan. Reads only (`GET`); stores no plan, draft or order. The weights
+/// and the limit come from the same reads and maths as [`plan_order`]. The example is paid
+/// with the account's own cash, so the portfolio's value stays the same.
+pub async fn instrument_fit(
+    deps: &FitDeps<'_>,
+    instrument_id: &str,
+) -> Result<InstrumentFit, AppError> {
+    let basis = (deps.basis)();
+    if basis.mode != Mode::Guided {
+        return Err(AppError::blocked(FIT_GUIDED_ONLY_MESSAGE));
+    }
+    validate_instrument_uuid("instrumentId", instrument_id)?;
+    let fit = fit_for(deps, basis, instrument_id).await;
+    // Checked first: reads that failed because of the switch say so too.
+    if (deps.basis)() != basis {
+        return Err(AppError::blocked(FIT_CHANGED_MESSAGE));
+    }
+    fit
+}
+
+async fn fit_for(
+    deps: &FitDeps<'_>,
+    basis: FitBasis,
+    instrument_id: &str,
+) -> Result<InstrumentFit, AppError> {
+    let api = deps.api.as_ref();
+    let instrument = fetch_instrument(api, instrument_id).await?;
+    if instrument.instrument_type == Some(SecurityType::Option)
+        || looks_like_osi(&instrument.symbol)
+    {
+        return Err(AppError::blocked(rules::MSG_OPTION));
+    }
+    if instrument.instrument_type != Some(SecurityType::CommonStock) {
+        return Err(AppError::blocked(rules::MSG_INSTRUMENT));
+    }
+    let (equity, positions) = match basis.money {
+        Money::Real => {
+            let id = basis.account_id.ok_or_else(AppError::not_connected)?;
+            let (balances, positions) =
+                tokio::try_join!(fetch_balances(api, id), fetch_positions(api, id))?;
+            (Some(balances.equity), positions)
+        }
+        Money::Practice => {
+            let p = practice(deps.db, deps.api.clone(), deps.now).await?;
+            (p.equity, p.positions)
+        }
+    };
+    let held = long_position(&positions, &instrument.id)
+        .filter(|p| p.quantity > Decimal::ZERO && p.instrument_type != SecurityType::Option);
+    if basis.money == Money::Practice && equity.is_none() && held.is_some() {
+        // `practice` gives unpriced holdings a value of zero, which isn't what they're worth.
+        return Err(AppError::blocked(convert::no_price_message(
+            &instrument.symbol,
+        )));
+    }
+    let equity = equity.filter(|e| *e > Decimal::ZERO);
+
+    let db = deps.db.clone();
+    let accepted = tokio::task::spawn_blocking(move || plan::get_plans(&db))
+        .await
+        .map_err(AppError::from)??
+        .accepted;
+    let limits = RuleLimits::from_plan(accepted.as_ref().map(|v| &v.plan))?;
+    let core_funds = match deps.broad_funds.list_with_status(api).await {
+        Ok(l) => l.entries,
+        Err(e) => {
+            log_soft("broad-fund list", &e);
+            Vec::new()
+        }
+    };
+    let core = is_core_instrument(&instrument, &core_funds);
+
+    let value = held.map_or(Decimal::ZERO, |p| p.market_value);
+    let weight = equity.map(|e| facts::pct_of(value, e)).transpose()?;
+    let after = checked::add(value, FIT_EXAMPLE)?;
+    let weight_after = equity.map(|e| facts::pct_of(after, e)).transpose()?;
+    // N-5: a broad fund has no single-position limit.
+    let limit = (!core).then_some(limits.position_limit_pct);
+
+    let (sector, same_sector_count) = if core {
+        (None, None)
+    } else {
+        sector_facts(deps, &instrument.id, &positions, &core_funds).await
+    };
+    Ok(InstrumentFit {
+        money: basis.money,
+        owned: held.map(|p| OwnedShares {
+            value: facts::money2(p.market_value),
+            weight_pct: weight.map(facts::pct1),
+        }),
+        example_amount: facts::money2(FIT_EXAMPLE),
+        weight_after_pct: weight_after.map(facts::pct1),
+        limit_pct: limit.map(facts::pct1),
+        over_limit: matches!((weight_after, limit), (Some(w), Some(l)) if w > l),
+        sector,
+        same_sector_count,
+        as_of: rfc3339(deps.now),
+        instrument_id: instrument.id,
+        symbol: instrument.symbol,
+    })
+}
+
+/// The instrument's sector and how many other held companies are in it. The count is
+/// unknown unless every one of them has a known sector: a lower count would be wrong.
+async fn sector_facts(
+    deps: &FitDeps<'_>,
+    instrument_id: &str,
+    positions: &[Position],
+    core_funds: &[BroadFundEntry],
+) -> (Option<String>, Option<u32>) {
+    let mut others: Vec<String> = positions
+        .iter()
+        .filter(|p| {
+            p.position_type == PositionType::Long
+                && p.quantity > Decimal::ZERO
+                && p.instrument_type == SecurityType::CommonStock
+                && p.instrument_id != instrument_id
+                && !is_core(p, core_funds)
+        })
+        .map(|p| p.instrument_id.clone())
+        .collect();
+    others.sort();
+    others.dedup();
+    let too_many = others.len() > MAX_SECTOR_COMPANIES;
+    if too_many {
+        others.clear();
+    }
+    let mut ids = vec![instrument_id.to_owned()];
+    ids.extend(others.iter().cloned());
+    let sectors = deps.planner.sectors(&deps.api, &ids, deps.now).await;
+    let Some(sector) = sectors.get(instrument_id).cloned().flatten() else {
+        return (None, None);
+    };
+    let mut count = Some(0);
+    for id in &others {
+        count = match (count, sectors.get(id)) {
+            (Some(n), Some(Some(other))) => Some(n + u32::from(*other == sector)),
+            _ => None,
+        };
+    }
+    (Some(sector), if too_many { None } else { count })
+}
+
+/// `guided_instrument_fit(instrumentId)`: IPC.md. Thin wrapper over [`instrument_fit`].
+#[tauri::command]
+pub async fn guided_instrument_fit(
+    instrument_id: String,
+    state: State<'_, AppState>,
+) -> Result<InstrumentFit, AppError> {
+    let (mode, session) = (state.mode.clone(), state.session.clone());
+    instrument_fit(
+        &FitDeps {
+            api: state.api.clone(),
+            db: &state.db,
+            broad_funds: &state.broad_funds,
+            planner: &state.guided_plans,
+            basis: &move || {
+                // The epoch first: a change in between makes the two reads differ.
+                let (_, epoch) = mode.money_and_epoch();
+                let (mode, money) = mode.current();
+                FitBasis {
+                    mode,
+                    money,
+                    epoch,
+                    account_id: session.selected_account_id(),
+                }
+            },
+            now: Utc::now(),
+        },
+        &instrument_id,
+    )
+    .await
+}
+
+#[cfg(test)]
+#[path = "guided/fit_tests.rs"]
+mod fit_tests;
 
 #[cfg(test)]
 mod tests;

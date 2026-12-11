@@ -71,7 +71,8 @@ Create `src/styles/tokens.css` with exactly these variables, and import it once 
 
 Novice redesign tokens, defined in §10.1: `--practice*` (as built, N2-03: in `tokens.css`
 and the `@theme`, `bg-practice-soft` / `text-practice` / `border-practice-line` …) and
-`--coach*` (planned, N4).
+`--coach*` (as built, N4-04: the same way, `bg-coach-soft` / `text-coach` /
+`border-coach-line` …).
 
 Fonts: bundled from the `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono`
 packages (variable fonts, all weights), imported once in `src/main.tsx`. Vite copies the woff2
@@ -88,7 +89,7 @@ default palette anywhere (`bg-blue-500` etc. is a review failure).
 - Amber (`--live*`) is only for: live trading on, an order that opens a short, unknown
   order outcome, stale data, key expiring soon.
 - Red `--danger` is only the **Cancel all** button. Errors use `--loss*`.
-- Violet (`--practice*`, §10.1) only means **practice money**; teal (`--coach*`, planned)
+- Violet (`--practice*`, §10.1) only means **practice money**; teal (`--coach*`, §10.1)
   only marks **coach** content. Neither is used for gain/loss, live trading or errors.
 - Gain/loss is never colour alone: always a sign (`+`/`−`, use U+2212 minus) and, in
   tables and tiles, an arrow (▲/▼ or the triangle icons).
@@ -1283,7 +1284,9 @@ live trading or errors. Amber stays reserved (§1).
   (left of the live toggle). The mode chip opens `/settings#mode` (the Mode card gets
   focus). Both render nothing until `mode_get` has answered, so the Pro top bar is 0.1.2
   plus the "Pro" chip.
-- **As built (N2-03, shell part)**: the `--practice*` tokens (`--coach*` not yet; N4) with
+- **As built (N4-04, tokens)**: the `--coach*` tokens, their `@theme` colours and the
+  contrast rows and ratios above in `contrast.test.ts`. Used by the dock, §10.9.
+- **As built (N2-03, shell part)**: the `--practice*` tokens with
   the contrast rows above in `src/styles/contrast.test.ts` (which also checks the listed
   ratios). `src/components/PracticeBadge.tsx` (`role="img"` with the `aria-label`, so screen
   readers hear the label, not "PRACTICE"; 24 px tall like the REAL MONEY chip). In the top
@@ -1516,7 +1519,7 @@ Rust's practice plan health; a holding with no quote yet is valued at cost, like
 PORTFOLIO against `paper_get_account` `equity`, names from the paper engine until the
 instrument lookups answer, age "Holdings · …" against the paper refresh (30 s). No
 practice account yet → the empty state. The brief card shows only the "Set up the coach" state and the disclaimer (neutral
-colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" uses
+colours, built before the `--coach*` tokens). "Finish your plan" uses
 `plan_get` and links to `/plan`.
 
 ### 10.4 Discover (`/discover`)
@@ -1567,6 +1570,25 @@ colours: the `--coach*` tokens aren't in `tokens.css` yet). "Finish your plan" u
     when present; the coach never gives its own target.
   - Buttons "Buy", "Sell" open `/trade/:instrumentId`. Pro-only buttons (Option chain,
     Research) are hidden; Research data feeds the coach card.
+
+**As built (N4-05):** `src/features/market/guided/{PlainEnglishCard,PlanFitCard}.tsx`, below
+the quote and above the buttons, then the analysts' target line (`AnalystTarget.tsx`; nothing
+when there is no target or it can't be read). Option chain, Research and the "All research"
+link are hidden in Guided mode.
+- "In plain English": opening the page asks for the summary once per company in each run of
+  the app. It is about the company only, so it is the same for every account and kind of money
+  and a switch doesn't ask (or pay) again. After that only "Refresh" or "Try again" asks; a
+  window focus, reconnect, remount, invalidation or failure never does, because each request
+  can cost money. A switch while it is being written ends it: "This summary was stopped before
+  it was ready." with "Try again". While loading: "The coach is writing this summary. It can take a minute." On an error
+  the message and "Try again" sit above ClearStreet's description. No description: "ClearStreet
+  has no description of this company."
+- "How it fits your plan": `guided_instrument_fit`, shown with the coach on or off, with the
+  PRACTICE badge in practice. Amber comes only from `overLimit`. It is read again every 60 s
+  and when the plan, money, account or held quantities change. A failed read shows the error
+  with "Retry", never "You don't own any." An unknown portfolio value leaves out the
+  percentages and adds "Your portfolio's value isn't known right now, so some numbers are
+  missing." The sector line is left out at 0 and reads "1 other {sector} company" at 1.
 
 ### 10.6 Guided trade (`/trade`, `/trade/:instrumentId`)
 
@@ -1841,24 +1863,48 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   confirm."
 - Errors: "Coach unavailable. Try again in a moment." / cap: "You've reached this
   month's coach limit of {cap}. Change it in Settings." / refusal: "The coach can't help
-  with that one." / cut off: "The coach's answer was cut off. Try a shorter question."
+  with that one." / cut off: "The coach's answer was cut off. Try a shorter question." /
+  too long: "The coach's answer was too long to show. Try a shorter question."
 - Composer: textarea "Ask the coach" (2→6 rows), send 44 px `aria-label` "Send
   question", footer spend meter "This month: {spent} of {cap}" (12 px `--muted`; `--live`
   at ≥ 80 %).
+
+**As built (N4-04, without proposal cards, N5):** `src/features/coach/` (`CoachDock`,
+`CoachPanel`, `coachStore.ts`, `queries.ts`, `copy.ts`) in `src/features/omni/DockFrame.tsx`,
+which Omni's dock shares. Pro keeps the Omni dock and makes no coach calls.
+- The conversation lives in memory only. The dock is cleared only when Rust clears too: when
+  the account, money or mode changes, the session ends or the coach is turned off. The same
+  account connecting again clears nothing, so a running answer keeps its "Stop". Wherever the
+  screen clears on its own, it first stops the running answer.
+  A `validation` error from `coach_ask` starts a new conversation with the next question.
+- Streamed text is plain and outside the live region; screen readers hear only status changes
+  ("Getting an answer…", "The coach answered."). Esc closes an open tooltip first, then the
+  dock.
+- "Stop" ends the turn and keeps the text so far, with "Stopped. This answer still counts
+  toward your monthly limit." An error also keeps the text; a refusal removes it.
+- Citation chips are inline and repeated in a "Sources" row. The disclaimer is under each
+  answer and in the footer.
+- Over the limit the cap message shows with "Open Settings", and questions can't be sent.
 
 ### 10.10 Coach consent, key and settings
 
 **Consent screen** (`/coach/consent`): title "Turn on the coach?". Body: "The coach sends
 some of your information to Anthropic, the company that makes Claude, to answer your
 questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`):
-- "Sent when it's needed for an answer": "Your plan and your About you answers",
-  "Your holdings: names, tickers, number of shares, value, average cost and share of your
-  portfolio (real or practice)", "Your cash and portfolio value", "Your journal reasons
-  and notes (for reviews)", "Prices, company data, news and events for the companies
-  involved", "Your question and which screen you're on".
+- "Sent when it's needed for an answer": "Your plan and your About you answers: goals, time
+  frame, experience, comfort with risk, emergency fund, debt, your limits, and how your
+  holdings compare with your plan", "Your holdings: names, tickers, number of shares, value,
+  average cost, today's change and share of your portfolio (real or practice)", "Your cash and
+  portfolio value: now and, with real money, on past days", "Your journal: dates, what you
+  bought or sold, your reasons, outcomes and your notes, for any question that needs them",
+  "Prices, company data, news, events, analyst ratings and earnings calls: for the companies
+  and funds involved or found in a search", "Your question: with your earlier questions and
+  the coach's answers in the same conversation", "Where you are in the app: the screen, the
+  company, word or lesson on it, today's date, and whether you use practice or real money",
+  "The app's own word list, lessons and list of broad funds".
 - "Never sent": "Your ClearStreet API key", "Your Anthropic API key, except to Anthropic
-  as the sign-in for each request", "Your account number or name", "Anything while the
-  coach is off".
+  as the sign-in for each request", "Your account number or name, unless you type it yourself
+  in a question, note or plan", "Anything while the coach is off".
 - Then: "Anthropic's own terms and data rules apply to what is sent. The coach is
   educational, not investment advice, and it can be wrong." Link-styled text (plain,
   not a link) "anthropic.com/legal".
@@ -1880,6 +1926,23 @@ after the route's default model: Haiku for Explain a term, Find stocks in words,
 words and Tag trade reason; Opus for the rest), "Replace key…", "Remove key…" (native confirm), "Turn off the coach" (opt-out),
 "Review what's sent" → consent screen. Hint: "Usage is counted from Anthropic's replies.
 Your Anthropic bill is the final word."
+
+**As built (N4-04):** `src/features/coach/{ConsentPage,KeyFields}.tsx` and
+`src/features/settings/CoachCard.tsx` (Guided only, `/settings#coach`).
+- The order is consent, key, limit. Each step can be retried after a failure without repeating
+  the ones that worked. With a key already saved, the key input is replaced by "Your Anthropic
+  API key is already saved." Opened while the coach is on, the screen is titled "What the coach
+  sends" and has only "Done".
+- The key is held only in the input's local state (never a store, query or mutation) and is
+  cleared on success and on leaving. "Passphrase" appears only when Rust asks for it, and the
+  hint then says the key is in an encrypted file, not the keychain.
+- If only the limit fails, the coach stays on: "The coach is on, but your monthly limit wasn't
+  saved. {message}".
+- If turning off or removing the key can't be saved, the coach is still off until the app
+  closes, and the card says: "The coach is off, but the app couldn't save that. It may be on
+  again after a restart. If it is, turn it off again." or "The coach is off, but the app
+  couldn't delete your key. It may be on again after a restart. If it is, remove the key
+  again."
 
 ### 10.11 Mode switch, Pro check and native dialog copy
 
@@ -1978,18 +2041,62 @@ Everything else is literal text: no links (URLs are plain text), no images, no H
 code blocks, no tables. React escaping only; never `dangerouslySetInnerHTML`. While
 streaming, text is shown raw (no parsing) and re-rendered once on `done`.
 
+**As built (N4-04):** `RichText` (props `text`, `figures?`, `citations?`, `unverified?`,
+`streaming?`, `className?`; the shapes of `CoachAnswer`) over our own linear-time parser
+`src/components/richTextParser.ts`. Used by the coach dock (§10.9) and the "In plain English"
+card (§10.5). The plan summary only appears in its edit textarea on `/plan` (§10.2), and the
+lesson screens come later. A tooltip near the right edge moves left so it isn't cut off.
+- Emphasis: italic inside bold or bold inside italic, no deeper. Markers must hug their text
+  and sit at a word edge, so "2*3*4" and "5 * 3" stay as typed; runs of four or more
+  asterisks and markers without a partner are literal. Emphasis may cross a line break but
+  not a paragraph.
+- Lists: items separated only by blank lines are one list; a numbered list starts at its
+  first number; an indented item is literal. `### ` is an `<h3>`.
+- Ids are at most 128 characters; a longer or unfinished token is literal. A block left empty
+  by unknown ids isn't rendered.
+- `unverified` spans are read as UTF-16 code units (JavaScript string indexes) of `text`;
+  out-of-range spans are clamped or ignored.
+- Figures, chips and unverified spans are all focusable; the tooltip opens on hover and focus
+  and closes on Esc, like §10.16. Figures keep §2's sign rules (`pct` / `pctRaw` always show
+  a sign). A chip's tooltip is the source. Dates
+  are "YYYY-MM-DD"; a figure's `asOf` timestamp adds the local "HH:MM".
+- News chips are labelled "{publisher} · {date}" ("News" without a publisher), never with the
+  headline: a headline such as "Buy this stock now" would look like the coach's words. The
+  tooltip is `News · The article's own headline: "{headline}" · {newsUrl}`, all plain text.
+- Invented copy, the {source} names: "Your holdings", "Your balances", "Your plan", "Your
+  About you answers", "Market quote", "Company data", "News", "Earnings call transcript",
+  "Analyst ratings", "Company events", "Your journal", "Lesson", "Glossary", "Your portfolio
+  history", "Your practice account".
+
 ### 10.13 Advice-language rules (D-N2: the user and family/friends)
 
 Applies to **every coach prompt, coach answer, lesson, Guided string and notification**.
 
 - The coach is **educational and plan-relative**. It explains what something is, how it
   fits or doesn't fit *the user's own plan*, and what the trade-offs are.
-- **Banned** (lint and runtime scan, SAFETY.md C-8; case-insensitive, word-boundary):
-  "you should buy", "you should sell", "you should invest", "I recommend", "I'd
-  recommend", "my recommendation", "buy now", "sell now", "act now", "don't miss",
-  "guaranteed", "can't lose", "risk-free", "sure thing", "will go up", "will go down",
-  "will rise", "will fall", "price target" (as the coach's own), "best stock", "safe
-  investment", "you can't go wrong", "get rich".
+- **Banned instructions**: "you should buy", "you should sell", "you should invest", "I
+  recommend", "I'd recommend", "my recommendation", "buy now", "sell now", "act now", "don't
+  miss".
+- **Banned claims**: "guaranteed", "can't lose", "risk-free", "sure thing", "will go up",
+  "will go down", "will rise", "will fall", "price target" (as the coach's own), "best
+  stock", "safe investment", "you can't go wrong", "get rich".
+- The **lint** (our own copy, lessons, prompts) refuses every phrase above, whatever is around
+  it; case-insensitive, whole words.
+- The **runtime scan** of coach answers (SAFETY.md C-8, `coach/advice.rs`) treats the two lists
+  differently and knows many more forms than these:
+  - An instruction is always removed, whatever else the sentence says, so "It's not
+    guaranteed, but you should buy it." goes. Also removed: words in between ("You should
+    definitely buy"), "I'd buy", "Consider buying", "It's a good time to buy", "You should
+    hold", "is a strong buy" and an order such as "Buy AAPL today.", with links, emphasis or
+    look-alike letters too. It becomes "[Removed: the coach doesn't give buy or sell
+    instructions.]".
+  - A claim is removed unless the sentence denies it ("Returns are not guaranteed."), makes it
+    conditional ("If rates rise, bond prices will fall."), says nobody knows, or uses a fixed
+    term ("the risk-free rate"). It becomes "[Removed: this sounded more certain than anyone
+    can be about investing.]".
+  - Descriptions stay: "When you buy a share, you own a small part of the company.", "Analysts
+    rate it a strong buy" with its source, "You shouldn't buy something only because a friend
+    did."
 - **Use instead**: "Here's how {Name} fits your plan…", "Your plan says…", "Some
   investors…", "One thing to consider…", "This is above your limit because…", "Nobody
   knows where prices go next."
@@ -2066,3 +2173,8 @@ caller passes `onAskCoach` (pass it only while the coach is enabled). An id that
 the glossary, or a glossary that hasn't loaded, renders the text plainly (no tab stop).
 The 25 terms are in `src-tauri/resources/glossary.json` (draft, awaiting the user's
 review like lessons, D-N7).
+
+As built (N4-05): `TermCoachContext`, provided by the shell only in Guided mode with the coach
+enabled, gives every `Term` "Ask the coach about this" (an `onAskCoach` prop still wins). It
+opens the coach dock and shows the `coach_explain_term` answer there as the turn "What does
+"{term}" mean?".

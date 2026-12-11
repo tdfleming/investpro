@@ -62,6 +62,7 @@ import type {
   GlossaryTerm,
   GuidedOrderPlan,
   GuidedOrderRequest,
+  InstrumentFit,
 } from "./types";
 import type { ModeState, Money, ProCheckQuestions, ProCheckResult } from "./types";
 import type {
@@ -72,6 +73,17 @@ import type {
   PlanInput,
   PlanVersion,
   PlanVersionSummary,
+} from "./types";
+import type {
+  CoachAnswer,
+  CoachAskRequest,
+  CoachAskStarted,
+  CoachConsent,
+  CoachScreenContext,
+  CoachSettings,
+  CoachSettingsPatch,
+  CoachStatus,
+  CoachUsage,
 } from "./types";
 import type {
   JournalEntry,
@@ -389,6 +401,9 @@ export const guidedBroadFunds = () => invoke<BroadFund[]>("guided_broad_funds");
  */
 export const guidedPlanOrder = (req: GuidedOrderRequest) =>
   invoke<GuidedOrderPlan>("guided_plan_order", { req });
+/** Guided mode only. Read-only, no AI: how an example purchase would fit the plan. */
+export const guidedInstrumentFit = (instrumentId: string) =>
+  invoke<InstrumentFit>("guided_instrument_fit", { instrumentId });
 // commands/mode.rs (N1-03; SAFETY.md §9.1, N-8)
 /** Current Guided/Pro mode and Practice/Real money. */
 export const modeGet = () => invoke<ModeState>("mode_get");
@@ -481,3 +496,41 @@ export const journalAdd = (entry: JournalNewNote) => invoke<JournalEntry>("journ
 /** Only `note` / `outcomeNote`; reason, facts, prices and links can't change. */
 export const journalUpdate = (id: string, patch: JournalPatch) =>
   invoke<JournalEntry>("journal_update", { id, patch });
+
+// --- Novice redesign: coach (IPC.md `commands/coach.rs`, N4-02) ---
+
+/** No network. */
+export const coachStatus = () => invoke<CoachStatus>("coach_status");
+export const coachConsentText = () => invoke<CoachConsent>("coach_consent_text");
+/** `version` is the one shown to the user; an older one is refused. */
+export const coachConsentAccept = (version: number) =>
+  invoke<CoachStatus>("coach_consent_accept", { version });
+/** Stops running coach requests at once. */
+export const coachOptOut = () => invoke<CoachStatus>("coach_opt_out");
+/**
+ * Checks the key with Anthropic, then saves it; needs consent first. `passphrase` only for
+ * the Linux key file (the same one as for the ClearStreet key).
+ */
+export const coachSetKey = (key: string, passphrase?: string) =>
+  invoke<CoachStatus>("coach_set_key", { key, passphrase });
+/** Raises the native "Remove the coach key?" dialog (safe → `cancelled_by_user`). */
+export const coachForgetKey = () => invoke<CoachStatus>("coach_forget_key");
+export const coachGetSettings = () => invoke<CoachSettings>("coach_get_settings");
+export const coachUpdateSettings = (patch: CoachSettingsPatch) =>
+  invoke<CoachSettings>("coach_update_settings", { patch });
+/** `month` is "YYYY-MM"; the current one when left out. */
+export const coachUsage = (month?: string) => invoke<CoachUsage>("coach_usage", { month });
+
+// --- Novice redesign: coach answers (N4-04/N4-05) ---
+
+/** Starts an answer; it arrives in `coach-response` events with the same `requestId`. */
+export const coachAsk = (req: CoachAskRequest) => invoke<CoachAskStarted>("coach_ask", { req });
+/** Stops an answer. What was already used still counts toward the monthly limit. */
+export const coachCancel = (requestId: string) => invoke<void>("coach_cancel", { requestId });
+export const coachExplainTerm = (termId: string, context?: CoachScreenContext) =>
+  invoke<CoachAnswer>("coach_explain_term", { termId, context });
+export const coachCompanySummary = (instrumentId: string, refresh?: boolean) =>
+  invoke<CoachAnswer>("coach_company_summary", { instrumentId, refresh });
+/** Stored on this computer only. */
+export const coachFeedback = (answerId: string, rating: "up" | "down", comment?: string) =>
+  invoke<void>("coach_feedback", { answerId, rating, comment });

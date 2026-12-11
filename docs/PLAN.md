@@ -100,7 +100,7 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
   `prod` feature), used from Rust only (`check_for_update` / `install_update`, no webview
   permission). Updates come from this repo's GitHub Releases (`latest.json`), signed with
   the Tauri updater key; see `RELEASING.md`.
-- **Coach engine (novice redesign, planned N4): no new crate.** The Anthropic Messages API
+- **Coach engine (novice redesign, N4; client as built in N4-01): no new crate.** The Anthropic Messages API
   is called with the existing `reqwest` (no official Rust SDK); requests/responses with
   `serde`/`serde_json`; the key in the OS keychain with `keyring`; costs with
   `rust_decimal`. Streaming (SSE) is parsed by hand from `Response::chunk()`, so no
@@ -111,23 +111,39 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
 - ClearStreet Trading API (`https://api.clearstreet.com`), JWT key, §5.
 - TradingView widget (chart window only), §4.5.
 - GitHub Releases (updater, prod build), `RELEASING.md`.
-- **Anthropic (Claude), novice redesign, planned (D-N1):** `POST
+- **Anthropic (Claude), novice redesign (D-N1; client as built in N4-01):** `POST
   https://api.anthropic.com/v1/messages` (also `/v1/messages/count_tokens` and
   `GET /v1/models` to validate the key), headers `x-api-key`, `anthropic-version:
   2026-10-21`, `content-type: application/json`, `anthropic-beta:
-  server-side-fallback-2026-07-01` (body `fallbacks: "default"`). Base URL fixed per build,
+  server-side-fallback-2026-07-01` (body `fallbacks: "default"`; neither on Haiku). Base URL
+  fixed per build (`config::COACH_BASE_URL`),
   never user-editable; the mock build points at the fake coach endpoint in `mock/`. The
   user's own key; it never leaves Rust (`SAFETY.md` C-1). Data sent is listed on the
   consent screen (`UI_SPEC.md` §10.10). Price table in Rust (`coach/spend.rs`, `Decimal`,
-  USD per 1M tokens; verify against Anthropic's pricing page before N4 ships):
+  USD per 1M tokens):
 
   | Model | Input | Output | Cache write (5 min, 1.25× input) | Cache read |
   |---|---|---|---|---|
   | `claude-opus-5-5` (default for every route except the four cheap ones) | 4.00 | 20.00 | 5.00 | 0.20 |
   | `claude-sonnet-5-5` | 2.00 | 10.00 | 2.50 | 0.10 |
-  | `claude-haiku-5-5` (`explain_term`, `nl_screener`, `nl_alert`, `trade_reason_tag`; prompts ≤ 100K tokens; 0.50 / 2.50 beyond) | 0.10 | 0.50 | 0.125 | 0.01 (to verify) |
+  | `claude-haiku-5-5` (`explain_term`, `nl_screener`, `nl_alert`, `trade_reason_tag`; prompts ≤ 100K tokens) | 0.10 | 0.50 | 0.125 | 0.01 |
+  | `claude-haiku-5-5`, prompts over 100K tokens | 0.50 | 2.50 | 0.625 | 0.05 |
 
+  Verified 2026-12-10 against Anthropic's pricing page. The Haiku 100K threshold counts all
+  input tokens of the request, including cache reads and cache writes, and applies to the
+  whole request. Cache reads are 0.05× input on Opus 5.5 / Sonnet 5.5 and 0.1× on Haiku 5.5
+  (don't derive them from one multiplier). Prompts under 512 tokens aren't cached. Default
+  (global) routing only: `inference_geo: "us"` would add 1.1×, so never send it.
   An unknown `response.model` is costed at the most expensive row and logged.
+
+  A refused request can be answered by another model (`fallbacks: "default"`), so the table
+  in code also has these rows (as built N4-02; checked 2026-12-10 on the same page). The
+  first is the most expensive row:
+
+  | Fallback model | Input | Output | Cache write | Cache read |
+  |---|---|---|---|---|
+  | `claude-opus-5`, `claude-opus-4-8` | 5.00 | 25.00 | 6.25 | 0.50 |
+  | `claude-sonnet-5` | 2.00 | 10.00 | 2.50 | 0.20 |
 
 **Frontend**
 - React 19 + TypeScript, Vite; `@tauri-apps/api`
@@ -308,7 +324,8 @@ src-tauri/src/
   mode.rs                    # Guided/Pro + Practice/Real state (N-8)
   guided/                    # rules.rs (N-1…N-7), facts.rs, plan.rs, broad funds
   paper/                     # practice ledger; read-only API only (N-9)
-  coach/                     # Anthropic client, tools.rs (read-only allow-list), spend.rs, cache
+  coach/                     # Anthropic client, gate.rs (the only way to it: consent, key, cap),
+                             #   key/consent/settings/spend.rs, tools.rs (read-only allow-list), cache
   history.rs  learn.rs       # daily_closes recorder; glossary, lessons
 ```
 

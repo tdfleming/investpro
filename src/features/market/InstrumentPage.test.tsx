@@ -20,6 +20,10 @@ vi.mock("../../lib/ipc", () => ({
   getResearch: vi.fn(() => Promise.resolve({ kind: "fundamentals", data: null })),
   getNews: vi.fn(() => Promise.resolve({ items: [] })),
   openNewsLink: vi.fn(() => Promise.resolve()),
+  // The Guided cards (their own tests: guided/*.test.tsx). Nothing here may ask the coach.
+  guidedBroadFunds: vi.fn(() => Promise.resolve([])),
+  guidedInstrumentFit: vi.fn(() => new Promise(() => {})),
+  coachStatus: vi.fn(() => Promise.reject(new Error("off"))),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -168,6 +172,10 @@ describe("InstrumentPage", () => {
 
     renderAt("/instrument/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b");
     await screen.findByRole("button", { name: "Sell" });
+    // UI_SPEC §10.5: Pro-only ways out of the page are hidden.
+    expect(screen.queryByRole("button", { name: "Option chain" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Research" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^All research/ })).not.toBeInTheDocument();
     await user.keyboard("s");
     expect(
       await screen.findByText("Trade page /trade/0f5a1a4e-5b3e-4d8f-9b7a-2b1d0e3f4a5b?side=sell"),

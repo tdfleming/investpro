@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
-import { DensityContext, LiveRegion } from "../../components";
+import { DensityContext, LiveRegion, TermCoachContext } from "../../components";
 import {
   useMarketDataUpdates,
   usePaperUpdates,
@@ -10,6 +10,8 @@ import {
 import { modalOpen } from "../../lib/keyboard";
 import { useSettings } from "../../lib/settings";
 import { useAlertFired } from "../alerts/queries";
+import { CoachDock } from "../coach/CoachDock";
+import { useAskCoachAboutTerm, useCoachResponses } from "../coach/queries";
 import { OmniDock } from "../omni/OmniDock";
 import { useOmniStore } from "../omni/omniStore";
 import { useOmniResponses } from "../omni/queries";
@@ -19,12 +21,12 @@ import { useOrderUpdates } from "../orders/useOrderData";
 import { useFirstRunRedirect } from "../welcome/firstRun";
 import { Banners } from "./Banners";
 import { ContentFrame } from "./ModeChips";
-import { useModeStore } from "./modeStore";
+import { useMode, useModeStore } from "./modeStore";
 import { SideNav } from "./SideNav";
 import { StatusBar } from "./StatusBar";
 import { TopBar } from "./TopBar";
 
-/** ⌘J / Ctrl+J toggles the Omni dock (UI_SPEC §8). */
+/** ⌘J / Ctrl+J toggles the dock: Omni in Pro (UI_SPEC §8), the coach in Guided (§10.9). */
 function useOmniShortcut(): void {
   const toggle = useOmniStore((s) => s.toggle);
   useEffect(() => {
@@ -56,6 +58,10 @@ export function Shell() {
   useOrderUpdates();
   // Omni poller → ['omni','turns'] query cache.
   useOmniResponses();
+  // Coach answers → the coach dock's conversation (Guided, §10.9).
+  useCoachResponses();
+  const guided = useMode() === "guided";
+  const askCoachAboutTerm = useAskCoachAboutTerm();
   useOmniShortcut();
   // Alerts engine → live region + row highlight (the OS notification comes from Rust).
   useAlertFired();
@@ -78,12 +84,14 @@ export function Shell() {
 
             {/* Content area; practice money adds the practice frame (UI_SPEC §10.1) */}
             <ContentFrame>
-              <Outlet />
+              <TermCoachContext.Provider value={askCoachAboutTerm}>
+                <Outlet />
+              </TermCoachContext.Provider>
             </ContentFrame>
           </div>
 
-          {/* Omni dock pushes the content area (UI_SPEC §5.8) */}
-          <OmniDock />
+          {/* The dock pushes the content area: Omni (UI_SPEC §5.8) or the coach (§10.9) */}
+          {guided ? <CoachDock /> : <OmniDock />}
         </div>
 
         <StatusBar notice={<UpdateNotice />} />

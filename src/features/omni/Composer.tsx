@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { cx } from "../../components/cx";
@@ -37,14 +38,32 @@ export type ComposerProps = {
   disabled?: boolean;
   disabledReason?: string;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** The words, for the coach's composer (UI_SPEC §10.9); Omni's by default. */
+  label?: string;
+  placeholder?: string;
+  sendLabel?: string;
+  footer?: ReactNode;
+  /** Longest message in characters; a longer one shows `message` and can't be sent. */
+  limit?: { max: number; message: string };
 };
 
-export function Composer({ onSend, disabled = false, disabledReason, textareaRef }: ComposerProps) {
+export function Composer({
+  onSend,
+  disabled = false,
+  disabledReason,
+  textareaRef,
+  label = "Message Omni",
+  placeholder = "Ask Omni…",
+  sendLabel = "Send message",
+  footer = COMPOSER_FOOTER,
+  limit,
+}: ComposerProps) {
   const id = useId();
   const [text, setText] = useState("");
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const ref = textareaRef ?? ownRef;
-  const canSend = !disabled && text.trim() !== "";
+  const tooLong = limit !== undefined && [...text].length > limit.max;
+  const canSend = !disabled && !tooLong && text.trim() !== "";
 
   // Grow from 2 to 6 rows with the content.
   useLayoutEffect(() => {
@@ -80,14 +99,16 @@ export function Composer({ onSend, disabled = false, disabledReason, textareaRef
         }}
       >
         <label htmlFor={id} className="sr-only">
-          Message Omni
+          {label}
         </label>
         <textarea
           id={id}
           ref={ref}
           rows={2}
           value={text}
-          placeholder="Ask Omni…"
+          placeholder={placeholder}
+          aria-invalid={tooLong || undefined}
+          aria-describedby={tooLong ? `${id}-limit` : undefined}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           className={cx(
@@ -97,7 +118,7 @@ export function Composer({ onSend, disabled = false, disabledReason, textareaRef
         />
         <button
           type="submit"
-          aria-label="Send message"
+          aria-label={sendLabel}
           title={disabled ? disabledReason : undefined}
           disabled={!canSend}
           className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-sm bg-accent text-white transition-[filter] duration-150 ease-out hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
@@ -105,7 +126,12 @@ export function Composer({ onSend, disabled = false, disabledReason, textareaRef
           <SendIcon />
         </button>
       </form>
-      <p className="text-[11px] text-muted">{COMPOSER_FOOTER}</p>
+      {tooLong && (
+        <p id={`${id}-limit`} role="alert" className="text-[12px] text-loss-text">
+          {limit.message}
+        </p>
+      )}
+      <div className="text-[11px] text-muted">{footer}</div>
     </div>
   );
 }

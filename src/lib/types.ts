@@ -1373,6 +1373,26 @@ export type GuidedOrderPlan = {
   blocks: { code: GuidedBlockReason; message: string }[];
 };
 
+/** IPC.md `InstrumentFit`: the "How it fits your plan" card. Percents have at most one decimal. */
+export type InstrumentFit = {
+  money: Money;
+  instrumentId: string;
+  symbol: string;
+  /** `null`: the user doesn't own any. */
+  owned: { value: string; weightPct: string | null } | null;
+  /** The example purchase, "1000.00". */
+  exampleAmount: string;
+  /** `null`: the portfolio value is unknown. */
+  weightAfterPct: string | null;
+  /** `null`: no single-position limit applies (broad funds). */
+  limitPct: string | null;
+  overLimit: boolean;
+  sector: string | null;
+  /** Other held companies in that sector; `null`: can't tell. */
+  sameSectorCount: number | null;
+  asOf: string;
+};
+
 // --- Novice redesign: mode (IPC.md § Novice redesign, commands/mode.rs; N1-03) ---
 
 export type Mode = "guided" | "pro";
@@ -1615,3 +1635,154 @@ export type JournalPage = { items: JournalEntry[]; nextPageToken?: string };
 export type JournalNewNote = { money: Money; instrumentId?: string; note: string };
 /** `journal_update`: only the user's own text; any other field is refused. */
 export type JournalPatch = { outcomeNote?: string; note?: string };
+
+// --- Novice redesign: coach (IPC.md `commands/coach.rs`, N4-02) ---
+
+export type CoachModel = "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5";
+export type CoachEffort = "low" | "medium" | "high" | "xhigh" | "max";
+export type CoachRoute =
+  | "explain_term"
+  | "ask"
+  | "company_summary"
+  | "pretrade_review"
+  | "daily_brief"
+  | "monthly_review"
+  | "nl_screener"
+  | "nl_alert"
+  | "rebalance"
+  | "plan_draft"
+  | "trade_reason_tag"
+  | "thesis_revisit";
+
+/** IPC.md `CoachStatus`. Never holds any part of the key. */
+export type CoachStatus = {
+  /** Consent to the current text, a key, and not opted out. */
+  enabled: boolean;
+  consentedVersion: number | null;
+  currentConsentVersion: number;
+  keySet: boolean;
+  optedOut: boolean;
+  /** Local calendar month, "2026-12". */
+  month: string;
+  /** USD, rounded up to a cent. */
+  spent: string;
+  cap: string;
+  capReached: boolean;
+  build: "mock" | "prod";
+};
+/** What the consent screen lists (UI_SPEC §10.10). `detail` is "" when there is none. */
+export type CoachConsent = {
+  version: number;
+  sent: { item: string; detail: string }[];
+  neverSent: string[];
+  provider: string;
+  retentionNote: string;
+};
+export type CoachRouteSettings = { model: CoachModel; effort: CoachEffort };
+export type CoachSettings = {
+  /** "1.00" to "100.00" */
+  monthlyCap: string;
+  routes: Record<CoachRoute, CoachRouteSettings>;
+};
+/** `coach_update_settings`: only the routes given change. */
+export type CoachSettingsPatch = {
+  monthlyCap?: string;
+  routes?: Partial<Record<CoachRoute, CoachRouteSettings>>;
+};
+export type CoachUsage = {
+  month: string;
+  spent: string;
+  cap: string;
+  requests: number;
+  byRoute: { route: CoachRoute; requests: number; spent: string }[];
+};
+
+// --- Novice redesign: coach answers (IPC.md `commands/coach.rs`, N4-04/N4-05) ---
+
+export type CoachScreenContext = {
+  screen:
+    | "today"
+    | "discover"
+    | "holdings"
+    | "instrument"
+    | "trade"
+    | "journal"
+    | "learn"
+    | "practice"
+    | "other";
+  instrumentId?: string;
+  guidedPlanId?: string;
+  termId?: string;
+  lessonId?: string;
+};
+export type CitationSource =
+  | "positions"
+  | "balances"
+  | "plan"
+  | "profile"
+  | "quote"
+  | "fundamentals"
+  | "news"
+  | "transcript"
+  | "analysts"
+  | "events"
+  | "journal"
+  | "lesson"
+  | "glossary"
+  | "portfolio_history"
+  | "paper";
+export type Figure = {
+  value: string;
+  format: "money" | "signedMoney" | "price" | "qty" | "pct" | "pctRaw" | "date" | "text";
+  label: string;
+  source: CitationSource;
+  asOf: string;
+};
+export type Citation = {
+  id: string;
+  source: CitationSource;
+  label: string;
+  asOf: string;
+  instrumentId?: string;
+  /** Plain text only, never a link. */
+  newsUrl?: string;
+  /** News: the article's own headline. Never shown as the coach's words. */
+  headline?: string;
+};
+export type CoachAnswer = {
+  answerId: string;
+  route: CoachRoute;
+  /** The model asked for. */
+  model: CoachModel;
+  /** The model that answered; differs from `model` after a fallback. */
+  servedBy: string;
+  /** Restricted markdown (UI_SPEC §10.12) with `{{fig:id}}` and `[[c:id]]` tokens. */
+  text: string;
+  figures: Record<string, Figure>;
+  citations: Citation[];
+  /** Spans of `text` in UTF-16 code units (JavaScript string indexes). */
+  unverified: { start: number; end: number }[];
+  removedSentences: number;
+  asOf: string;
+  cached: boolean;
+  costUsd: string;
+};
+export type CoachAskRequest = {
+  conversationId?: string;
+  /** 1 to 4,000 characters, sent as typed. */
+  text: string;
+  context: CoachScreenContext;
+};
+export type CoachAskStarted = { requestId: string; conversationId: string };
+/** IPC.md `coach-response`. `proposals` comes with N5. */
+export type CoachResponseEvent = {
+  requestId: string;
+  conversationId?: string;
+  route: CoachRoute;
+  status: "streaming" | "tool" | "done" | "refused" | "error" | "cancelled";
+  /** Checked whole sentences; show as plain text. */
+  textDelta?: string;
+  toolLabel?: string;
+  answer?: CoachAnswer;
+  error?: AppError;
+};

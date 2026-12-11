@@ -30,6 +30,14 @@ export {
 } from "./PracticeBadge";
 export { Price, type PriceProps } from "./Price";
 export { Qty, type QtyProps } from "./Qty";
+export {
+  CitationChip,
+  RichText,
+  type RichTextCitation,
+  type RichTextFigure,
+  type RichTextProps,
+  type RichTextSource,
+} from "./RichText";
 export { Segmented, type SegmentedOption, type SegmentedProps } from "./Segmented";
 export { Select, type SelectOption, type SelectProps } from "./Select";
 export { Skeleton, type SkeletonProps } from "./Skeleton";
@@ -40,6 +48,13 @@ export {
   type OrderStatus,
   type StatusBadgeProps,
 } from "./StatusBadge";
-export { GLOSSARY_QUERY_KEY, Term, type TermProps, useGlossary } from "./Term";
+export {
+  GLOSSARY_QUERY_KEY,
+  Term,
+  TermCoachContext,
+  type AskCoachAboutTerm,
+  type TermProps,
+  useGlossary,
+} from "./Term";
 export { TextInput, type TextInputProps } from "./TextInput";
 export { Tile, type TileProps, type TileTone } from "./Tile";

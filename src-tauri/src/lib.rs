@@ -2,6 +2,7 @@ pub mod alerts;
 pub mod chart;
 pub mod checked;
 pub mod clearstreet;
+pub mod coach;
 pub mod commands;
 pub mod config;
 pub mod db;
@@ -78,9 +79,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let pollers = Arc::new(PollerHub::new_paused(health_emit));
     pollers.set_tray_mode(settings.get().tray_mode);
 
-    let db = Arc::new(db::open(
-        &app.path().app_data_dir()?.join("investpro.sqlite3"),
-    )?);
+    let db = Arc::new(db::open(&app.path().app_data_dir()?.join(config::DB_FILE))?);
     // SAFETY.md §5: orders whose POST was interrupted by the app stopping are unknown;
     // they are reconciled once the session connects (`Reconciler::resume`).
     db::recover_pending_sends(&db, chrono::Utc::now())?;
@@ -138,15 +137,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let replaces = Arc::new(ReplaceStore::new());
 
+    // Coach conversations and running answers (N4-04), in memory only. The mode emitter and
+    // the session emitter below drop them; `coach-response` goes to the main window only.
+    let chat_handle = handle.clone();
+    let coach_chats = coach::chat::Chats::new(Arc::new(move |event| {
+        if let Err(e) = chat_handle.emit_to("main", "coach-response", event) {
+            tracing::warn!(error = %e, "couldn't emit coach-response");
+        }
+    }));
+
     // Guided/Pro and Practice/Real (SAFETY.md §9.1, N-8): persisted in `kv`; first run is
     // Guided + Practice. Every change forces live trading off and drops every token.
     let mode_handle = handle.clone();
+    let mode_chats = coach_chats.clone();
     let mode = Arc::new(mode::ModeService::load(
         db.clone(),
         live.clone(),
         previews.clone(),
         replaces.clone(),
         Arc::new(move |state| {
+            mode_chats.clear();
             if let Err(e) = mode_handle.emit_to("main", "mode-changed", state) {
                 tracing::warn!(error = %e, "couldn't emit mode-changed");
             }
@@ -191,6 +201,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let emit_previews = previews.clone();
     let emit_replaces = replaces.clone();
     let emit_omni = omni.clone();
+    let emit_chats = coach_chats.clone();
     // Set once the reconciler exists (it needs the HTTP client, which needs the session).
     let reconciler_cell: Arc<OnceLock<Arc<Reconciler>>> = Arc::new(OnceLock::new());
     let emit_reconciler = reconciler_cell.clone();
@@ -208,6 +219,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         emit_previews.observe_session(state);
         emit_replaces.observe_session(state);
         emit_omni.observe_session(state);
+        emit_chats.observe_session(state);
         // SAFETY.md §5 step 5: resume checking unknown orders once connected (app start
         // and every reconnect; rows already being checked are skipped).
         if matches!(state, session::SessionState::Connected { .. })
@@ -573,6 +585,36 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "prod")]
     updater::plugin::spawn_startup_check(&handle);
 
+    // Coach (N4): the Anthropic key has its own keychain entry. The client stays inside the
+    // gate, which checks consent, key and spend cap before every request (C-10).
+    let coach_key = Arc::new(coach::key::CoachKey::open(&app.path().app_data_dir()?));
+    let coach = coach::CoachGate::load(
+        db.clone(),
+        Arc::new(coach::AnthropicClient::new(coach_key.supplier())?),
+        coach_key,
+        Arc::new(|| chrono::Local::now().fixed_offset()),
+    );
+    coach_chats.set_basis(coach::chat::basis_of(
+        session.clone(),
+        mode.clone(),
+        coach.clone(),
+    ));
+    let coach_session = session.clone();
+    let (coach_funds, coach_funds_api) = (broad_funds.clone(), api.clone());
+    let coach_answers = Arc::new(coach::CoachService {
+        gate: coach.clone(),
+        chats: coach_chats,
+        api: Arc::new(clearstreet::read_only::ReadOnlyClient::new(api.clone())),
+        db: db.clone(),
+        accounts: Arc::new(move || coach_session.known_accounts()),
+        core_funds: Arc::new(move || {
+            let (funds, api) = (coach_funds.clone(), coach_funds_api.clone());
+            Box::pin(async move { funds.list_with_status(api.as_ref()).await })
+        }),
+        clock: Arc::new(chrono::Utc::now),
+        start_delay: coach::service::START_DELAY,
+    });
+
     app.manage(AppState {
         session,
         api,
@@ -596,6 +638,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         plan_health,
         paper,
         guided_plans: Arc::new(commands::guided::GuidedPlanner::new()),
+        coach,
+        coach_answers,
         uses_key_file,
     });
     Ok(())
@@ -751,6 +795,7 @@ pub fn run() {
             commands::learn::learn_glossary,
             commands::guided::guided_broad_funds,
             commands::guided::guided_plan_order,
+            commands::guided::guided_instrument_fit,
             commands::mode::mode_get,
             commands::mode::mode_set_pro,
             commands::mode::mode_set_guided,
@@ -777,6 +822,20 @@ pub fn run() {
             commands::journal::journal_list,
             commands::journal::journal_add,
             commands::journal::journal_update,
+            commands::coach::coach_status,
+            commands::coach::coach_consent_text,
+            commands::coach::coach_consent_accept,
+            commands::coach::coach_opt_out,
+            commands::coach::coach_set_key,
+            commands::coach::coach_forget_key,
+            commands::coach::coach_get_settings,
+            commands::coach::coach_update_settings,
+            commands::coach::coach_usage,
+            commands::coach::coach_ask,
+            commands::coach::coach_cancel,
+            commands::coach::coach_explain_term,
+            commands::coach::coach_company_summary,
+            commands::coach::coach_feedback,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

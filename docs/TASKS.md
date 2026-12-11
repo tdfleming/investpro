@@ -910,6 +910,8 @@ rule 8; TESTING.md §7).
   headers, `fallbacks: "default"`, SSE from `Response::chunk()`, timeouts (60 s, stream
   idle 30 s, total 5 min), retry rule (≤ 2, before any byte); `stop_reason` handling; the
   C-1, C-2, C-9 tests pass; `node --test mock/` passes the coach scenarios.
+- **As built**: SAFETY §9.4 "As built (N4-01)" and §9.5, TESTING §7.1, §7.2. The named tests
+  that need later code are listed in SAFETY §9.5.
 
 #### N4-02 Key, consent, settings and spend
 - **Depends on**: N4-01
@@ -921,6 +923,9 @@ rule 8; TESTING.md §7).
   (per-route model/effort, cap), usage rows and the meter work; cost is Decimal from
   `usage` incl. cache tokens and `usage.iterations`; the C-10 tests and C-1 storage tests
   pass.
+- **As built**: SAFETY §9.4 "As built (N4-02)" and §9.5, IPC "As built (N4-02)", DB_SCHEMA
+  `0006`. Also `coach/{gate,key}.rs`: N4-03 to N4-05 send only through `CoachGate::messages`
+  / `messages_stream`. TypeScript types and `ipc.ts` wrappers are in; no screens.
 
 #### N4-03 Tools, context, prompts and answer processing
 - **Depends on**: N4-01, N2-01
@@ -932,6 +937,11 @@ rule 8; TESTING.md §7).
   {type:"ephemeral"}` and volatile data last; untrusted text wrapped/truncated; figure
   refs, citations, unverified spans and banned-phrase replacement post-processing; cache
   keyed as DB_SCHEMA says; C-3…C-8 tests pass.
+- **As built**: SAFETY §9.4 "As built (N4-03)" and §9.5, IPC coach tools table, DB_SCHEMA
+  `0006`, TESTING §7.1. Also `coach/run.rs` (`run`, the entry point for every route, and the
+  `CoachSend` trait), `coach/{run,tools}_tests.rs`, `testing/fake_reads.rs`. The C-4 tests
+  come with the proposals (N5) and the C-6 tests with the pre-trade review (N5). No
+  commands or screens.
 
 #### N4-04 Coach UI: consent, settings, dock, renderer
 - **Depends on**: N4-02, N4-03
@@ -941,16 +951,21 @@ rule 8; TESTING.md §7).
 - **Done when**: consent screen and key entry with exact copy; Settings → Coach; the dock
   with `coach_ask` streaming, Stop, citations, thumbs, spend meter, disclaimer; Omni tab when
   entitled; `RichText` tests (TESTING §7.6) pass; no Markdown library added.
+- **As built, Rust half**: IPC "As built (N4-04, N4-05)", SAFETY §9.4 and §9.5, DB_SCHEMA
+  `0006`, TESTING §7.1. `coach/{chat,service}.rs`, `coach/routes/ask.rs`; no migration.
 
 #### N4-05 Explain term and the company card
 - **Depends on**: N4-04, N1-05
 - **Read**: IPC `coach_explain_term`, `coach_company_summary`; UI_SPEC §10.5, §10.16
 - **Files**: `src-tauri/src/coach/routes/{explain_term,company_summary}.rs`,
-  `src/features/instrument/guided/*`, `src/components/Term.tsx`
+  `src/features/market/guided/*`, `src/components/Term.tsx`
 - **Done when**: "Ask the coach about this" and the "In plain English" / "How it fits your
   plan" cards work on the mock with citations and figures, cached as specified, and fall
   back to non-AI content with the coach off. **Phase N4 done when** the coach answers
   grounded questions with citations and the registry test proves there's no write path.
+- **As built, Rust half**: the same sections, and `guided_instrument_fit` (added 2026-12-10)
+  in `commands/guided.rs`, IPC "As built (N4-05)". `PROMPT_VERSION` is now "2": the
+  `company_summary` prompt asks for the five sections of UI_SPEC §10.5.
 
 ### Phase N5: Coach everywhere
 

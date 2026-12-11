@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { Account, AccountBalances, SessionState } from "../../lib/types";
+import { useCoachStore } from "../coach/coachStore";
 import { useOmniStore } from "../omni/omniStore";
 import { AccountPicker, accountOptionLabel } from "./AccountPicker";
 import { useSessionStore } from "./sessionStore";
@@ -12,6 +13,7 @@ vi.mock("../../lib/ipc", () => ({
   listAccounts: vi.fn(),
   getBalances: vi.fn(),
   selectAccount: vi.fn(),
+  coachCancel: vi.fn(() => Promise.resolve()),
 }));
 
 function connected(accountIds: number[], selectedAccountId: number): SessionState {
@@ -112,6 +114,38 @@ describe("AccountPicker", () => {
     await waitFor(() =>
       expect(screen.getByLabelText<HTMLSelectElement>("Account").value).toBe("22070"),
     );
+  });
+
+  it("a switch stops the running coach answer; one started after it stays", async () => {
+    useSessionStore.getState().setSession(connected([19816, 22070], 19816));
+    vi.mocked(ipc.listAccounts).mockResolvedValue([]);
+    vi.mocked(ipc.getBalances).mockResolvedValue(balances(19816, "REG_T"));
+    const next = connected([19816, 22070], 22070);
+    const ask = (requestId: string) => {
+      const store = useCoachStore.getState();
+      const id = store.begin({ kind: "ask", question: "Hi?" });
+      store.attach(id, { requestId, conversationId: "c" });
+    };
+    useCoachStore.getState().clearConversation();
+    ask("r1");
+    vi.mocked(ipc.selectAccount).mockResolvedValueOnce(next);
+    renderPicker();
+    fireEvent.change(screen.getByLabelText("Account"), { target: { value: "22070" } });
+    await waitFor(() => expect(ipc.coachCancel).toHaveBeenCalledExactlyOnceWith("r1"));
+    await waitFor(() => expect(useCoachStore.getState().turns).toEqual([]));
+
+    // `session-changed` got here first and has already cleared; this is a new question.
+    vi.mocked(ipc.selectAccount).mockImplementationOnce(() => {
+      useSessionStore.getState().setSession(connected([19816, 22070], 19816));
+      ask("r2");
+      return Promise.resolve(connected([19816, 22070], 19816));
+    });
+    await waitFor(() => expect(screen.getByLabelText("Account")).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Account"), { target: { value: "19816" } });
+    await waitFor(() => expect(ipc.selectAccount).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByLabelText("Account")).toBeEnabled());
+    expect(useCoachStore.getState().turns).toHaveLength(1);
+    expect(ipc.coachCancel).toHaveBeenCalledTimes(1);
   });
 
   it("surfaces a failed switch as a session error", async () => {

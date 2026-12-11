@@ -82,6 +82,7 @@ const COMMANDS: &[&str] = &[
     "learn_glossary",
     "guided_broad_funds",
     "guided_plan_order",
+    "guided_instrument_fit",
     "mode_get",
     "mode_set_pro",
     "mode_set_guided",
@@ -108,6 +109,20 @@ const COMMANDS: &[&str] = &[
     "journal_list",
     "journal_add",
     "journal_update",
+    "coach_status",
+    "coach_consent_text",
+    "coach_consent_accept",
+    "coach_opt_out",
+    "coach_set_key",
+    "coach_forget_key",
+    "coach_get_settings",
+    "coach_update_settings",
+    "coach_usage",
+    "coach_ask",
+    "coach_cancel",
+    "coach_explain_term",
+    "coach_company_summary",
+    "coach_feedback",
 ];
 
 fn main() {

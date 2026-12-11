@@ -72,7 +72,7 @@ jobs:
           pnpm lint
           pnpm typecheck
           pnpm test
-          node --test mock/stateful.test.mjs
+          node --test mock/stateful.test.mjs mock/coach.test.mjs
 
       - name: Rust format, clippy, and unit tests
         working-directory: src-tauri

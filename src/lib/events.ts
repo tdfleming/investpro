@@ -11,6 +11,7 @@ import type {
   AccountBalances,
   AlertFiredEvent,
   AppErrorKind,
+  CoachResponseEvent,
   MarketDataSnapshot,
   ModeState,
   Money,
@@ -86,6 +87,7 @@ export const paperKeys = {
 };
 
 export type TauriEventMap = {
+  "coach-response": CoachResponseEvent;
   "session-changed": SessionState;
   "live-trading-changed": { on: boolean };
   "poller-health": PollerHealthEvent;
