@@ -1,6 +1,6 @@
 // Today: plain-language holdings table (UI_SPEC §10.3 item 4). Read-only; rows open the
 // instrument page. Money stays a string (CLAUDE.md rule 3).
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Badge,
@@ -130,6 +130,8 @@ export type HoldingsCardProps = {
   /** `dataUpdatedAt` of the positions query (0 = never). */
   updatedAt: number;
   intervalMs: number;
+  /** Under a row (Holdings: "Revisit why you bought it"); null for nothing. */
+  belowRow?: (row: HoldingRow) => ReactNode;
 };
 
 export function HoldingsCard({
@@ -140,6 +142,7 @@ export function HoldingsCard({
   onRetry,
   updatedAt,
   intervalMs,
+  belowRow,
 }: HoldingsCardProps) {
   const navigate = useNavigate();
   const at = useMemo(() => (updatedAt > 0 ? new Date(updatedAt).toISOString() : null), [updatedAt]);
@@ -175,6 +178,7 @@ export function HoldingsCard({
               navigate(`/instrument/${encodeURIComponent(r.position.instrument_id)}`)
             }
             rowLabel={(r) => `${r.name ?? r.position.symbol}, open company page`}
+            belowRow={belowRow}
           />
         )
       ) : isPending ? (

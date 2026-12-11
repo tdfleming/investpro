@@ -37,4 +37,9 @@ export const HOLDINGS_COPY = {
   /** Invented. */
   resultsTitle: "Rebalance results",
   done: "Done",
+  revisit: "Revisit why you bought it",
+  /** Invented (N6-02). */
+  revisitAsking: "The coach is reading why you bought it. It can take a minute.",
+  /** Invented (N6-02): the accessible name of the part under a row. */
+  revisitFor: (name: string) => `Why you bought ${name}`,
 } as const;

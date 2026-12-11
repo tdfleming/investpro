@@ -1,4 +1,4 @@
-// Journal (`/journal`; UI_SPEC §10.8 without the coach parts, task N3-05). Trade entries are
+// Journal (`/journal`; UI_SPEC §10.8, tasks N3-05 and N6-02). Trade entries are
 // written by Rust at submit (never here); this screen lists them, filters by money, expands
 // one entry, saves the user's reflection (`journal_update` with `outcomeNote` only) and adds
 // free notes (`journal_add`). Nothing here can place, change or cancel an order.
@@ -24,6 +24,7 @@ import { REASON_LABEL } from "../trade/copy";
 import { FactList } from "../trade/FactList";
 import { journalKeyRoot } from "../trade/queries";
 import { fmtEntryDate, JOURNAL_COPY, OUTCOME_BADGE } from "./copy";
+import { MonthlyReviewCard } from "./MonthlyReviewCard";
 
 type Filter = "all" | Money;
 
@@ -105,6 +106,8 @@ export function JournalPage() {
           {JOURNAL_COPY.noteAdded}
         </p>
       )}
+
+      <MonthlyReviewCard entries={items} filter={filter} />
 
       {list.isPending ? (
         <div className="flex flex-col gap-2" data-testid="journal-loading">
