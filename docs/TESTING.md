@@ -482,7 +482,9 @@ the total cost. The user reads the advice-language results before any build is s
 ### 7.6 Frontend tests (planned)
 
 - `RichText`: every supported construct; links, images, HTML and code fences render as
-  literal text; unknown `{{fig}}` / `[[c]]` render nothing.
+  literal text; unknown `{{fig}}` / `[[c]]` render nothing. As built (N4-04):
+  `src/components/RichText.test.tsx`, plus hostile input (200,000-character lines, unclosed
+  and nested markers), every prefix of an answer, and streaming.
 - Advice-language lint (`src/lib/adviceLint.test.ts`): scans Guided UI string modules,
   lesson files and the coach prompt files (read from `src-tauri/resources/`) for the
   UI_SPEC §10.13 banned list.
@@ -490,4 +492,5 @@ the total cost. The user reads the advice-language results before any build is s
   `money == 'practice'`; absent in real; the live toggle hidden in practice.
 - Trade stepper: Next disabled while blocked; cool-off countdown from `coolOffUntil`;
   every step reachable by keyboard.
-- Contrast rows for `--practice*` / `--coach*` (UI_SPEC §10.1) in `contrast.test.ts`.
+- Contrast rows for `--practice*` / `--coach*` (UI_SPEC §10.1) in `contrast.test.ts` (as
+  built, N2-03 / N4-04).

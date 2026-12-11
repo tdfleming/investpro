@@ -30,6 +30,13 @@ export {
 } from "./PracticeBadge";
 export { Price, type PriceProps } from "./Price";
 export { Qty, type QtyProps } from "./Qty";
+export {
+  RichText,
+  type RichTextCitation,
+  type RichTextFigure,
+  type RichTextProps,
+  type RichTextSource,
+} from "./RichText";
 export { Segmented, type SegmentedOption, type SegmentedProps } from "./Segmented";
 export { Select, type SelectOption, type SelectProps } from "./Select";
 export { Skeleton, type SkeletonProps } from "./Skeleton";

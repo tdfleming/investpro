@@ -37,6 +37,10 @@
   --color-practice-text: var(--practice-text);
   --color-practice-soft: var(--practice-soft);
   --color-practice-line: var(--practice-line);
+  --color-coach: var(--coach);
+  --color-coach-text: var(--coach-text);
+  --color-coach-soft: var(--coach-soft);
+  --color-coach-line: var(--coach-line);
   --color-white: #ffffff;
   --color-transparent: transparent;
 
