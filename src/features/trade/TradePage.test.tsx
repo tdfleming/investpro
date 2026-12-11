@@ -2,7 +2,7 @@
 // blocks, the gauge, the facts with "Coach unavailable…", preview with the plan id (real
 // and practice), the cool-off countdown, Rust's dialogs being declined, the results, and a
 // keyboard-only run. Only the commands this screen may call are mocked.
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, focusManager, onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -15,9 +15,12 @@ import type {
   Instrument,
   ModeState,
   PaperPosition,
+  PretradeReview,
   PreviewResult,
 } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
+import { COACH_COPY } from "../coach/copy";
+import { NEW, ON, TEXT_CHANGED, answer, appError, deferred } from "../coach/testUtils";
 import { useModeStore } from "../shell/modeStore";
 import { useSessionStore } from "../shell/sessionStore";
 import { TRADE_COPY } from "./copy";
@@ -34,6 +37,9 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 vi.mock("../../lib/ipc", () => ({
+  coachStatus: vi.fn(),
+  coachPretradeReview: vi.fn(),
+  coachFeedback: vi.fn(),
   getInstrument: vi.fn(),
   searchInstruments: vi.fn(),
   guidedPlanOrder: vi.fn(),
@@ -160,14 +166,15 @@ function setMoney(money: "practice" | "real") {
   useModeStore.getState().setState({ ...GUIDED, money });
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, client = createQueryClient()) {
   return render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/trade" element={<TradePage />} />
           <Route path="/trade/:instrumentId" element={<TradePage />} />
           <Route path="/today" element={<h1>Today page</h1>} />
+          <Route path="/coach/consent" element={<h1>Consent page</h1>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -200,6 +207,8 @@ function reasonLabel(r: string): string {
 describe("TradePage", () => {
   beforeEach(() => {
     listeners.clear();
+    vi.mocked(ipc.coachStatus).mockReset().mockResolvedValue(NEW);
+    vi.mocked(ipc.coachPretradeReview).mockReset();
     vi.mocked(ipc.getInstrument).mockReset().mockResolvedValue(instrument());
     vi.mocked(ipc.searchInstruments).mockReset().mockResolvedValue([]);
     vi.mocked(ipc.guidedPlanOrder).mockReset().mockResolvedValue(plan());
@@ -321,7 +330,7 @@ describe("TradePage", () => {
     expect(screen.getByRole("button", { name: TRADE_COPY.changeHow })).toBeInTheDocument();
     await user.click(next());
 
-    // 5. Coach check (no AI until N5)
+    // 5. Coach check, with the coach off
     expect(stepHeading()).toHaveTextContent("Before you decide");
     const facts = screen.getByTestId("fact-list");
     expect(within(facts).getByText("Fits your plan's limits.")).toBeInTheDocument();
@@ -332,7 +341,10 @@ describe("TradePage", () => {
       ),
     ).toBeInTheDocument();
     expect(within(facts).getByRole("img", { name: "Heads up" })).toBeInTheDocument();
-    expect(screen.getByText("Coach unavailable. These checks still apply.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Coach unavailable. These checks still apply."),
+    ).toBeInTheDocument();
+    expect(ipc.coachPretradeReview).not.toHaveBeenCalled();
     await user.click(next());
 
     // 6. Review and confirm
@@ -374,6 +386,133 @@ describe("TradePage", () => {
     expect(await screen.findByText(TRADE_COPY.noteSaved)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(await screen.findByText("Today page")).toBeInTheDocument();
+  });
+
+  describe("coach check", () => {
+    const UNAVAILABLE = "Coach unavailable. These checks still apply.";
+    const review = (o: Partial<PretradeReview> = {}): PretradeReview => ({
+      facts: plan().facts,
+      answer: answer({ route: "pretrade_review", text: "It stays under your limit." }),
+      ...o,
+    });
+    const back = () => screen.getByRole("button", { name: TRADE_COPY.back });
+    const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 20)));
+
+    async function toCheck(user: ReturnType<typeof userEvent.setup>) {
+      vi.mocked(ipc.coachStatus).mockResolvedValue(ON);
+      const client = createQueryClient();
+      renderAt(`/trade/${ID}?side=buy`, client);
+      await throughAmount(user);
+      await user.click(next());
+      await user.click(next());
+      expect(stepHeading()).toHaveTextContent("Before you decide");
+      return client;
+    }
+
+    it("facts at once, then the note; Next never waits for it", async () => {
+      const user = userEvent.setup();
+      const answered = deferred<PretradeReview>();
+      vi.mocked(ipc.coachPretradeReview).mockReturnValue(answered.promise);
+      await toCheck(user);
+      expect(screen.getByTestId("fact-list")).toHaveTextContent("Fits your plan's limits.");
+      expect(await screen.findByText(COACH_COPY.checkLoading)).toBeInTheDocument();
+      expect(next()).toBeEnabled();
+      answered.resolve(review());
+      const note = await screen.findByTestId("coach-note");
+      expect(note).toHaveTextContent("It stays under your limit.");
+      expect(note).toHaveTextContent(COACH_COPY.disclaimer);
+      expect(screen.queryByText(UNAVAILABLE)).not.toBeInTheDocument();
+      expect(unnamedControls()).toEqual([]);
+    });
+
+    it("sending feedback on the note doesn't press Next", async () => {
+      const user = userEvent.setup();
+      vi.mocked(ipc.coachPretradeReview).mockResolvedValue(review());
+      vi.mocked(ipc.coachFeedback).mockResolvedValue(undefined);
+      await toCheck(user);
+      await user.click(await screen.findByRole("button", { name: "Not helpful" }));
+      await user.click(screen.getByRole("button", { name: "Send feedback" }));
+      expect(ipc.coachFeedback).toHaveBeenCalledExactlyOnceWith("answer-1", "down", undefined);
+      expect(stepHeading()).toHaveTextContent("Before you decide");
+    });
+
+    it("asks once per plan: not on Back and Next, focus, reconnect or 'refetch everything'", async () => {
+      const user = userEvent.setup();
+      vi.mocked(ipc.coachPretradeReview).mockResolvedValue(review());
+      const client = await toCheck(user);
+      await screen.findByTestId("coach-note");
+      await user.click(back());
+      await user.click(next());
+      expect(await screen.findByTestId("coach-note")).toBeInTheDocument();
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+        await client.invalidateQueries();
+      });
+      focusManager.setFocused(undefined);
+      await settle();
+      expect(ipc.coachPretradeReview).toHaveBeenCalledExactlyOnceWith("plan-1");
+    });
+
+    it("a plan replaced underneath is sent only when the user asks", async () => {
+      const user = userEvent.setup();
+      vi.mocked(ipc.coachPretradeReview).mockResolvedValue(review());
+      await toCheck(user);
+      await screen.findByTestId("coach-note");
+      await user.click(next());
+      vi.mocked(ipc.guidedPlanOrder).mockResolvedValue(plan({ planId: "plan-2" }));
+      await user.click(back());
+      await user.click(await screen.findByRole("button", { name: COACH_COPY.checkAsk }));
+      expect(vi.mocked(ipc.coachPretradeReview).mock.calls).toEqual([["plan-1"], ["plan-2"]]);
+      expect(await screen.findByTestId("coach-note")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["the command fails", () => Promise.reject(appError("blocked", "This plan has expired."))],
+      [
+        "the coach fails",
+        () => Promise.resolve(review({ answer: null, coachError: appError("api", "Down.") })),
+      ],
+    ])("%s: the facts, the fixed line, and Next works; no retry", async (_, reply) => {
+      const user = userEvent.setup();
+      vi.mocked(ipc.coachPretradeReview).mockImplementation(reply);
+      await toCheck(user);
+      expect(await screen.findByText(UNAVAILABLE)).toBeInTheDocument();
+      expect(screen.getByTestId("fact-list")).toBeInTheDocument();
+      await user.click(back());
+      await user.click(next());
+      await settle();
+      expect(ipc.coachPretradeReview).toHaveBeenCalledTimes(1);
+      await user.click(next());
+      expect(stepHeading()).toHaveTextContent("Review and confirm");
+    });
+
+    it("over the monthly limit: says so too", async () => {
+      const user = userEvent.setup();
+      const limit = COACH_COPY.capReached("$10.00");
+      vi.mocked(ipc.coachPretradeReview).mockResolvedValue(
+        review({ answer: null, coachError: appError("blocked", limit) }),
+      );
+      await toCheck(user);
+      expect(await screen.findByText(`${UNAVAILABLE} ${limit}`)).toBeInTheDocument();
+    });
+
+    it("new consent text: the facts, and the way to the text", async () => {
+      const user = userEvent.setup();
+      vi.mocked(ipc.coachStatus).mockResolvedValue(TEXT_CHANGED);
+      renderAt(`/trade/${ID}?side=buy`);
+      await throughAmount(user);
+      await user.click(next());
+      await user.click(next());
+      expect(await screen.findByText(UNAVAILABLE)).toBeInTheDocument();
+      expect(screen.getByText(COACH_COPY.textChanged)).toBeInTheDocument();
+      expect(next()).toBeEnabled();
+      expect(ipc.coachPretradeReview).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Review what's sent" }));
+      expect(screen.getByRole("heading", { name: "Consent page" })).toBeInTheDocument();
+    });
   });
 
   it("re-plans once, ≥ 500 ms after the last keystroke", async () => {

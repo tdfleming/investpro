@@ -147,13 +147,8 @@ export function FeedbackRow({
         )}
       </div>
       {sent === undefined && rating !== null && (
-        <form
-          className="flex flex-col gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
+        // Not a <form>: the Guided trade shows this inside its own, and a submit would reach it.
+        <div className="flex flex-col gap-2">
           <label htmlFor={commentId} className="text-[12px] font-semibold text-muted">
             {FEEDBACK_COPY.comment}
           </label>
@@ -168,7 +163,7 @@ export function FeedbackRow({
           />
           {hint && <p className="text-[12px] text-muted">{hint}</p>}
           <div className="flex items-center gap-2">
-            <Button type="submit" variant="secondary" size="sm" disabled={busy}>
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void submit()}>
               {busy ? FEEDBACK_COPY.sending : FEEDBACK_COPY.send}
             </Button>
             <Button
@@ -190,7 +185,7 @@ export function FeedbackRow({
               {error.requestId && <span className="font-num"> Request ID: {error.requestId}</span>}
             </p>
           )}
-        </form>
+        </div>
       )}
     </div>
   );

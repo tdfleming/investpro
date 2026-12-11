@@ -33,6 +33,7 @@ export const JOURNAL_COPY = {
   noFacts: "No checks were shown.",
   coachTitle: "Coach note at the time",
   yourReason: (note: string) => `Your note: ${note}`,
+  coachReadAs: (reason: string) => `The coach read your note as: ${reason}`,
   priceAt: (price: string) => `Price at the time: ${fmtPrice(price)}`,
   shares: (qty: string) => `${fmtQty(qty)} shares`,
   amount: (amount: string) => `Amount: ${fmtMoney(amount)}`,

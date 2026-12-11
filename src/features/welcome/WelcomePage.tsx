@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Callout, ErrorState, Skeleton } from "../../components";
 import { toAppError } from "../../lib/types";
+import { CoachDraftNote, CoachDrafting } from "../plan/CoachDraft";
 import { PlanEditor } from "../plan/PlanEditor";
 import { PLAN_COPY } from "../plan/planCopy";
 import { useProfile } from "../plan/queries";
@@ -45,6 +46,8 @@ function PlanStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }
       <p className="text-[14px] text-text-2">{PLAN_COPY.lead}</p>
       {start.state === "loading" ? (
         <Skeleton w="100%" h={320} />
+      ) : start.state === "drafting" ? (
+        <CoachDrafting onUseStarter={start.showTemplate}>{skip}</CoachDrafting>
       ) : start.state === "error" ? (
         <ErrorState error={start.error} onRetry={start.retry} />
       ) : start.state === "no_profile" ? (
@@ -53,7 +56,16 @@ function PlanStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }
           <div>{skip}</div>
         </>
       ) : (
-        <PlanEditor initial={start.plan} showSaved={false} onSaved={onDone} extraActions={skip} />
+        <>
+          <CoachDraftNote draft={start.coachDraft} />
+          <PlanEditor
+            key={start.formKey}
+            initial={start.plan}
+            showSaved={false}
+            onSaved={onDone}
+            extraActions={skip}
+          />
+        </>
       )}
     </div>
   );

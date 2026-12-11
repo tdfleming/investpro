@@ -25,8 +25,10 @@ import {
   INST,
   NEW,
   ON,
+  TEXT_CHANGED,
   answer,
   appError,
+  briefEvent,
   deferred,
   event,
 } from "./testUtils";
@@ -180,6 +182,19 @@ describe("dock in Guided mode", () => {
     expect(screen.getByTestId("where")).toHaveTextContent("/coach/consent");
   });
 
+  it("new consent text: says so, and the consent screen comes back here", async () => {
+    const user = userEvent.setup();
+    openDock(TEXT_CHANGED);
+    renderShell("/journal");
+    expect(
+      await screen.findByText("The consent text changed. Please review it again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(COACH_COPY.notSetUp)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Set up the coach" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Review what's sent" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/coach/consent");
+  });
+
   it("says the coach is fake in the mock build only", async () => {
     openDock();
     const first = renderShell();
@@ -290,7 +305,22 @@ describe("asking", () => {
     expect(turns()[0]).not.toHaveTextContent("Not mine.");
     await emit(event("other", "done", { answer: answer({ text: "Not mine either." }) }));
     expect(turns()[0]).not.toHaveTextContent("Not mine either.");
-    expect(useCoachStore.getState().early).toEqual([]);
+    expect(useCoachStore.getState().turns[0].early).toEqual([]);
+  });
+
+  it("ignores the brief's events, also before coach_ask has replied", async () => {
+    const user = userEvent.setup();
+    const started = deferred<{ requestId: string; conversationId: string }>();
+    vi.mocked(ipc.coachAsk).mockReturnValueOnce(started.promise);
+    openDock();
+    renderShell();
+    await send(user, "Hi");
+    await emit(briefEvent("r1", "streaming", { textDelta: "Brief text." }));
+    await act(async () => started.resolve({ requestId: "r1", conversationId: "conv-1" }));
+    await emit(briefEvent("r1", "done", { answer: answer({ text: "A whole brief." }) }));
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0]).not.toHaveTextContent(/brief/i);
+    expect(turns()[0]).toHaveAttribute("aria-busy", "true");
   });
 
   it("a whole answer can arrive before coach_ask replies", async () => {

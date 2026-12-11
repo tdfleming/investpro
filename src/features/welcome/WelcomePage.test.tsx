@@ -9,11 +9,15 @@ import * as ipc from "../../lib/ipc";
 import { createQueryClient } from "../../lib/queryClient";
 import type { InvestorProfile, PlanInput } from "../../lib/types";
 import { unnamedControls } from "../../test/a11y";
+import { COACH_COPY } from "../coach/copy";
+import { GUIDED_PRACTICE, NEW, ON } from "../coach/testUtils";
 import { useModeStore } from "../shell/modeStore";
 import { useFirstRunStore } from "./firstRun";
 import { WelcomePage } from "./WelcomePage";
 
 vi.mock("../../lib/ipc", () => ({
+  coachStatus: vi.fn(),
+  coachPlanDraft: vi.fn(),
   learnGlossary: vi.fn(() => Promise.resolve([])),
   modeGet: vi.fn(() => new Promise(() => {})),
   profileGet: vi.fn(),
@@ -91,6 +95,7 @@ async function answerAll(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(ipc.coachStatus).mockResolvedValue(NEW);
   useFirstRunStore.getState().reset();
   vi.mocked(ipc.profileGet).mockResolvedValue(null);
   vi.mocked(ipc.profileSave).mockResolvedValue(SAVED);
@@ -243,6 +248,34 @@ describe("Welcome step 3: My plan", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByLabelText(/^Broad funds \(core\)/)).toHaveValue("70");
+  });
+
+  it("with the coach on: starts from its draft, and Skip for now doesn't wait for it", async () => {
+    const user = userEvent.setup();
+    useModeStore.getState().setState(GUIDED_PRACTICE);
+    vi.mocked(ipc.coachStatus).mockResolvedValue(ON);
+    vi.mocked(ipc.coachPlanDraft).mockResolvedValueOnce({
+      kind: "plan_change",
+      proposalId: "prop-1",
+      plan: { ...TEMPLATE, source: "coach" },
+      changes: [],
+    });
+    const first = renderWelcome();
+    await toStep2(user);
+    await answerAll(user);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Drafted by the coach · check it")).toBeInTheDocument();
+    expect(ipc.coachPlanDraft).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    vi.mocked(ipc.coachPlanDraft).mockReturnValue(new Promise(() => {}));
+    renderWelcome();
+    await toStep2(user);
+    await answerAll(user);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText(COACH_COPY.planDrafting)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    await waitFor(() => expect(where()).toHaveTextContent("/today"));
   });
 
   it("Accept plan saves, accepts and opens step 4; Finish (practice) ends on Today", async () => {

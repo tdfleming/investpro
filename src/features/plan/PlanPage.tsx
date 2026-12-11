@@ -2,6 +2,7 @@
 // and see every saved version. Plans never move money, so there is no dialog.
 import { Link } from "react-router-dom";
 import { Callout, ErrorState, Skeleton } from "../../components";
+import { CoachDraftNote, CoachDrafting } from "./CoachDraft";
 import { PlanEditor } from "./PlanEditor";
 import { PLAN_COPY } from "./planCopy";
 import { PlanVersions } from "./PlanVersions";
@@ -18,6 +19,8 @@ export function PlanPage() {
 
       {start.state === "loading" ? (
         <Skeleton w="100%" h={320} />
+      ) : start.state === "drafting" ? (
+        <CoachDrafting onUseStarter={start.showTemplate} />
       ) : start.state === "error" ? (
         <ErrorState error={start.error} onRetry={start.retry} />
       ) : start.state === "no_profile" ? (
@@ -29,7 +32,8 @@ export function PlanPage() {
       ) : (
         <>
           {start.from === "draft" && <Callout tone="info" title={PLAN_COPY.editingDraft} />}
-          <PlanEditor initial={start.plan} />
+          <CoachDraftNote draft={start.coachDraft} />
+          <PlanEditor key={start.formKey} initial={start.plan} />
         </>
       )}
 

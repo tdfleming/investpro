@@ -1,4 +1,4 @@
-// Every coach string (docs/UI_SPEC.md §10.5, §10.9, §10.10, §10.13). Strings the spec gives are
+// Every coach string (docs/UI_SPEC.md §10.2, §10.3, §10.5, §10.6, §10.9, §10.10, §10.13). Strings the spec gives are
 // exact; the rest are listed under "As built" there.
 import type { CoachModel, CoachRoute, CoachScreenContext } from "../../lib/types";
 
@@ -87,6 +87,25 @@ export const COACH_COPY = {
   turnOff: "Turn off the coach",
   review: "Review what's sent",
   usageHint: "Usage is counted from Anthropic's replies. Your Anthropic bill is the final word.",
+
+  getBrief: "Get today's brief",
+  briefPrepared: (time: string) => `Prepared ${time} · from your holdings, news and events`,
+  briefReady: "Today's brief is ready.",
+  briefRefreshHint: "Makes a new brief. It counts toward your monthly limit.",
+
+  checkTitle: "The coach's note",
+  checkLoading: "The coach is reading these checks. You don't have to wait for it.",
+  checkUnavailable: "Coach unavailable. These checks still apply.",
+  checkReplaced: "These checks are new. The coach hasn't read them yet.",
+  checkAsk: "Ask the coach",
+  checkReviewLeaves: "Reviewing it leaves this trade. You'd start it again.",
+
+  planDrafting: "The coach is drafting your plan. It can take a minute.",
+  planUseStarter: "Use the starter plan now",
+  planStillDrafting: "The coach is still drafting your plan. You can keep going without it.",
+  planDraftReady: "The coach's draft is ready. Using it replaces what's on this page.",
+  planUseDraft: "Use the coach's draft",
+  planDraftFailed: "The coach couldn't draft a plan, so this is the starter plan.",
 
   companyTitle: "In plain English",
   whatItIs: (text: string) => `What it is: ${text}`,
