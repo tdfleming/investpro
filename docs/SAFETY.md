@@ -417,7 +417,9 @@ two such orders. Simulated timeout against the stateful mock.
 ## 9. Novice redesign: Guided mode (N-rules) and the coach (C-rules)
 
 **Status: planned (N-phases).** Nothing in this section is built yet except the §9.1
-plan bounds and broad-fund matching used by plan health (as built in N1-04, noted below); tasks are in
+plan bounds and broad-fund matching used by plan health (as built in N1-04, noted below)
+and the pure N-rules function `guided::rules::check` (as built in N3-01, noted in §9.2; not
+yet called by the gate or the paper engine, which is N3-02); tasks are in
 `TASKS.md` § Novice redesign and the rationale in `NOVICE_REDESIGN.md`. When built, it is
 enforced in Rust like §1–§8. **Every S-rule still applies to every real-money order in
 every mode**: Guided mode adds blocks and pauses on top of the existing gate; it never
@@ -524,6 +526,35 @@ can't drift. A blocked draft fails the whole preview with `blocked` and the rule
 | N-9 | **Practice never reaches ClearStreet's order endpoints.** `paper/` only reads (snapshot, instrument, market hours) through `ReadOnlyApi` (C-3), never imports `safety::trading`, never holds or builds a `TradingGuard`, never calls `send_json` / `send_instruction_json`. Paper submits still raise a native confirm (UI_SPEC §10.11 "Practice order") but don't need live trading on (no real money moves). As built (N2-01): `ReadOnlyApi` / `ReadOnlyClient` in `clearstreet/read_only.rs`; `paper/ledger.rs` and `paper/fills.rs`. As built (N2-02): `paper/engine.rs` (fill engine, own paper-token map, `pt-` tokens) holds only a `ReadOnlyApi`; the native dialogs are raised from `commands/paper.rs` (outside `paper/`, which may not import `safety::`). Every `paper_*` command is refused with `blocked` "You're using real money. Switch to practice money in Settings → Mode to use your practice account." while the money is real (decided in N2-02; IPC.md only said so for `paper_preview`); the engine still runs in real money, so resting practice orders keep filling or expiring. `paper_submit` re-checks the money after its dialog. | — |
 | N-10 | **Coach proposals obey N-1…N-7** when a proposal is turned into drafts (`coach_proposal_to_drafts`; for UX, blocked drafts come back as "Not added: {SYM} — {message}") **and again at preview** (authoritative). A proposal never carries a token, never skips the native dialog, and is dropped on a mode, money, account or session change. | — |
 
+As built (N3-01, `src-tauri/src/guided/rules.rs`, pure; wiring is N3-02):
+`check(&RuleContext, &[RuleDraft]) -> Result<GuidedCheck, GuidedRefusal>`. The context
+carries the Rust clock's `now`, the money, a fresh market-hours read (`None` = couldn't
+read → MARKET blocked), portfolio value, settled cash (paper cash in practice), the
+account's margin facts, the plan limits (`RuleLimits::from_plan`, D-N5 defaults without a
+plan), the broad-fund list, holdings, open orders, fresh quotes, executions (N-7) and known
+holidays. A refusal is a rule block (`GuidedBlock`: reason code, exact message, draft id;
+the first one in batch order, with every draft's N-1/N-4 shape checked before any amount)
+or an error (overflow → `validation` "That amount is too large."; a MARKET draft without a
+quote → `blocked` "No live price for {SYM} right now."). Choices where the table above is
+silent: N-1 MARKET also needs `now` inside today's regular schedule when the read gives
+one (early closes); `is_tradable == false` and a non-BUY/SELL side are
+`guided_instrument`; N-2's `{H}` is what is left to sell (long − open SELL orders − earlier
+SELL drafts, never below 0); N-3's `{cash}` is the cash left (`fmtMoney`), an open BUY
+without a limit price is priced at last × 1.01 and one that can't be priced makes the
+cash unknown (`guided_cash_unknown`); `{w}`, `{ceiling}`, `{p}` have one decimal at most
+("35.1", "35"); several acknowledgments in one batch keep the largest weight; a core
+acknowledgment's `limitPct` is `corePct + 10` and its message names `corePct` as the
+target (UI_SPEC §10.11); a SELL when the portfolio value is unknown gets no cool-off
+(BUYs are blocked); N-6's `pct` is the largest order's. N-7: the PDT numbers are the
+constants `PDT_EQUITY_THRESHOLD` (25000), `PDT_WINDOW_TRADING_DAYS` (5) and
+`PDT_BLOCK_AT_COUNT` (3) (OQ-8); an unknown margin type or equity counts as a margin
+account under 25000 (the stricter answer); a day's day trades per instrument are
+`min(buy runs, sell runs)` of its executions in time order (buy-sell = 1,
+buy-buy-sell = 1, buy-sell-buy-sell = 2); trading days skip weekends and the given
+holidays (`trading_days_back`, `day_trade_window_start` for the executions `from`); an
+earlier draft in the batch on the other side of the same instrument also makes a later
+draft a day trade, and each such draft raises the count for the next.
+
 Cancels: `cancel_order` and `cancel_all_orders` work in every mode (the kill switch stays
 in Guided real mode) and never need live trading (S-2 unchanged).
 
@@ -548,6 +579,14 @@ journal), and day trades (N-7). The model only explains these facts.
 
 Rust unit tests (`guided/rules.rs`, `safety/preview.rs`, `paper/`, `mode.rs`; FakeApi,
 FakeDialog, FakeClock), one per name:
+As built (N3-01): every N-1…N-7 name below that tests the rules themselves is in
+`guided/rules/tests.rs` (pure inputs, fixed clock). The ones that need the gate or the
+paper engine are N3-02's: `n1_guided_refuses_preview_replace`,
+`n1_pro_mode_unchanged_allows_stop_order`, `n4_guided_refuses_option_instruction`,
+`n4_pro_mode_instruction_unchanged`, `n5_ack_declined_sends_nothing`,
+`n6_submit_before_cool_off_blocked_token_kept`, `n6_submit_after_cool_off_proceeds_to_dialog`
+(N3-01 tests the pure pieces they use: `n1_replace_refusal_is_exact`,
+`n4_option_instruction_refusal_is_exact`, `n6_cool_off_refusal_counts_down_then_allows`).
 - N-1: `n1_guided_allows_common_stock_limit_day_sor`, `n1_guided_blocks_otc_venue`,
   `n1_guided_blocks_stop_and_trailing_types`, `n1_guided_blocks_market_order_outside_regular_session`,
   `n1_guided_blocks_ioc_fok_gtd_at_open_at_close`, `n1_guided_blocks_vwap_twap_dma`,
