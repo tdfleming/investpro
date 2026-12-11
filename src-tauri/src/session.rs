@@ -173,6 +173,13 @@ struct Inner {
     pending: Option<SecretString>,
 }
 
+/// [`Session::known_accounts`].
+pub struct KnownAccounts {
+    pub accounts: Vec<Account>,
+    /// The account saved in settings; may belong to an earlier key.
+    pub saved: Option<i64>,
+}
+
 pub struct Session {
     backend: KeyBackend,
     keys: Arc<KeyHolder>,
@@ -476,6 +483,20 @@ impl Session {
             .read()
             .map(|i| i.accounts.clone())
             .unwrap_or_default()
+    }
+
+    /// Every account of the connected key plus the one saved in settings, for the coach
+    /// (SAFETY.md C-6: their names and numbers are never sent). Unlike [`Self::accounts`],
+    /// not knowing them is an error.
+    pub fn known_accounts(&self) -> Result<KnownAccounts, AppError> {
+        let inner = self.inner()?;
+        if !matches!(inner.state, SessionState::Connected { .. }) || inner.accounts.is_empty() {
+            return Err(AppError::not_connected());
+        }
+        Ok(KnownAccounts {
+            accounts: inner.accounts.clone(),
+            saved: inner.preferred,
+        })
     }
 
     pub fn selected_account_id(&self) -> Option<i64> {

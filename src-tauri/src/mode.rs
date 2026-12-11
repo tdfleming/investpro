@@ -539,7 +539,9 @@ impl ModeService {
         if let Some(drop) = self.drop_paper_tokens.get() {
             drop();
         }
-        // Coach proposals are dropped here too once they exist (N4; SAFETY.md §9.1).
+        // The coach's conversations and running answers are dropped by the `mode-changed`
+        // emitter (lib.rs); from the new epoch on no older answer is used (coach/chat.rs).
+        // Coach proposals are dropped here too once they exist (N4-09; SAFETY.md §9.1).
 
         let json = serde_json::to_string(&next)?;
         let db = self.db.clone();

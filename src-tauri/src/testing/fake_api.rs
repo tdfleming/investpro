@@ -7,7 +7,7 @@
 // Shared test fake: not every test module uses every builder.
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -134,6 +134,8 @@ struct State {
     economic_events_error: Option<AppError>,
     /// When true, `GET /v1/instruments/{id}/events` answers with no events (else 404).
     instrument_events: bool,
+    /// By instrument id; see `with_sector`.
+    sectors: HashMap<String, Result<Value, AppError>>,
     /// When set, `GET /v1/instruments/{id}` fails with this error.
     instrument_error: Option<AppError>,
     /// Instrument GETs answered normally before `instrument_error` applies.
@@ -331,6 +333,7 @@ impl FakeApi {
                 economic_events: vec![],
                 economic_events_error: None,
                 instrument_events: false,
+                sectors: HashMap::new(),
                 instrument_error: None,
                 instrument_ok_first: 0,
                 instrument_gets: 0,
@@ -529,6 +532,12 @@ impl FakeApi {
     /// `GET /v1/instruments/{id}/events` answers `{instrument_id, earnings: []}`.
     pub fn with_instrument_events(self) -> Self {
         self.st().instrument_events = true;
+        self
+    }
+    /// `GET /v1/instruments/{id}/fundamentals` answers with this sector, or fails. An
+    /// instrument not named gets a 404.
+    pub fn with_sector(self, id: &str, sector: Result<Value, AppError>) -> Self {
+        self.st().sectors.insert(id.to_owned(), sector);
         self
     }
     /// `GET /v1/calendars/economic-events` fails with `e`.
@@ -1071,6 +1080,11 @@ impl ClearStreetApi for FakeApi {
                     Err(AppError::api("Not modelled by FakeApi").with_http_status(404))
                 }
             }
+            ["v1", "instruments", id, "fundamentals"] => match self.st().sectors.get(*id) {
+                Some(Ok(sector)) => Ok(env(json!({ "sector": sector }), 200)),
+                Some(Err(e)) => Err(e.clone()),
+                None => Err(AppError::api("No fundamentals").with_http_status(404)),
+            },
             ["v1", "calendars", "economic-events"] => {
                 let st = self.st();
                 if let Some(e) = &st.economic_events_error {

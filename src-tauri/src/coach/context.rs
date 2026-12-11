@@ -28,7 +28,7 @@ use crate::mode::Money;
 use crate::paper::engine::{PracticePortfolio, practice_portfolio};
 
 /// Most earlier turns of a conversation sent with a question.
-const MAX_TURNS: usize = 10;
+pub(super) const MAX_TURNS: usize = 10;
 
 // ---------------------------------------------------------------------------------------
 // Scope

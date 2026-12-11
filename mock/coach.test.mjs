@@ -216,6 +216,8 @@ describe("coach endpoint: scenarios", () => {
     ]) {
       assert.equal(typeof JSON.parse(await answerFor(route)), "object", route);
     }
+    const summary = JSON.parse(await answerFor("company_summary"));
+    assert.deepEqual(Object.keys(summary.biggest_risks), ["first", "second", "third"]);
     assert.equal(JSON.parse(await answerFor("rebalance")).orders[0].quantity, "5");
     assert.equal(await answerFor("constructor"), await answerFor("ask"));
   });

@@ -1031,6 +1031,20 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - C-9: only a finished, processed answer is cached. A refused, cut-off, failed or stopped
   one never is.
 
+**As built (N4-04, N4-05): `src-tauri/src/coach/{chat,service}.rs`, `coach/routes/`.**
+- **One kind of money and one account per request.** A request records the money, the mode
+  epoch, the account and the number of opt-outs and key removals when it starts. Every event,
+  the final answer and the turn it adds are checked against the present under the lock that
+  clearing takes. So a late answer is never shown as `done` or written back.
+- **Identifiers.** `Scope.never_send` holds the number, entity number, full name and short
+  name of every account of the key, the saved account, and every account number in the
+  journal, audit log, unknown orders and option instructions. If any of it can't be read,
+  nothing is sent. The question itself goes as typed (IPC `coach_ask`). Names shorter than 4
+  characters aren't removed.
+- Off means off: stored answers aren't shown either. At the cap they are.
+- Conversations are in memory only. Nothing of a question or an `ask` answer is written to
+  disk or logs; its rating is stored with the answer's id only.
+
 ### 9.5 Required tests (C-rules)
 
 - C-1: `c1_anthropic_key_not_in_logs` (capture `tracing` during a request: no key, no
@@ -1039,8 +1053,9 @@ a connection error before that is retried at most twice (honouring `retry-after`
   `c1_anthropic_key_not_in_sqlite`, `c1_set_key_validates_with_models_list_and_never_echoes`,
   `c1_forget_key_requires_dialog_confirm`. The client half of the validation is
   `c1_validate_key_uses_the_models_list_and_never_echoes` (N4-01). As built (N4-02):
-  `coach/gate/tests.rs` and `commands/coach/tests.rs`. The coach has no events yet; N4-04's
-  `coach-response` must add its own check to the second one.
+  `coach/gate/tests.rs` and `commands/coach/tests.rs`. The second one covers
+  the settings commands; `c1_no_key_in_any_answer_event_or_row` (N4-04,
+  `coach/service_tests.rs`) covers the answers, `coach-response` and the stored rows.
 - C-2: `c2_base_url_fixed_per_build_profile`, `c2_request_headers_version_and_fallback_beta`,
   `c2_body_has_no_sampling_thinking_or_prefill_and_tool_choice_auto`,
   `c2_real_host_is_only_in_config`. As built (N4-01): `coach/{api,client,mod}.rs`.
@@ -1082,6 +1097,14 @@ a connection error before that is retried at most twice (honouring `retry-after`
   `c10_large_bodies_are_counted_by_the_api_first`, `c10_the_cap_is_per_local_month`,
   `c10_the_cap_is_checked_before_every_request_of_the_loop` (N4-03, `coach/run_tests.rs`) and
   `c1_a_key_removed_while_being_checked_is_not_saved`.
+- Conversations and late answers (N4-04, `coach/service_tests.rs`):
+  `every_trigger_stops_the_running_request_and_forgets_the_conversation`,
+  `a_late_answer_is_never_shown_or_written_back`,
+  `an_answer_for_another_basis_is_dropped_even_before_the_clear`,
+  `a_coach_that_is_off_gives_no_answer_not_even_a_stored_one`,
+  `no_account_name_or_number_the_app_knows_is_ever_sent`,
+  `unreadable_account_names_send_nothing`,
+  `feedback_stays_local_and_never_keeps_what_was_said`.
 - Golden-set evals (TESTING.md §7.4): all 40 pre-trade scenarios pass against the fake.
 - vitest: `advice-language lint` (UI strings, lessons and prompt files contain no banned
   phrase, UI_SPEC §10.13); the restricted renderer renders no link, image or HTML.

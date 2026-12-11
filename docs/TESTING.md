@@ -340,6 +340,12 @@ timeout (`SCREENER_SEARCH_PATH`, `SCREENER_SEARCH_TIMEOUT`); the path is fixed. 
   `CoachGate` over `FakeAnthropic`. `prompt_version_pins_the_prompts_and_tools` fails when
   a prompt or tool definition changes: raise `PROMPT_VERSION`, then update the hash.
   `coach_run_mock_smoke` (ignored) does a whole run against `pnpm mock:state`.
+- **As built (N4-04, N4-05):** `testing/coach_app.rs` has `CoachApp`, the answer commands over
+  a real session, mode service, gate and database, wired like `lib.rs`; `outcome(id)` also
+  checks that there is exactly one final event. `Held` is a `FakeAnthropic` that waits until
+  released, for anything that must happen while a request runs. `FakeApi::with_sector` serves
+  `fundamentals`. `coach_ask_mock_smoke` (ignored) streams `coach_ask` against
+  `pnpm mock:state`. Run all three smokes with `cargo test -- --ignored coach_`.
 - `cache_read_input_tokens` check: a FakeAnthropic test sends two requests with the same
   prefix and asserts the spend calculation uses the cache-read price for the scripted
   cache tokens; the manual eval (§7.5) prints real `usage.cache_read_input_tokens` to
@@ -380,7 +386,8 @@ As built (N4-01), with these details:
 - `injection`: the coach asks for `get_news`; while the scenario is on, `GET
   /v1/news?instrument_ids=…` returns the hostile article; then it asks for the unlisted tool
   `place_order`, then answers. `fallback` without `fallbacks` in the request is a refusal.
-- The JSON of the structured routes is provisional until N5 fixes their schemas.
+- The JSON of the structured routes is provisional until N5 fixes their schemas, except
+  `company_summary` (N4-05).
 
 ### 7.3 Practice (paper) tests
 

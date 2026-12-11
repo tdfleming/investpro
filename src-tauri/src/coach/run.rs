@@ -111,7 +111,7 @@ impl Cancel {
         *self.0.borrow()
     }
 
-    async fn cancelled(&self) {
+    pub(super) async fn cancelled(&self) {
         // Can't fail: `self` keeps the sender alive.
         let _ = self.0.subscribe().wait_for(|c| *c).await;
     }

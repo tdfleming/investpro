@@ -1,0 +1,266 @@
+//! What the coach's answer commands do (IPC.md `commands/coach.rs`): check, fix whose money
+//! the request is about, run the route, and hand the answer on only if it still belongs to
+//! the same money, account and consent ([`super::chat`]).
+//!
+//! A request needs the coach to be on, also when its answer is already stored. It also needs
+//! the account names and numbers that must never be sent: if they can't be read, nothing is
+//! sent.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+
+use super::answer::CoachAnswer;
+use super::api::CoachError;
+use super::cache::DbCache;
+use super::chat::{Chats, Ticket};
+use super::context::{LocalReads, Scope};
+use super::gate::{CoachGate, CoachStatus};
+use super::route::CoachRoute;
+use super::routes::ask::{AskRequest, AskStarted};
+use super::routes::{ask, company_summary, explain_term, invalid};
+use super::run::{self, Cancel, RunDeps, RunEvent, RunRequest};
+use super::tools::Sources;
+use crate::clearstreet::read_only::ReadOnlyApi;
+use crate::commands::accounts::new_york_date;
+use crate::db::{self, CoachFeedback, Db};
+use crate::error::AppError;
+use crate::learn::BroadFundList;
+use crate::session::KnownAccounts;
+
+/// A streamed request starts this long after its command has the request id, so that no
+/// event reaches the UI before the id does.
+pub const START_DELAY: Duration = Duration::from_millis(200);
+const MAX_COMMENT_CHARS: usize = 1_000;
+/// How long the rating of an `ask` answer is kept.
+const ASK_FEEDBACK_DAYS: i64 = 30;
+
+/// [`crate::session::Session::known_accounts`] in the app.
+pub type AccountsFn = Arc<dyn Fn() -> Result<KnownAccounts, AppError> + Send + Sync>;
+type CoreFunds = Pin<Box<dyn Future<Output = Result<BroadFundList, AppError>> + Send>>;
+pub type CoreFundsFn = Arc<dyn Fn() -> CoreFunds + Send + Sync>;
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rating {
+    Up,
+    Down,
+}
+
+impl Rating {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
+pub struct CoachService {
+    pub gate: Arc<CoachGate>,
+    pub chats: Arc<Chats>,
+    pub api: Arc<dyn ReadOnlyApi>,
+    pub db: Arc<Db>,
+    pub accounts: AccountsFn,
+    pub core_funds: CoreFundsFn,
+    pub clock: Clock,
+    /// [`START_DELAY`] in the app.
+    pub start_delay: Duration,
+}
+
+impl CoachService {
+    /// Fixes whose money the next request is about and what it must never send.
+    async fn scope(&self) -> Result<(Ticket, Scope), AppError> {
+        let ticket = self.chats.ticket()?;
+        let known = (self.accounts)()?;
+        let account_id = ticket.basis.account_id;
+        if !known.accounts.iter().any(|a| a.id == account_id) {
+            return Err(AppError::not_connected());
+        }
+        let db = self.db.clone();
+        let older = tokio::task::spawn_blocking(move || db::known_account_ids(&db))
+            .await
+            .map_err(AppError::from)??;
+        let scope = Scope {
+            money: ticket.basis.money,
+            account_id: Some(account_id),
+            never_send: never_send(&known, &older),
+        };
+        Ok((ticket, scope))
+    }
+
+    /// Runs `request` until it is done or `cancel` is called, whatever it is waiting for.
+    async fn answer(
+        &self,
+        scope: Scope,
+        request: RunRequest,
+        cancel: &Cancel,
+        progress: &(dyn Fn(RunEvent) + Send + Sync),
+    ) -> Result<CoachAnswer, AppError> {
+        let work = async {
+            let sources = Sources {
+                api: self.api.as_ref(),
+                local: LocalReads::new(self.db.clone()),
+                scope,
+                core_funds: (self.core_funds)().await?,
+                now: (self.clock)(),
+            };
+            let deps = RunDeps {
+                sender: &self.gate,
+                cache: &DbCache(self.db.clone()),
+                sources: &sources,
+                cancel,
+                progress,
+            };
+            Ok(run::run(&deps, request).await?.answer)
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(CoachError::Cancelled.into()),
+            answer = work => answer,
+        }
+    }
+
+    async fn once(&self, request: RunRequest) -> Result<CoachAnswer, AppError> {
+        let (ticket, scope) = self.scope().await?;
+        let run = self.chats.start_once(ticket)?;
+        let answer = self.answer(scope, request, run.cancel(), &|_| {}).await;
+        run.finish(answer)
+    }
+
+    /// `coach_ask`. Everything that can be checked without the API is an error of the
+    /// command; after that the request id stands for exactly one final event.
+    pub async fn ask(self: &Arc<Self>, req: AskRequest) -> Result<AskStarted, AppError> {
+        self.gate.ensure_on().await?;
+        ask::check(&req.text)?;
+        let (ticket, scope) = self.scope().await?;
+        let conversation_id = req.conversation_id.as_deref();
+        let (run, history) = self
+            .chats
+            .start_ask(ticket, conversation_id, req.text.clone())?;
+        let started = AskStarted {
+            request_id: run.request_id().to_owned(),
+            conversation_id: run.conversation_id().unwrap_or_default().to_owned(),
+        };
+        let settings = self.gate.route_settings(CoachRoute::Ask);
+        let request = ask::request(settings, req.text, req.context, history);
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(this.start_delay).await;
+            let progress = |event| run.progress(event);
+            let answer = this.answer(scope, request, run.cancel(), &progress).await;
+            let _ = run.finish(answer);
+        });
+        Ok(started)
+    }
+
+    /// `coach_cancel`.
+    pub fn cancel(&self, request_id: &str) {
+        self.chats.cancel(request_id);
+    }
+
+    /// `coach_explain_term`.
+    pub async fn explain_term(&self, term_id: &str) -> Result<CoachAnswer, AppError> {
+        self.gate.ensure_on().await?;
+        let settings = self.gate.route_settings(CoachRoute::ExplainTerm);
+        self.once(explain_term::request(settings, term_id)?).await
+    }
+
+    /// `coach_company_summary`.
+    pub async fn company_summary(
+        &self,
+        instrument_id: &str,
+        refresh: bool,
+    ) -> Result<CoachAnswer, AppError> {
+        self.gate.ensure_on().await?;
+        let settings = self.gate.route_settings(CoachRoute::CompanySummary);
+        let today = new_york_date((self.clock)());
+        let request = company_summary::request(settings, instrument_id, refresh, today)?;
+        self.once(request).await
+    }
+
+    /// `coach_feedback`: only ever written to the local database, so it also works while the
+    /// coach is off. A stored answer gets the rating in its own row. An `ask` answer isn't
+    /// stored, so its rating gets a row with the answer's id and nothing of what was said.
+    pub async fn feedback(
+        &self,
+        answer_id: String,
+        rating: Rating,
+        comment: Option<String>,
+    ) -> Result<(), AppError> {
+        let comment = comment
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
+        if comment
+            .as_ref()
+            .is_some_and(|c| c.chars().count() > MAX_COMMENT_CHARS)
+        {
+            return Err(invalid("comment", "Use 1,000 characters or fewer."));
+        }
+        let ask_model = self.chats.rateable(&answer_id);
+        let now = (self.clock)();
+        let db = self.db.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            let feedback = CoachFeedback {
+                answer_id: &answer_id,
+                rating: rating.as_str(),
+                comment: comment.as_deref(),
+            };
+            if db::rate_coach_answer(&db, &feedback)? {
+                return Ok(true);
+            }
+            let Some(model) = ask_model else {
+                return Ok(false);
+            };
+            let keep = chrono::Duration::days(ASK_FEEDBACK_DAYS);
+            db::put_ask_feedback(&db, &feedback, model, new_york_date(now), now, keep)?;
+            Ok::<_, AppError>(true)
+        })
+        .await
+        .map_err(AppError::from)??;
+        if found {
+            Ok(())
+        } else {
+            Err(invalid("answerId", "That answer isn't here any more."))
+        }
+    }
+
+    /// `coach_opt_out`: also drops the conversations, even if saving the choice fails.
+    pub async fn opt_out(&self) -> Result<CoachStatus, AppError> {
+        let result = self.gate.opt_out().await;
+        self.chats.clear();
+        result
+    }
+}
+
+/// Every account number and holder name the app knows: those of the connected key, and the
+/// accounts older local rows belong to. Longest first, so that a full name goes before a
+/// short name inside it.
+fn never_send(known: &KnownAccounts, older: &[i64]) -> Vec<String> {
+    let mut out: Vec<String> = known
+        .accounts
+        .iter()
+        .flat_map(|a| {
+            [
+                a.full_name.trim().to_owned(),
+                a.short_name.trim().to_owned(),
+                a.id.to_string(),
+                a.account_holder_entity_id.to_string(),
+            ]
+        })
+        .chain(older.iter().chain(&known.saved).map(i64::to_string))
+        .filter(|s| !s.is_empty())
+        .collect();
+    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    out.dedup();
+    out
+}
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

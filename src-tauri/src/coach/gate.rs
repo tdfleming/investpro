@@ -129,6 +129,16 @@ impl CoachGate {
         }
     }
 
+    /// `blocked` while the coach is off. For commands that may answer from the cache,
+    /// without a request: they are refused too.
+    pub async fn ensure_on(self: &Arc<Self>) -> Result<(), AppError> {
+        self.blocking(|gate| {
+            let state = gate.state();
+            gate.check_enabled(&state)
+        })
+        .await
+    }
+
     /// What every coach request must pass before anything is sent, `count_tokens`
     /// included. `body` is the exact request body: its model, `max_tokens` and size give
     /// the worst case. Errors: `blocked` (coach off, cap reached), or the error of
@@ -216,10 +226,10 @@ impl CoachGate {
         Ok(result?)
     }
 
-    /// Changes on every opt-out and key removal, for code that keeps coach state in memory
-    /// (a conversation) and must drop it then.
-    pub fn watch_revoked(&self) -> watch::Receiver<u64> {
-        self.revoked.subscribe()
+    /// How many opt-outs and key removals there have been. Code that keeps coach state in
+    /// memory (a conversation, a late answer) must drop it when this changes.
+    pub fn revocations(&self) -> u64 {
+        *self.revoked.borrow()
     }
 
     /// The model and effort chosen for `route`.

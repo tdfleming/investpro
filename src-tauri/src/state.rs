@@ -59,6 +59,8 @@ pub struct AppState {
     /// The coach (SAFETY.md §9.4): consent, key, settings, spend, and the only way to send
     /// a coach request.
     pub coach: Arc<crate::coach::CoachGate>,
+    /// The coach's answers: `coach_ask` and the cached routes (N4-04, N4-05).
+    pub coach_answers: Arc<crate::coach::CoachService>,
     /// True when the key lives in the Linux encrypted file (changes dialog wording).
     pub uses_key_file: bool,
 }

@@ -3,6 +3,7 @@ use std::time::Duration;
 use super::*;
 use crate::coach::CoachRoute;
 use crate::coach::api::{CoachEffort, CoachModel, MessagesRequest};
+use crate::coach::chat::Chats;
 use crate::coach::key::CoachKey;
 use crate::coach::key::test_support::MemStore;
 use crate::db;
@@ -13,6 +14,7 @@ use crate::logging::test_support::{Buf, subscriber};
 use crate::safety::dialog::fake::FakeDialog;
 use crate::session::{Emitter, KeyHolder};
 use crate::testing::fake_anthropic::{FakeAnthropic, Reply};
+use crate::testing::fake_reads::FakeReads;
 use tracing::instrument::WithSubscriber;
 
 const KEY: &str = "sk-ant-api03-TESTONLY_commands-456";
@@ -31,6 +33,7 @@ fn session(backend: KeyBackend) -> Arc<Session> {
 struct Harness {
     api: Arc<FakeAnthropic>,
     coach: Arc<CoachGate>,
+    service: CoachService,
     session: Arc<Session>,
     db: Arc<Db>,
     coach_store: Arc<MemStore>,
@@ -51,9 +54,20 @@ fn harness(db: Db, replies: impl IntoIterator<Item = Reply>) -> Harness {
         )))),
         Arc::new(|| chrono::Local::now().fixed_offset()),
     );
+    let service = CoachService {
+        gate: coach.clone(),
+        chats: Chats::new(Arc::new(|_| {})),
+        api: Arc::new(FakeReads::new().read_only()),
+        db: db.clone(),
+        accounts: Arc::new(|| Err(AppError::not_connected())),
+        core_funds: Arc::new(|| Box::pin(async { Err(AppError::not_connected()) })),
+        clock: Arc::new(chrono::Utc::now),
+        start_delay: Duration::ZERO,
+    };
     Harness {
         api,
         coach,
+        service,
         session: session(KeyBackend::Store(Box::new(clearstreet_store.clone()))),
         db,
         coach_store,
@@ -94,7 +108,7 @@ async fn c1_forget_key_requires_dialog_confirm() {
     h.set_key(KEY).await.expect("key");
 
     let dialog = Arc::new(FakeDialog::answers([false]));
-    let err = forget_with_confirm(&h.coach, dialog.clone(), &h.db)
+    let err = forget_with_confirm(&h.service, dialog.clone(), &h.db)
         .await
         .expect_err("declined");
     assert_eq!(err.kind, ErrorKind::CancelledByUser);
@@ -110,7 +124,7 @@ async fn c1_forget_key_requires_dialog_confirm() {
     assert!(h.coach_store.saved.lock().expect("lock").is_some());
 
     let dialog = Arc::new(FakeDialog::answers([true]));
-    let status = forget_with_confirm(&h.coach, dialog, &h.db)
+    let status = forget_with_confirm(&h.service, dialog, &h.db)
         .await
         .expect("confirmed");
     assert!(!status.key_set && !status.enabled);
@@ -126,8 +140,8 @@ async fn c1_forget_key_requires_dialog_confirm() {
     );
 }
 
-/// Everything the coach commands return, errors included. The coach gate has no way to
-/// emit an event (no app handle, no emitter), so there is no event to check yet.
+/// Everything the settings commands return, errors included. The answer commands and the
+/// `coach-response` events are in `c1_no_key_in_any_answer_event_or_row` (coach/service).
 #[tokio::test]
 async fn c1_anthropic_key_not_in_any_command_result_or_event() {
     let h = harness(
@@ -184,7 +198,7 @@ async fn c1_anthropic_key_not_in_any_command_result_or_event() {
             &h.coach.opt_out().await.expect("opt out"),
         ));
         add(serde_json::to_string(
-            &forget_with_confirm(&h.coach, Arc::new(FakeDialog::answers([true])), &h.db)
+            &forget_with_confirm(&h.service, Arc::new(FakeDialog::answers([true])), &h.db)
                 .await
                 .expect("removed"),
         ));

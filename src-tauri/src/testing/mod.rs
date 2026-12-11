@@ -1,5 +1,6 @@
 //! Test-only seams shared by several modules (docs/TESTING.md §2).
 
+pub mod coach_app;
 pub mod fake_anthropic;
 pub mod fake_api;
 pub mod fake_reads;

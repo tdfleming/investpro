@@ -286,7 +286,7 @@ async fn c10_parallel_requests_cannot_pass_the_cap() {
 async fn c10_opt_out_stops_requests() {
     let api = SlowApi::new(1);
     let (gate, db) = gate(api.clone(), true);
-    let mut conversation = gate.watch_revoked();
+    assert_eq!(gate.revocations(), 0);
     let running = [
         tokio::spawn({
             let gate = gate.clone();
@@ -319,8 +319,7 @@ async fn c10_opt_out_stops_requests() {
             .expect_err("stopped");
         assert_eq!(err.kind, ErrorKind::CancelledByUser);
     }
-    assert!(conversation.has_changed().expect("open"));
-    conversation.mark_unchanged();
+    assert_eq!(gate.revocations(), 1);
 
     // The two that were sent keep their reserved amount; the third never was.
     let stopped: Vec<_> = rows(&db).into_iter().map(|r| r.0).collect();
