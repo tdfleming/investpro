@@ -137,7 +137,7 @@ impl GuidedStored {
 
 /// Weekdays in the N-7 window the calendar says are closed. Any calendar failure → none
 /// (weekdays are trading days, SAFETY.md N-7's fallback).
-async fn recent_holidays(
+pub(crate) async fn recent_holidays(
     api: &dyn ClearStreetApi,
     calendar: &TradingCalendar,
     today: NaiveDate,
@@ -193,7 +193,7 @@ async fn executions_since(
 }
 
 /// A fresh market-hours read for N-1; `None` (logged) when it fails.
-async fn market_hours_now(api: &dyn ClearStreetApi) -> Option<MarketHoursDetail> {
+pub(crate) async fn market_hours_now(api: &dyn ClearStreetApi) -> Option<MarketHoursDetail> {
     match fetch_market_hours(api).await {
         Ok(m) => Some(m),
         Err(e) => {

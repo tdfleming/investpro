@@ -16,6 +16,11 @@
 //! the native "Practice order" dialog (UI_SPEC §10.11). It never needs live trading: no real money moves (N-9).
 //! `paper_reset_account` raises "Reset practice account?" and writes an `audit_log`
 //! `paper_reset` row.
+//!
+//! N3-04: `paper_preview(drafts, guidedPlanId)` keeps the Guided plan's journal part with
+//! the paper token; `paper_submit` writes the one journal trade entry (linked to the paper
+//! order ids) after both dialogs were confirmed and before any order is placed. A
+//! declined dialog writes nothing; an entry that can't be written places nothing.
 
 use std::sync::Arc;
 
@@ -24,6 +29,7 @@ use tauri::State;
 
 use crate::db::{AuditAction, Db};
 use crate::error::AppError;
+use crate::guided::journal::{self, TradeSeed};
 use crate::mode::Money;
 use crate::orders::OrderDraft;
 use crate::paper::engine::{
@@ -140,14 +146,12 @@ pub async fn preview(
     engine: &PaperEngine,
     mode: ModeStamp<'_>,
     drafts: &[OrderDraft],
-    guided_plan_id: Option<String>,
+    journal: Option<TradeSeed>,
 ) -> Result<PreviewResult, AppError> {
     let before = mode();
     require_practice(&|| before.0)?;
     let unchanged = move || mode() == before;
-    let batch = engine
-        .preview_checked(drafts, guided_plan_id, &unchanged)
-        .await?;
+    let batch = engine.preview_checked(drafts, journal, &unchanged).await?;
     Ok(preview_result_of(&batch))
 }
 
@@ -181,6 +185,16 @@ pub async fn submit(deps: &PaperDeps<'_>, token: &str) -> Result<PaperSubmitResu
         return Err(e);
     }
     let batch = deps.engine.consume(token)?;
+    // N3-04: the Guided trade's journal entry, after the dialogs and before anything is
+    // placed. If it can't be written, nothing is placed (like the real gate's audit row).
+    if let Some(seed) = batch.journal.clone() {
+        let ids: Vec<String> = batch.ready_orders().iter().map(|o| o.id.clone()).collect();
+        let db = deps.db.clone();
+        let now = chrono::Utc::now();
+        tokio::task::spawn_blocking(move || journal::write_trade(&db, &seed, None, ids, now))
+            .await
+            .map_err(AppError::from)??;
+    }
     deps.engine.execute(&batch).await
 }
 
@@ -320,7 +334,15 @@ pub async fn paper_preview(
 ) -> Result<PreviewResult, AppError> {
     let mode_service = state.mode.clone();
     let mode = move || mode_service.money_and_epoch();
-    preview(&state.paper, &mode, &drafts, guided_plan_id).await
+    require_practice(&money_of(&state))?;
+    let journal = guided_plan_id
+        .map(|id| {
+            state
+                .guided_plans
+                .seed_for(&id, Money::Practice, &drafts, chrono::Utc::now())
+        })
+        .transpose()?;
+    preview(&state.paper, &mode, &drafts, journal).await
 }
 
 #[tauri::command]

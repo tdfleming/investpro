@@ -112,6 +112,9 @@
     "allow-paper-list-fills",
     "allow-paper-preview",
     "allow-paper-submit",
-    "allow-paper-cancel-order"
+    "allow-paper-cancel-order",
+    "allow-journal-list",
+    "allow-journal-add",
+    "allow-journal-update"
   ]
 }

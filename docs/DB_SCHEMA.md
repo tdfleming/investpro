@@ -146,7 +146,7 @@ start a rule with a `last_fired_at` starts disarmed (see IPC.md `commands/alerts
 
 ## Novice redesign migrations (N-phases)
 
-**Status: `0003` as built (N1-02); `0004` as built (N2-01, `user_version` = 4); `0005`–`0007` planned.** Each file
+**Status: `0003` as built (N1-02); `0004` as built (N2-01); `0005` as built (N3-04, `user_version` = 5); `0006`–`0007` planned.** Each file
 lands with the phase in brackets (`TASKS.md` § Novice redesign). Numbering continues from
 `0002`; `PRAGMA user_version` follows the file number as today. Same rules: TEXT
 timestamps (RFC 3339 UTC), TEXT decimal strings for money/quantity/percent, INTEGER 0/1
@@ -335,7 +335,7 @@ As built (N2-01, `src-tauri/src/paper/ledger.rs`; SQL owned by the ledger throug
   takes one) and adds 1 to `reset_count`. The `paper_reset` audit row is the command's job
   (N2-02).
 
-### `0005_journal.sql` (N3)
+### `0005_journal.sql` (N3): as built (N3-04)
 
 ```sql
 CREATE TABLE journal_entries (
@@ -356,6 +356,7 @@ CREATE TABLE journal_entries (
   estimated_amount TEXT,
   plan_version     INTEGER,
   client_order_ids TEXT NOT NULL DEFAULT '[]', -- JSON array: ip-… or pp-…
+  broker_order_ids TEXT NOT NULL DEFAULT '[]', -- JSON array: ClearStreet order ids (real; to see fills)
   outcome          TEXT CHECK (outcome IN ('submitted','not_sent','cancelled','filled','unknown')),
   outcome_note     TEXT,
   created_at       TEXT NOT NULL,
@@ -369,6 +370,34 @@ A trade entry is inserted at submit (after the native dialog was confirmed, befo
 request) with outcome `submitted`, then updated from the submit result / reconciliation
 (`filled` once an execution for the client id is seen). `journal_update` may change only
 `note` and `outcome_note`. Never deleted (a paper reset keeps practice entries).
+
+As built (N3-04; SQL in `db.rs`, typed view and services in `src-tauri/src/guided/journal.rs`):
+- **Added column `broker_order_ids`** (not in the plan above): executions carry
+  ClearStreet's order id, not our client id, so fills are matched on the ids learned from
+  the submit answer (accepted orders), from reconciliation (`found`) or from the open-orders
+  list. Internal only (not in IPC `JournalEntry`).
+- Functions: `insert_journal_entry`, `get_journal_entry`, `list_journal_entries`
+  (`JournalQuery`: money, instrument, `from` ≤ `created_at` < `to`, keyset cursor
+  `id < before_id`, newest first by id, uuid v7), `update_journal_text` (only `note` /
+  `outcome_note`), `set_journal_outcome` (conditional: only from the listed outcomes, so a
+  late result never overrides a final one; merges broker ids), `journal_trades_waiting`.
+  Enums `JournalMoney`, `JournalKind`, `JournalOutcome`.
+- Outcomes: written `submitted`. Real: after the response (before reconciliation starts)
+  all accepted → `submitted`, all rejected → `not_sent`, any unknown → `unknown`; an
+  entry written but never sent (audit row or `pending_send` rows couldn't be written) →
+  `not_sent`. `db::transition_unknown_order` to `found` moves a linked `unknown` (or
+  `submitted`) entry to `submitted` with the broker id; `not_found` / dismissed leave it
+  `unknown` (nothing is retried). `db::recover_pending_sends` (app start) turns a
+  `submitted` entry whose order is still `pending_send` into `unknown`. The orders
+  poller's `order-update` (`guided::journal::on_order_update`, a blocking task) learns
+  broker ids from open orders and sets `filled` once an execution of one of the entry's
+  orders is seen. Real `cancelled` isn't detected yet (a cancelled or expired real order
+  stays `submitted`; detecting it needs a closed-orders read). Practice: the paper engine
+  calls `journal::sync_practice` after a submit, a cancel and a sweep that changed
+  anything: any order filled → `filled`; none open: all rejected → `not_sent`, else
+  `cancelled` (cancelled/expired); an entry whose orders aren't in the ledger yet is left
+  alone.
+- Migration test `migration_5_keeps_v4_rows_and_adds_the_journal` (from `user_version` 4).
 
 ### `0006_coach.sql` (N4)
 

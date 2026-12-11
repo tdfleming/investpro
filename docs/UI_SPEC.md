@@ -1828,7 +1828,13 @@ subtype is unknown, as in §6.3). The Pro check's five questions are in
   until you add a key again. Your Anthropic account isn't changed.`, buttons `Keep key` /
   `Remove key`.
 - Submit (real, Guided): the §6.3 "Submit batch" dialog unchanged, with one extra line
-  before the footer: `Guided mode · reason: {reason label}`.
+  before the footer: `Guided mode · reason: {reason label}`. As built (N3-04,
+  `safety/submit.rs` `submit_dialog_copy_guided` / `guided_reason_line`): shown when the
+  batch was previewed with a `guidedPlanId`, as its own paragraph between `BP after  $y`
+  and the `Assumes a full fill…` footer (blank line before and after); `{reason label}` is
+  the §10.6 step-2 choice text (`TradeReason::label`, e.g. "It's part of my core plan",
+  "Other"). A Guided batch without a plan (e.g. "Send again") and Pro batches show the
+  dialog unchanged.
 
 ### 10.12 Restricted renderer (coach answers, plan summary, lessons)
 

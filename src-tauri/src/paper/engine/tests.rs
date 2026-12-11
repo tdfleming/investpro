@@ -598,7 +598,11 @@ async fn preview_entries_are_local_estimates_and_the_dialog_copy_is_exact() {
                 draft("d1", "AAPL", "BUY", "1", Some("150")),
                 draft("d2", "XLE", "BUY", "10", None),
             ],
-            Some("plan-1".into()),
+            Some(crate::guided::journal::test_seed(
+                "plan-1",
+                Money::Practice,
+                &draft("d1", "AAPL", "BUY", "1", Some("150")),
+            )),
         )
         .await
         .expect("preview");
