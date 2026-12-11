@@ -3,7 +3,9 @@
 One SQLite file, owned by the Rust core (`src-tauri/src/db.rs`, crate `rusqlite` with the
 `bundled` feature). The webview never touches it.
 
-- Path: `<app_data_dir>/investpro.sqlite3` (`app.path().app_data_dir()`), created with
+- Path: `<app_data_dir>/investpro.sqlite3` in the `prod` build and
+  `<app_data_dir>/investpro-mock.sqlite3` in the mock build (`config::DB_FILE`, decided
+  2026-12-10: mock data must never show in the live app) (`app.path().app_data_dir()`), created with
   `0600` permissions on Unix.
 - Open once at startup; wrap in `Arc<Mutex<Connection>>` (low traffic; no pool needed).
   Run DB work in `tokio::task::spawn_blocking`.

@@ -78,9 +78,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let pollers = Arc::new(PollerHub::new_paused(health_emit));
     pollers.set_tray_mode(settings.get().tray_mode);
 
-    let db = Arc::new(db::open(
-        &app.path().app_data_dir()?.join("investpro.sqlite3"),
-    )?);
+    let db = Arc::new(db::open(&app.path().app_data_dir()?.join(config::DB_FILE))?);
     // SAFETY.md §5: orders whose POST was interrupted by the app stopping are unknown;
     // they are reconciled once the session connects (`Reconciler::resume`).
     db::recover_pending_sends(&db, chrono::Utc::now())?;

@@ -18,6 +18,14 @@ pub const BUILD: &str = "prod";
 #[cfg(not(feature = "prod"))]
 pub const BUILD: &str = "mock";
 
+/// Local database file in the app data folder (DB_SCHEMA.md). The mock build has its own, so
+/// mock trades, journal entries and practice data never show up in the live app.
+#[cfg(feature = "prod")]
+pub const DB_FILE: &str = "investpro.sqlite3";
+/// Local database file in the app data folder: the mock build's own (DB_SCHEMA.md).
+#[cfg(not(feature = "prod"))]
+pub const DB_FILE: &str = "investpro-mock.sqlite3";
+
 /// App version from Cargo.toml.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -41,6 +49,7 @@ mod tests {
     fn mock_build_points_at_localhost() {
         assert_eq!(BASE_URL, "http://localhost:4011");
         assert_eq!(BUILD, "mock");
+        assert_eq!(DB_FILE, "investpro-mock.sqlite3");
         assert_eq!(host(), "localhost:4011");
     }
 
@@ -49,6 +58,8 @@ mod tests {
     fn prod_build_points_at_production_over_https() {
         assert_eq!(BASE_URL, "https://api.clearstreet.com");
         assert_eq!(BUILD, "prod");
+        // Renaming this would orphan every installed user's data.
+        assert_eq!(DB_FILE, "investpro.sqlite3");
         assert_eq!(host(), "api.clearstreet.com");
     }
 
