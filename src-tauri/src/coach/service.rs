@@ -357,12 +357,11 @@ impl CoachService {
         let (ticket, scope) = self.scope().await?;
         let local = LocalReads::new(self.db.clone());
         let (from, to) = month.bounds();
-        // Newest first: anything at all up to the month's end means the journal had begun.
-        let mut rows = local.journal(&scope, None, None, Some(to)).await?;
-        if rows.is_empty() {
+        // Anything at all before the month's end means the journal had begun.
+        if !local.journal_before(&scope, to).await? {
             return Err(invalid("month", MSG_BEFORE_JOURNAL));
         }
-        rows.retain(|r| r.created_at >= from);
+        let rows = local.journal(&scope, None, Some(from), Some(to)).await?;
         let mut closes = BTreeMap::new();
         for id in monthly_review::traded_instruments(&rows) {
             let days = month.close_days(today);

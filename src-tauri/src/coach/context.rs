@@ -118,7 +118,24 @@ impl LocalReads {
         from: Option<DateTime<Utc>>,
         to: Option<DateTime<Utc>>,
     ) -> Result<Vec<JournalRow>, AppError> {
-        let account_id = scope.account_id;
+        self.journal_up_to(scope, instrument_id, from, to, 500)
+            .await
+    }
+
+    /// Whether this money (and account) has any journal entry before `to`.
+    pub async fn journal_before(&self, scope: &Scope, to: DateTime<Utc>) -> Result<bool, AppError> {
+        let rows = self.journal_up_to(scope, None, None, Some(to), 1).await?;
+        Ok(!rows.is_empty())
+    }
+
+    async fn journal_up_to(
+        &self,
+        scope: &Scope,
+        instrument_id: Option<String>,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+        limit: u32,
+    ) -> Result<Vec<JournalRow>, AppError> {
         let query = JournalQuery {
             money: Some(match scope.money {
                 Money::Practice => JournalMoney::Practice,
@@ -127,16 +144,13 @@ impl LocalReads {
             instrument_id,
             from,
             to,
-            limit: 500,
+            // In SQL, before the limit: a free note has no account; a real trade has one.
+            account: Some(scope.account_id),
+            limit,
             ..Default::default()
         };
-        self.read(move |db| {
-            let mut rows = db::list_journal_entries(db, &query)?;
-            // A free note has no account; a real trade belongs to one.
-            rows.retain(|r| r.account_id.is_none() || r.account_id == account_id);
-            Ok(rows)
-        })
-        .await
+        self.read(move |db| db::list_journal_entries(db, &query))
+            .await
     }
 
     pub async fn closes(

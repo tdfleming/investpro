@@ -1402,6 +1402,9 @@ pub struct JournalQuery {
     /// Exclusive.
     pub to: Option<DateTime<Utc>>,
     pub before_id: Option<String>,
+    /// `Some(a)`: only entries of account `a` or of no account (a free note, a practice
+    /// trade). `Some(None)`: only entries of no account.
+    pub account: Option<Option<i64>>,
     pub limit: u32,
 }
 
@@ -1738,6 +1741,7 @@ pub fn list_journal_entries(db: &Db, q: &JournalQuery) -> Result<Vec<JournalRow>
            AND (?3 IS NULL OR created_at >= ?3)
            AND (?4 IS NULL OR created_at < ?4)
            AND (?5 IS NULL OR id < ?5)
+           AND (NOT ?7 OR account_id IS NULL OR account_id = ?8)
          ORDER BY id DESC LIMIT ?6",
         &[
             &money,
@@ -1746,6 +1750,8 @@ pub fn list_journal_entries(db: &Db, q: &JournalQuery) -> Result<Vec<JournalRow>
             &to,
             &q.before_id,
             &i64::from(q.limit),
+            &q.account.is_some(),
+            &q.account.flatten(),
         ],
     )
 }

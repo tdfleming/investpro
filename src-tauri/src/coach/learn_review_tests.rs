@@ -11,7 +11,7 @@ use crate::coach::chat::ResponseStatus;
 use crate::coach::routes::thesis_revisit::MSG_NO_REASON;
 use crate::db::{JournalMoney, JournalRow};
 use crate::error::ErrorKind;
-use crate::testing::coach_app::{CoachApp, Held};
+use crate::testing::coach_app::{CoachApp, Held, OTHER_ACCOUNT};
 use crate::testing::fake_anthropic::{FakeAnthropic, Reply};
 use crate::testing::fake_api::{ACCOUNT, XLE_ID};
 use crate::testing::fake_reads::{APPLE, HOLDER, SECRETS, journal_row};
@@ -255,6 +255,30 @@ async fn an_unfinished_month_or_one_before_the_journal_is_refused() {
 }
 
 const MSG_BAD_MONTH_TEXT: &str = crate::coach::gate::MSG_BAD_MONTH;
+
+/// The 500-entry limit applies after the account and the month: another account's newer
+/// entries, or this account's after the month, can't push the month's own out.
+#[tokio::test]
+async fn a_review_reads_this_accounts_month_however_many_other_entries_there_are() {
+    let anthropic = fake([Reply::text("Fine.")]);
+    let app = CoachApp::new(anthropic.clone(), Money::Real).await;
+    november(&app);
+    for _ in 0..600 {
+        let other = JournalRow {
+            account_id: Some(OTHER_ACCOUNT),
+            ..sell(JournalMoney::Real, "2026-11-25T15:00:00Z", "180", "")
+        };
+        store(&app, other);
+        store(
+            &app,
+            sell(JournalMoney::Real, "2026-12-02T15:00:00Z", "180", ""),
+        );
+    }
+    let id = review(&app, "2026-11", false).await;
+    assert_eq!(app.outcome(&id).await.status, ResponseStatus::Done);
+    let text = sent(&anthropic.calls()[0]);
+    assert!(text.contains("\"entries_in_month\":2"), "{text}");
+}
 
 #[tokio::test]
 async fn reviews_of_two_months_run_apart_and_a_stop_ends_one() {
