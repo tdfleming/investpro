@@ -105,6 +105,9 @@ const COMMANDS: &[&str] = &[
     "paper_preview",
     "paper_submit",
     "paper_cancel_order",
+    "journal_list",
+    "journal_add",
+    "journal_update",
 ];
 
 fn main() {

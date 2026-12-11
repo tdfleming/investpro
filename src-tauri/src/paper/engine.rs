@@ -67,6 +67,7 @@ use crate::commands::accounts::new_york_local;
 use crate::commands::market::instrument_path_segment;
 use crate::db::Db;
 use crate::error::{AppError, ErrorKind};
+use crate::guided::journal::{self, TradeSeed};
 use crate::guided::plan::{PlanInput, accepted_plan};
 use crate::guided::rules::{
     self, ACK_CONFIRM_LABEL, ACK_FOOTER, ACK_SAFE_LABEL, ACK_TITLE, AccountFacts, GuidedCheck,
@@ -307,6 +308,9 @@ pub struct PaperBatch {
     /// What the N-rules decided (SAFETY.md §9.2): the cool-off (N-6) and the "Go above
     /// your plan's limit?" acknowledgment (N-5) `paper_submit` enforces.
     pub guided: GuidedCheck,
+    /// The Guided plan's journal part (`guidedPlanId`, N3-04): `paper_submit` writes the
+    /// trade entry from it after the dialogs, before placing the orders.
+    pub journal: Option<TradeSeed>,
 }
 
 impl PaperBatch {
@@ -330,6 +334,28 @@ pub fn guided_rules() -> GuidedRules {
 /// No N-rules (tests of the engine's own mechanics).
 pub fn no_guided_rules() -> GuidedRules {
     Arc::new(|_, _| Ok(GuidedCheck::default()))
+}
+
+/// The N-rules' view of open practice orders (also used by `guided_plan_order`).
+pub fn paper_open_order_facts(orders: &[PaperOrder]) -> Vec<OpenOrderFacts> {
+    orders
+        .iter()
+        .filter(|o| o.status == PaperOrderStatus::Open)
+        .map(|o| OpenOrderFacts {
+            instrument_id: Some(o.instrument_id.clone()),
+            symbol: o.symbol.clone(),
+            side: match o.side {
+                PaperSide::Buy => Side::Buy,
+                PaperSide::Sell => Side::Sell,
+            },
+            order_type: match o.order_type {
+                PaperOrderType::Limit => OrderType::Limit,
+                PaperOrderType::Market => OrderType::Market,
+            },
+            leaves_quantity: o.quantity,
+            limit_price: o.limit_price,
+        })
+        .collect()
 }
 
 /// The practice state a preview read fresh, for [`PaperEngine::run_rules`].
@@ -836,24 +862,7 @@ impl PaperEngine {
                 market_value,
             });
         }
-        let open_orders: Vec<OpenOrderFacts> = st
-            .open_orders
-            .iter()
-            .map(|o| OpenOrderFacts {
-                instrument_id: Some(o.instrument_id.clone()),
-                symbol: o.symbol.clone(),
-                side: match o.side {
-                    PaperSide::Buy => Side::Buy,
-                    PaperSide::Sell => Side::Sell,
-                },
-                order_type: match o.order_type {
-                    PaperOrderType::Limit => OrderType::Limit,
-                    PaperOrderType::Market => OrderType::Market,
-                },
-                leaves_quantity: o.quantity,
-                limit_price: o.limit_price,
-            })
-            .collect();
+        let open_orders = paper_open_order_facts(st.open_orders);
         let mut quotes: HashMap<String, RuleQuote> = st
             .quotes
             .iter()
@@ -1139,6 +1148,17 @@ impl PaperEngine {
         }))
     }
 
+    /// Practice journal entries follow their orders (N3-04, `guided::journal`). Logged
+    /// only: the ledger change already happened.
+    async fn sync_journal(&self, now: DateTime<Utc>) {
+        if let Err(e) = self
+            .blocking(move |db| journal::sync_practice(db, now))
+            .await
+        {
+            tracing::warn!(error = %e.message, "couldn't update the practice journal");
+        }
+    }
+
     fn holdings_changed(&self) {
         if let Some(h) = self.hooks.get() {
             (h.holdings_changed)();
@@ -1345,9 +1365,9 @@ impl PaperEngine {
     pub async fn preview(
         &self,
         drafts: &[OrderDraft],
-        guided_plan_id: Option<String>,
+        journal: Option<TradeSeed>,
     ) -> Result<Arc<PaperBatch>, AppError> {
-        self.preview_checked(drafts, guided_plan_id, &|| true).await
+        self.preview_checked(drafts, journal, &|| true).await
     }
 
     /// [`Self::preview`], refusing to store the batch (`blocked` [`MSG_STATE_CHANGED`]) if,
@@ -1357,9 +1377,10 @@ impl PaperEngine {
     pub async fn preview_checked(
         &self,
         drafts: &[OrderDraft],
-        guided_plan_id: Option<String>,
+        journal: Option<TradeSeed>,
         unchanged: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Arc<PaperBatch>, AppError> {
+        let guided_plan_id = journal.as_ref().map(|j| j.plan_id.clone());
         // Before any await: a reset or mode change from here on refuses the store.
         let epoch = self.token_epoch.load(Ordering::SeqCst);
         let now = self.now();
@@ -1574,6 +1595,7 @@ impl PaperEngine {
                 expires_at: now + TOKEN_TTL,
                 orders,
                 guided,
+                journal,
             },
             epoch,
             unchanged,
@@ -1598,6 +1620,7 @@ impl PaperEngine {
             .await;
         // L4: even after a mid-batch error, what already happened is watched, emitted and
         // told to plan health before the error is returned.
+        self.sync_journal(now).await;
         self.refresh_watch().await;
         self.emit_update().await;
         if filled_any {
@@ -1691,6 +1714,7 @@ impl PaperEngine {
             ledger::close_order(db, &id, PaperOrderStatus::Cancelled, None, now)
         })
         .await?;
+        self.sync_journal(now).await;
         self.refresh_watch().await;
         self.emit_update().await;
         Ok(())
@@ -1755,6 +1779,7 @@ impl PaperEngine {
         // L4: even after a mid-sweep error, what already happened is watched, emitted and
         // told to plan health before the error is returned.
         if changed {
+            self.sync_journal(now).await;
             self.refresh_watch().await;
             self.emit_update().await;
         }

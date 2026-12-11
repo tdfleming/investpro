@@ -527,12 +527,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Orders poller (P3-08): read-only GETs, 2 s while orders are open, else 30 s.
     let orders_handle = handle.clone();
     let orders_session = session.clone();
+    let orders_db = db.clone();
     pollers::orders::register_orders_poller(
         &pollers,
         api.clone(),
         Arc::new(move || orders_session.selected_account_id()),
         pollers::orders::unknown_from_db(db.clone()),
         Arc::new(move |update| {
+            // N3-04: Guided journal entries follow their orders (fills).
+            guided::journal::on_order_update(&orders_db, update);
             if let Err(e) = orders_handle.emit("order-update", update) {
                 tracing::warn!(error = %e, "couldn't emit order-update");
             }
@@ -771,6 +774,9 @@ pub fn run() {
             commands::paper::paper_preview,
             commands::paper::paper_submit,
             commands::paper::paper_cancel_order,
+            commands::journal::journal_list,
+            commands::journal::journal_add,
+            commands::journal::journal_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

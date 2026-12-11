@@ -667,8 +667,49 @@ from `previous_close` when the snapshot has none), `panic_sell` (warn, SELL at a
 instrument in 30 days), `day_trade` (warn; `block` when N-7 applies, i.e. a real margin
 account under 25,000, and 3 or more day trades are already in the last 5 trading days).
 A day trade is counted once per instrument and New York day with both a buy and a sell.
-The journal doesn't exist yet (N3-04), so the 30-day notes use executions (real) or
-practice fills only. Facts are informational; `blocks` comes from the N-rules.
+The 30-day notes use executions (real) or practice fills only (the journal exists since
+N3-04 but isn't read for them yet). Facts are informational; `blocks` comes from the N-rules.
+
+As built (N3-04, the journal; `guided/journal.rs`, `safety/submit.rs`, `safety/preview.rs`,
+`commands/paper.rs`, `paper/engine.rs`, `db.rs`):
+- **`safety/preview.rs`**: `preview_batch_guided(…, journal)` (`preview_batch` calls it
+  with `None`). In Guided mode a seed is checked against the drafts (exactly the plan's
+  one draft, real-money plan; else `blocked`, nothing stored) and stored with the token
+  (`StoredBatch.journal`); in Pro mode it is dropped. No extra read.
+- **`safety/submit.rs`**: the §6.3 dialog gets `Guided mode · reason: {label}` before the
+  footer when the batch has a journal part (`submit_dialog_copy_guided`). After the dialog,
+  the after-dialog re-checks and `consume`, the trade entry is written **before** the
+  `submit_started` audit row, the `pending_send` rows and `POST …/orders`; if it can't be
+  written nothing is sent; if the audit or `pending_send` write fails afterwards the entry
+  becomes `not_sent`. After the response and **before** `settle_pending` / reconciliation,
+  the outcome is set from the result (`unknown` while the outcome is unknown; never
+  retried; S-12 unchanged). The send path itself (one POST, the guard, the stored JSON) is
+  unchanged.
+- **Practice**: `paper_submit` writes the entry after both dialogs, the money re-check and
+  `consume`, before `PaperEngine::execute`; `guided::journal` and the engine's
+  `sync_journal` only touch SQLite (N-9 unchanged: `n9_paper_never_references_trading_guard`
+  passes).
+- **`guided_plan_order`** now runs `guided::rules::check` for `blocks` (read-only; IPC.md
+  as built) and caches executions/events for 20 s in the plan path only; `preview_batch`
+  and `check_batch` keep their fresh reads.
+- Tests: `journal_guided_submit_writes_one_entry_before_the_request`,
+  `journal_declined_dialog_writes_no_entry`,
+  `journal_outcome_follows_result_and_unknown_waits_for_reconciliation`,
+  `journal_pro_submit_writes_nothing`, `journal_plan_link_must_match_the_drafts`
+  (`safety/submit.rs`); `journal_practice_submit_writes_one_entry_linked_to_the_paper_order`
+  (`commands/paper/tests.rs`); `journal_update_cannot_change_reason_facts_or_prices`,
+  `journal_trade_entry_carries_the_plan_and_serialises_per_ipc`,
+  `journal_add_notes_and_list_newest_first_in_pages`,
+  `journal_real_outcome_follows_the_submit_result`,
+  `journal_unknown_outcome_follows_reconciliation`,
+  `journal_fill_seen_in_order_update_marks_filled`,
+  `journal_practice_outcome_follows_paper_orders`,
+  `journal_trade_reason_labels_match_ui_spec` (`guided/journal/tests.rs`);
+  `migration_5_keeps_v4_rows_and_adds_the_journal` (`db.rs`);
+  `guided_plan_blocks_report_the_rule_code_and_message`,
+  `guided_plan_order_caches_executions_and_events_briefly`,
+  `guided_plan_seed_for_checks_money_and_drafts`, `guided_plan_order_reads_only_and_sends_nothing`
+  (`commands/guided/tests.rs`).
 
 ### 9.3 Required tests (N-rules)
 

@@ -21,6 +21,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (2, include_str!("../migrations/0002_pending_send.sql")),
     (3, include_str!("../migrations/0003_guided_foundations.sql")),
     (4, include_str!("../migrations/0004_paper.sql")),
+    (5, include_str!("../migrations/0005_journal.sql")),
 ];
 
 /// Unknown-order rows in these final states are pruned after this many days.
@@ -411,7 +412,17 @@ pub fn delete_pending_sends(db: &Db, client_order_ids: &[String]) -> Result<usiz
 /// `POST /orders`, so the outcome is unknown: every such row becomes `checking` and is
 /// reconciled once the session connects (SAFETY.md §5 step 5). Returns how many moved.
 pub fn recover_pending_sends(db: &Db, now: DateTime<Utc>) -> Result<usize, AppError> {
-    let moved = db.conn()?.execute(
+    let conn = db.conn()?;
+    // N3-04: a journal entry written for an interrupted send doesn't know its outcome.
+    conn.execute(
+        "UPDATE journal_entries SET outcome = 'unknown', updated_at = ?1
+          WHERE kind = 'trade' AND money = 'real' AND outcome = 'submitted'
+            AND EXISTS (SELECT 1 FROM json_each(journal_entries.client_order_ids) j
+                          JOIN unknown_orders u ON u.client_order_id = j.value
+                         WHERE u.state = 'pending_send')",
+        [ts(now)],
+    )?;
+    let moved = conn.execute(
         "UPDATE unknown_orders SET state = 'checking', updated_at = ?1
           WHERE state = 'pending_send'",
         [ts(now)],
@@ -547,6 +558,22 @@ pub fn transition_unknown_order(
             current
         ],
     )?;
+    if changed == 1 && to == UnknownState::Found {
+        // The journal follows reconciliation (N3-04). Logged only: the order state above
+        // is what matters for safety.
+        let found = broker_order_id.map(str::to_owned).or_else(|| {
+            conn.query_row(
+                "SELECT broker_order_id FROM unknown_orders WHERE client_order_id = ?1",
+                [client_order_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+        });
+        if let Err(e) = journal_order_found(&conn, client_order_id, found.as_deref()) {
+            tracing::error!(error = %e.message, client_order_id, "couldn't update the journal for a found order");
+        }
+    }
     Ok(changed == 1)
 }
 
@@ -1258,6 +1285,393 @@ pub fn prune(db: &Db, now: DateTime<Utc>) -> Result<(), AppError> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------
+// Journal (0005_journal.sql, N3-04). The typed view is `guided::journal`.
+// ---------------------------------------------------------------------------------------
+
+text_enum!(JournalMoney {
+    Practice => "practice",
+    Real => "real",
+});
+
+text_enum!(JournalKind {
+    Trade => "trade",
+    Note => "note",
+});
+
+text_enum!(
+    /// `journal_entries.outcome`. A trade entry starts `Submitted` (written after the
+    /// native dialog, before the request) and then follows the submit result and
+    /// reconciliation.
+    JournalOutcome {
+        Submitted => "submitted",
+        NotSent => "not_sent",
+        Cancelled => "cancelled",
+        Filled => "filled",
+        Unknown => "unknown",
+    }
+);
+
+/// One `journal_entries` row. `facts_json` is the `PretradeFact[]` JSON as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalRow {
+    pub id: String,
+    pub money: JournalMoney,
+    pub kind: JournalKind,
+    pub account_id: Option<i64>,
+    pub instrument_id: Option<String>,
+    pub symbol: Option<String>,
+    /// `BUY` / `SELL`.
+    pub side: Option<String>,
+    pub reason: Option<String>,
+    pub reason_note: Option<String>,
+    pub note: Option<String>,
+    pub facts_json: String,
+    pub coach_summary: Option<String>,
+    pub price_at_time: Option<String>,
+    pub quantity: Option<String>,
+    pub estimated_amount: Option<String>,
+    pub plan_version: Option<i64>,
+    pub client_order_ids: Vec<String>,
+    /// ClearStreet order ids of accepted (or found) real orders: how fills are matched.
+    pub broker_order_ids: Vec<String>,
+    pub outcome: Option<JournalOutcome>,
+    pub outcome_note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// `journal_list` filter. `before_id` is the keyset cursor (ids are uuid v7, so they sort
+/// by creation time).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JournalQuery {
+    pub money: Option<JournalMoney>,
+    pub instrument_id: Option<String>,
+    pub from: Option<DateTime<Utc>>,
+    /// Exclusive.
+    pub to: Option<DateTime<Utc>>,
+    pub before_id: Option<String>,
+    pub limit: u32,
+}
+
+const JOURNAL_COLUMNS: &str = "id, money, kind, account_id, instrument_id, symbol, side, \
+     reason, reason_note, note, facts_json, coach_summary, price_at_time, quantity, \
+     estimated_amount, plan_version, client_order_ids, broker_order_ids, outcome, \
+     outcome_note, created_at, updated_at";
+
+fn json_ids(ids: &[String]) -> String {
+    serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn parse_json_ids(s: &str) -> Result<Vec<String>, AppError> {
+    serde_json::from_str(s)
+        .map_err(|e| AppError::bug(format_args!("bad order ids in local journal: {s} ({e})")))
+}
+
+/// The raw columns of one row, in [`JOURNAL_COLUMNS`] order.
+struct RawJournal {
+    text: [Option<String>; 20],
+    account_id: Option<i64>,
+    plan_version: Option<i64>,
+}
+
+fn raw_journal(r: &Row<'_>) -> rusqlite::Result<RawJournal> {
+    let mut text: [Option<String>; 20] = Default::default();
+    let mut slot = 0;
+    let mut account_id = None;
+    let mut plan_version = None;
+    for i in 0..22 {
+        match i {
+            3 => account_id = r.get(i)?,
+            15 => plan_version = r.get(i)?,
+            _ => {
+                text[slot] = r.get(i)?;
+                slot += 1;
+            }
+        }
+    }
+    Ok(RawJournal {
+        text,
+        account_id,
+        plan_version,
+    })
+}
+
+fn journal_from(raw: RawJournal) -> Result<JournalRow, AppError> {
+    let [
+        id,
+        money,
+        kind,
+        instrument_id,
+        symbol,
+        side,
+        reason,
+        reason_note,
+        note,
+        facts_json,
+        coach_summary,
+        price_at_time,
+        quantity,
+        estimated_amount,
+        client_order_ids,
+        broker_order_ids,
+        outcome,
+        outcome_note,
+        created_at,
+        updated_at,
+    ] = raw.text;
+    let need = |v: Option<String>, what: &str| {
+        v.ok_or_else(|| AppError::bug(format_args!("journal row without {what}")))
+    };
+    Ok(JournalRow {
+        id: need(id, "id")?,
+        money: JournalMoney::parse(&need(money, "money")?)?,
+        kind: JournalKind::parse(&need(kind, "kind")?)?,
+        account_id: raw.account_id,
+        instrument_id,
+        symbol,
+        side,
+        reason,
+        reason_note,
+        note,
+        facts_json: facts_json.unwrap_or_else(|| "[]".to_string()),
+        coach_summary,
+        price_at_time,
+        quantity,
+        estimated_amount,
+        plan_version: raw.plan_version,
+        client_order_ids: parse_json_ids(client_order_ids.as_deref().unwrap_or("[]"))?,
+        broker_order_ids: parse_json_ids(broker_order_ids.as_deref().unwrap_or("[]"))?,
+        outcome: outcome.as_deref().map(JournalOutcome::parse).transpose()?,
+        outcome_note,
+        created_at: parse_ts(&need(created_at, "created_at")?)?,
+        updated_at: parse_ts(&need(updated_at, "updated_at")?)?,
+    })
+}
+
+fn journal_select(
+    conn: &Connection,
+    where_sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<JournalRow>, AppError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {JOURNAL_COLUMNS} FROM journal_entries {where_sql}"
+    ))?;
+    let rows = stmt
+        .query_map(args, raw_journal)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter().map(journal_from).collect()
+}
+
+/// Inserts one journal entry (trade or note).
+pub fn insert_journal_entry(db: &Db, row: &JournalRow) -> Result<(), AppError> {
+    db.conn()?.execute(
+        &format!(
+            "INSERT INTO journal_entries ({JOURNAL_COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17, ?18, ?19, ?20, ?21, ?22)"
+        ),
+        params![
+            row.id,
+            row.money.as_str(),
+            row.kind.as_str(),
+            row.account_id,
+            row.instrument_id,
+            row.symbol,
+            row.side,
+            row.reason,
+            row.reason_note,
+            row.note,
+            row.facts_json,
+            row.coach_summary,
+            row.price_at_time,
+            row.quantity,
+            row.estimated_amount,
+            row.plan_version,
+            json_ids(&row.client_order_ids),
+            json_ids(&row.broker_order_ids),
+            row.outcome.map(JournalOutcome::as_str),
+            row.outcome_note,
+            ts(row.created_at),
+            ts(row.updated_at),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get_journal_entry(db: &Db, id: &str) -> Result<Option<JournalRow>, AppError> {
+    let conn = db.conn()?;
+    Ok(journal_select(&conn, "WHERE id = ?1", &[&id])?
+        .into_iter()
+        .next())
+}
+
+/// Newest first (by id, uuid v7), at most `q.limit` rows.
+pub fn list_journal_entries(db: &Db, q: &JournalQuery) -> Result<Vec<JournalRow>, AppError> {
+    let conn = db.conn()?;
+    let from = q.from.map(ts);
+    let to = q.to.map(ts);
+    let money = q.money.map(JournalMoney::as_str);
+    journal_select(
+        &conn,
+        "WHERE (?1 IS NULL OR money = ?1)
+           AND (?2 IS NULL OR instrument_id = ?2)
+           AND (?3 IS NULL OR created_at >= ?3)
+           AND (?4 IS NULL OR created_at < ?4)
+           AND (?5 IS NULL OR id < ?5)
+         ORDER BY id DESC LIMIT ?6",
+        &[
+            &money,
+            &q.instrument_id,
+            &from,
+            &to,
+            &q.before_id,
+            &i64::from(q.limit),
+        ],
+    )
+}
+
+/// `journal_update`: changes **only** `note` and/or `outcome_note` (`None` = leave as is,
+/// `Some(None)` = clear). Reason, facts, prices, links and the outcome are never touched
+/// here. Returns false when there is no such entry.
+pub fn update_journal_text(
+    db: &Db,
+    id: &str,
+    note: Option<Option<&str>>,
+    outcome_note: Option<Option<&str>>,
+    now: DateTime<Utc>,
+) -> Result<bool, AppError> {
+    let changed = db.conn()?.execute(
+        "UPDATE journal_entries
+            SET note = CASE WHEN ?2 THEN ?3 ELSE note END,
+                outcome_note = CASE WHEN ?4 THEN ?5 ELSE outcome_note END,
+                updated_at = ?6
+          WHERE id = ?1",
+        params![
+            id,
+            note.is_some(),
+            note.flatten(),
+            outcome_note.is_some(),
+            outcome_note.flatten(),
+            ts(now),
+        ],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Sets a trade entry's outcome when it currently is one of `from` (so a late automatic
+/// result never overrides a final one), adding `broker_ids` to its broker order ids.
+/// Returns whether it changed.
+pub fn set_journal_outcome(
+    db: &Db,
+    id: &str,
+    from: &[JournalOutcome],
+    to: JournalOutcome,
+    broker_ids: &[String],
+    now: DateTime<Utc>,
+) -> Result<bool, AppError> {
+    let conn = db.conn()?;
+    set_journal_outcome_on(&conn, id, from, to, broker_ids, now)
+}
+
+fn set_journal_outcome_on(
+    conn: &Connection,
+    id: &str,
+    from: &[JournalOutcome],
+    to: JournalOutcome,
+    broker_ids: &[String],
+    now: DateTime<Utc>,
+) -> Result<bool, AppError> {
+    let Some(row) = journal_select(conn, "WHERE id = ?1 AND kind = 'trade'", &[&id])?
+        .into_iter()
+        .next()
+    else {
+        return Ok(false);
+    };
+    let Some(current) = row.outcome.filter(|o| from.contains(o)) else {
+        return Ok(false);
+    };
+    let mut brokers = row.broker_order_ids;
+    for b in broker_ids {
+        if !brokers.contains(b) {
+            brokers.push(b.clone());
+        }
+    }
+    let changed = conn.execute(
+        "UPDATE journal_entries SET outcome = ?2, broker_order_ids = ?3, updated_at = ?4
+          WHERE id = ?1 AND outcome = ?5",
+        params![
+            id,
+            to.as_str(),
+            json_ids(&brokers),
+            ts(now),
+            current.as_str()
+        ],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Trade entries of `money` whose outcome is one of `outcomes` (and of `account_id` when
+/// given): the ones still waiting for a result. Oldest first.
+pub fn journal_trades_waiting(
+    db: &Db,
+    money: JournalMoney,
+    outcomes: &[JournalOutcome],
+    account_id: Option<i64>,
+) -> Result<Vec<JournalRow>, AppError> {
+    let conn = db.conn()?;
+    let rows = journal_select(
+        &conn,
+        "WHERE kind = 'trade' AND money = ?1 AND (?2 IS NULL OR account_id = ?2)
+           AND outcome IN ('submitted','unknown')
+         ORDER BY id",
+        &[&money.as_str(), &account_id],
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| r.outcome.is_some_and(|o| outcomes.contains(&o)))
+        .collect())
+}
+
+/// Real trade entries linked to `client_order_id` (JSON array membership).
+fn journal_ids_for_client_order(
+    conn: &Connection,
+    client_order_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM journal_entries
+          WHERE kind = 'trade' AND money = 'real'
+            AND EXISTS (SELECT 1 FROM json_each(journal_entries.client_order_ids) j
+                         WHERE j.value = ?1)",
+    )?;
+    let ids = stmt
+        .query_map([client_order_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ids)
+}
+
+/// Reconciliation found `client_order_id` at ClearStreet: a linked journal entry whose
+/// outcome was `unknown` (or still `submitted` after an interrupted send) is `submitted`
+/// and learns the broker order id (so its fills are seen).
+fn journal_order_found(
+    conn: &Connection,
+    client_order_id: &str,
+    broker_order_id: Option<&str>,
+) -> Result<(), AppError> {
+    let brokers: Vec<String> = broker_order_id.map(str::to_owned).into_iter().collect();
+    for id in journal_ids_for_client_order(conn, client_order_id)? {
+        set_journal_outcome_on(
+            conn,
+            &id,
+            &[JournalOutcome::Unknown, JournalOutcome::Submitted],
+            JournalOutcome::Submitted,
+            &brokers,
+            Utc::now(),
+        )?;
+    }
+    Ok(())
+}
+
 /// `(action, outcome)` of every audit row, oldest first (tests).
 #[cfg(test)]
 pub fn audit_rows(db: &Db) -> Vec<(String, Option<String>)> {
@@ -1342,9 +1756,9 @@ mod tests {
     #[test]
     fn migrations_set_user_version_and_rerun_is_a_no_op() {
         let db = Db::open_in_memory().expect("open");
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         migrate(&mut db.conn().expect("conn")).expect("second migrate");
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         kv_set(&db, "k", "v").expect("tables still usable");
     }
 
@@ -1388,7 +1802,7 @@ mod tests {
             .expect("other tables untouched");
 
         migrate(&mut db.conn().expect("conn")).expect("to latest");
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
 
         type AuditRow = (i64, String, Option<String>, Option<String>, Option<String>);
         let rows: Vec<AuditRow> = {
@@ -1767,7 +2181,7 @@ mod tests {
             "v1 doesn't know pending_send"
         );
         migrate(&mut db.conn().expect("conn")).expect("to latest");
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
         let old = get_unknown_order(&db, "ip-old")
             .expect("get")
             .expect("kept");
@@ -2141,6 +2555,85 @@ mod tests {
         assert_eq!(ins, vec!["ipi-new".to_string()]);
     }
 
+    /// N3-04: v4 → v5 keeps every v4 row (paper ledger, unknown orders, kv) and adds the
+    /// journal with its checks.
+    #[test]
+    fn migration_5_keeps_v4_rows_and_adds_the_journal() {
+        let conn = Connection::open_in_memory().expect("open");
+        configure(&conn).expect("configure");
+        for (_, sql) in &MIGRATIONS[..4] {
+            conn.execute_batch(sql).expect("v1..v4");
+        }
+        conn.pragma_update(None, "user_version", 4).expect("v4");
+        let db = Db(Mutex::new(conn));
+        insert_unknown_order(&db, &unknown("ip-old", UnknownState::Checking, t(1)))
+            .expect("unknown row");
+        kv_set(&db, "mode", "guided").expect("kv");
+        db.execute_batch_for_test(
+            "INSERT INTO paper_accounts (id, starting_cash, cash, created_at, updated_at)
+             VALUES ('pa', '10000', '9000', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')",
+        )
+        .expect("paper account");
+        assert!(
+            db.execute_batch_for_test("SELECT 1 FROM journal_entries")
+                .is_err(),
+            "v4 has no journal"
+        );
+
+        migrate(&mut db.conn().expect("conn")).expect("to v5");
+        assert_eq!(user_version(&db), 5);
+        assert_eq!(
+            get_unknown_order(&db, "ip-old")
+                .expect("get")
+                .map(|r| r.state),
+            Some(UnknownState::Checking)
+        );
+        assert_eq!(kv_get(&db, "mode").expect("kv"), Some("guided".into()));
+        db.execute_batch_for_test("SELECT cash FROM paper_accounts WHERE id = 'pa'")
+            .expect("paper kept");
+
+        let row = JournalRow {
+            id: "j1".into(),
+            money: JournalMoney::Real,
+            kind: JournalKind::Trade,
+            account_id: Some(19816),
+            instrument_id: Some("aapl".into()),
+            symbol: Some("AAPL".into()),
+            side: Some("BUY".into()),
+            reason: Some("core_plan".into()),
+            reason_note: None,
+            note: None,
+            facts_json: "[]".into(),
+            coach_summary: None,
+            price_at_time: Some("190.01".into()),
+            quantity: Some("5".into()),
+            estimated_amount: Some("954.85".into()),
+            plan_version: Some(1),
+            client_order_ids: vec!["ip-1".into()],
+            broker_order_ids: vec![],
+            outcome: Some(JournalOutcome::Submitted),
+            outcome_note: None,
+            created_at: t(2),
+            updated_at: t(2),
+        };
+        insert_journal_entry(&db, &row).expect("insert");
+        assert_eq!(get_journal_entry(&db, "j1").expect("get"), Some(row));
+        for bad in [
+            "INSERT INTO journal_entries (id, money, kind, created_at, updated_at)
+             VALUES ('b1', 'paper', 'note', 'x', 'x')",
+            "INSERT INTO journal_entries (id, money, kind, created_at, updated_at)
+             VALUES ('b2', 'real', 'trade2', 'x', 'x')",
+            "INSERT INTO journal_entries (id, money, kind, side, created_at, updated_at)
+             VALUES ('b3', 'real', 'trade', 'SHORT', 'x', 'x')",
+            "INSERT INTO journal_entries (id, money, kind, outcome, created_at, updated_at)
+             VALUES ('b4', 'real', 'trade', 'retried', 'x', 'x')",
+        ] {
+            assert!(db.execute_batch_for_test(bad).is_err(), "{bad}");
+        }
+        migrate(&mut db.conn().expect("conn")).expect("rerun is a no-op");
+        assert_eq!(user_version(&db), 5);
+    }
+
     #[test]
     fn migration_4_keeps_v3_rows_and_adds_the_paper_tables() {
         let conn = Connection::open_in_memory().expect("open");
@@ -2178,7 +2671,7 @@ mod tests {
         );
 
         migrate(&mut db.conn().expect("conn")).expect("to v4");
-        assert_eq!(user_version(&db), 4);
+        assert_eq!(user_version(&db), 5);
 
         // Everything from v3 is still there.
         assert_eq!(

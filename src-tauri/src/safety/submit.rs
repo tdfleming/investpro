@@ -17,6 +17,14 @@
 //! 7. The response is mapped to `SubmitResult` ([`map_response`]); rows of accepted and
 //!    rejected orders are deleted, rows of unknown orders become `checking` and are handed
 //!    to reconciliation (§5); `submit_finished` is audited.
+//!
+//! N3-04 (Guided batch previewed with a `guidedPlanId`): the dialog has the extra line
+//! `Guided mode · reason: {label}` (UI_SPEC §10.11). After the dialog is confirmed and the
+//! token consumed, **before** the audit row and the request, exactly one journal trade
+//! entry is written (linked to the client order ids); if it can't be written nothing is
+//! sent. After the response, before reconciliation starts, its outcome follows the result
+//! (`guided::journal::real_outcome`: unknown → `unknown` until reconciled; never retried).
+//! A declined dialog writes nothing; a Pro batch never has a journal part.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,6 +39,7 @@ use crate::clearstreet::models::{OrderType, Side};
 use crate::clearstreet::{ClearStreetApi, Envelope};
 use crate::db::{self, AuditAction, Db, UnknownOrder, UnknownState};
 use crate::error::{AppError, ErrorKind};
+use crate::guided::journal::{self, TradeReason};
 use crate::guided::rules::{ACK_CONFIRM_LABEL, ACK_SAFE_LABEL, ACK_TITLE};
 use crate::orders::summary::fmt_money;
 use crate::safety::audit;
@@ -279,6 +288,20 @@ pub fn submit_dialog_copy(
     account: SelectedAccount,
     orders: &[&StoredOrder],
 ) -> Result<SubmitDialogCopy, AppError> {
+    submit_dialog_copy_guided(account, orders, None)
+}
+
+/// UI_SPEC §10.11 "Submit (real, Guided)": the extra line before the footer.
+pub fn guided_reason_line(reason: TradeReason) -> String {
+    format!("Guided mode \u{b7} reason: {}", reason.label())
+}
+
+/// [`submit_dialog_copy`], with the Guided line when the batch came from a Guided plan.
+pub fn submit_dialog_copy_guided(
+    account: SelectedAccount,
+    orders: &[&StoredOrder],
+    guided_reason: Option<TradeReason>,
+) -> Result<SubmitDialogCopy, AppError> {
     let n = orders.len();
     let plural = if n == 1 { "" } else { "s" };
     let mut net = Decimal::ZERO;
@@ -315,10 +338,13 @@ pub fn submit_dialog_copy(
         "Assumes a full fill at the limit price (market orders: the current price)."
     };
     let lines: Vec<&str> = orders.iter().map(|o| o.dialog_line.as_str()).collect();
+    let guided = guided_reason
+        .map(|r| format!("{}\n\n", guided_reason_line(r)))
+        .unwrap_or_default();
     Ok(SubmitDialogCopy {
         title: format!("Send {n} live order{plural}?"),
         message: format!(
-            "Account {}\n\n{}\n\n{estimate}\n{bp_after}\n\n{assumption} Not a guarantee of fill or final cost. Real money.",
+            "Account {}\n\n{}\n\n{estimate}\n{bp_after}\n\n{guided}{assumption} Not a guarantee of fill or final cost. Real money.",
             account_label(account),
             lines.join("\n"),
         ),
@@ -411,6 +437,20 @@ async fn settle_pending(db: &Arc<Db>, known: Vec<String>, unknown: Vec<String>) 
     })
 }
 
+/// A journal entry was written but the request never left the app: `not_sent` (logged).
+async fn journal_not_sent(db: &Arc<Db>, entry: Option<&str>) {
+    let Some(id) = entry.map(str::to_owned) else {
+        return;
+    };
+    let db = db.clone();
+    let done =
+        tokio::task::spawn_blocking(move || journal::mark_not_sent(&db, &id, chrono::Utc::now()))
+            .await;
+    if !matches!(done, Ok(Ok(_))) {
+        tracing::error!("couldn't mark the journal entry not sent");
+    }
+}
+
 /// Service behind `submit_batch` (see the module docs for the steps).
 pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitResult, AppError> {
     let account_id = deps.account.id;
@@ -436,7 +476,8 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
         return Err(AppError::blocked(MSG_NOTHING_READY));
     }
     // 4. S-4: native dialog, raised from Rust on a blocking thread.
-    let copy = match submit_dialog_copy(deps.account, &ready) {
+    let guided_reason = batch.journal.as_ref().map(|j| j.reason);
+    let copy = match submit_dialog_copy_guided(deps.account, &ready, guided_reason) {
         Ok(copy) => copy,
         Err(e) => {
             // M1: an estimate too large to add up; nothing was sent and the token stays
@@ -531,7 +572,23 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
     // 5. Single use; then the audit row before anything is sent (S-16).
     let batch = deps.previews.consume(token, account_id)?;
     let ready = batch.ready_orders();
-    let started = audit::start(
+    // N3-04: the Guided trade's journal entry, after the dialog and before anything is
+    // sent. If it can't be written, nothing is sent (like the audit row).
+    let entry = match &batch.journal {
+        Some(seed) => {
+            let (db, seed, ids) = (deps.db.clone(), seed.clone(), ids.clone());
+            let now = chrono::Utc::now();
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    journal::write_trade(&db, &seed, Some(account_id), ids, now)
+                })
+                .await
+                .map_err(AppError::from)??,
+            )
+        }
+        None => None,
+    };
+    let started = match audit::start(
         &deps.db,
         audit::entry(
             AuditAction::SubmitStarted,
@@ -541,12 +598,20 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
             lines.clone(),
         ),
     )
-    .await?;
+    .await
+    {
+        Ok(id) => id,
+        Err(e) => {
+            journal_not_sent(&deps.db, entry.as_deref()).await;
+            return Err(e);
+        }
+    };
     // ...and a `pending_send` row per order (SAFETY.md §5 step 1): if the app dies during
     // the request, the next start reconciles them. If they can't be written, nothing is
     // sent (like the audit row).
     if let Err(e) = write_pending(&deps.db, pending_rows(account_id, &ready)).await {
         tracing::error!(error = %e.message, "couldn't record orders before sending; nothing sent");
+        journal_not_sent(&deps.db, entry.as_deref()).await;
         audit::finish(
             &deps.db,
             started,
@@ -578,6 +643,23 @@ pub async fn submit_batch(deps: &SubmitDeps<'_>, token: &str) -> Result<SubmitRe
 
     // 7. Map, reconcile unknowns, audit.
     let result = map_response(&ready, response);
+    // The journal follows the result before reconciliation can start (N3-04).
+    if let Some(id) = entry {
+        let outcome = journal::real_outcome(result.accepted.len(), result.unknown.len());
+        let brokers: Vec<String> = result.accepted.iter().map(|a| a.order_id.clone()).collect();
+        let db = deps.db.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            journal::record_real_result(&db, &id, outcome, &brokers, chrono::Utc::now())
+        })
+        .await;
+        match done {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                tracing::error!(error = %e.message, "couldn't record the journal outcome")
+            }
+            Err(e) => tracing::error!(error = %e, "couldn't record the journal outcome"),
+        }
+    }
     let known: Vec<String> = result
         .accepted
         .iter()
@@ -1749,5 +1831,229 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::Validation);
         assert_eq!(err.message, checked::MSG_TOO_LARGE);
         assert!(h.api.submits().is_empty(), "nothing sent");
+    }
+
+    // ---- N3-04: the Guided journal --------------------------------------------------
+
+    impl Harness {
+        /// A Guided preview linked to a plan (`preview_batch(drafts, guidedPlanId)`).
+        async fn preview_seeded(
+            &self,
+            drafts: &[OrderDraft],
+            seed: crate::guided::journal::TradeSeed,
+        ) -> Result<PreviewResult, AppError> {
+            crate::safety::preview::preview_batch_guided(
+                &PreviewDeps {
+                    api: &self.api,
+                    store: &self.previews,
+                    db: None,
+                },
+                ACCOUNT,
+                drafts,
+                chrono::Utc::now(),
+                Some(seed),
+            )
+            .await
+        }
+
+        fn journal(&self) -> Vec<db::JournalRow> {
+            db::list_journal_entries(
+                &self.db,
+                &db::JournalQuery {
+                    limit: 100,
+                    ..Default::default()
+                },
+            )
+            .expect("journal")
+        }
+    }
+
+    fn client_ids(res: &PreviewResult) -> Vec<String> {
+        res.entries
+            .iter()
+            .map(|e| match e {
+                crate::safety::preview::PreviewEntry::Ready(r) => r.client_order_id.clone(),
+                crate::safety::preview::PreviewEntry::Rejected(r) => r.client_order_id.clone(),
+            })
+            .collect()
+    }
+
+    fn seed_for(d: &OrderDraft) -> crate::guided::journal::TradeSeed {
+        crate::guided::journal::test_seed("plan-1", crate::mode::Money::Real, d)
+    }
+
+    /// N3-04: a confirmed Guided submit writes exactly one trade entry, linked to the
+    /// client order id, carrying the plan's reason, facts and prices, **before** the
+    /// request (the request here never answers, and the entry is already there); the
+    /// dialog shows UI_SPEC §10.11's extra line.
+    #[tokio::test]
+    async fn journal_guided_submit_writes_one_entry_before_the_request() {
+        let h = guided_harness(FakeApi::new().on_submit(SubmitBehaviour::Hang)).await;
+        let d = draft("d1", "AAPL", "1", "150");
+        let res = h
+            .preview_seeded(std::slice::from_ref(&d), seed_for(&d))
+            .await
+            .expect("preview");
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        let hung = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            h.submit(dialog.clone(), &res.token),
+        )
+        .await;
+        assert!(hung.is_err(), "the request never answered");
+        assert_eq!(h.api.submits().len(), 1, "the POST went out once");
+        let rows = h.journal();
+        assert_eq!(rows.len(), 1, "exactly one entry");
+        let e = &rows[0];
+        assert_eq!(e.kind, db::JournalKind::Trade);
+        assert_eq!(e.money, db::JournalMoney::Real);
+        assert_eq!(e.account_id, Some(ACCOUNT));
+        assert_eq!(e.client_order_ids, client_ids(&res));
+        assert_eq!(e.outcome, Some(db::JournalOutcome::Submitted));
+        assert_eq!(e.reason.as_deref(), Some("core_plan"));
+        assert_eq!(e.reason_note.as_deref(), Some("monthly buy"));
+        assert_eq!(e.price_at_time.as_deref(), Some("190.01"));
+        assert_eq!(e.quantity.as_deref(), Some("1"));
+        assert_eq!(e.estimated_amount.as_deref(), Some("954.85"));
+        assert_eq!(e.plan_version, Some(2));
+        assert!(e.facts_json.contains("fits_plan"));
+        let shown = dialog.shown.lock().expect("lock").clone();
+        assert_eq!(shown.len(), 1);
+        assert!(
+            shown[0]
+                .1
+                .contains("BP after  $")
+                && shown[0].1.contains(
+                    "\n\nGuided mode \u{b7} reason: It's part of my core plan\n\nAssumes a full fill"
+                ),
+            "{}",
+            shown[0].1
+        );
+    }
+
+    /// N3-04: the safe button writes nothing (and sends nothing).
+    #[tokio::test]
+    async fn journal_declined_dialog_writes_no_entry() {
+        let h = guided_harness(FakeApi::new()).await;
+        let d = draft("d1", "AAPL", "1", "150");
+        let res = h
+            .preview_seeded(std::slice::from_ref(&d), seed_for(&d))
+            .await
+            .expect("preview");
+        let err = h
+            .submit(Arc::new(FakeDialog::answers([false])), &res.token)
+            .await
+            .expect_err("declined");
+        assert_eq!(err.kind, ErrorKind::CancelledByUser);
+        assert!(h.api.submits().is_empty());
+        assert!(h.journal().is_empty(), "no entry for a declined dialog");
+
+        // Confirmed later with the same token: one entry, outcome from the result.
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("sent");
+        let rows = h.journal();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, Some(db::JournalOutcome::Submitted));
+        assert_eq!(
+            rows[0].broker_order_ids.len(),
+            1,
+            "accepted: broker id kept"
+        );
+    }
+
+    /// N3-04: outcomes follow the submit result. Rejected → `not_sent`; an unknown outcome
+    /// → `unknown` (nothing is retried: one POST), and it stays so until reconciliation
+    /// finds the order (→ `submitted`).
+    #[tokio::test]
+    async fn journal_outcome_follows_result_and_unknown_waits_for_reconciliation() {
+        let h =
+            guided_harness(FakeApi::new().on_submit(SubmitBehaviour::Statuses(vec!["REJECTED"])))
+                .await;
+        let d = draft("d1", "AAPL", "1", "150");
+        let res = h
+            .preview_seeded(std::slice::from_ref(&d), seed_for(&d))
+            .await
+            .expect("preview");
+        h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("answered");
+        assert_eq!(h.journal()[0].outcome, Some(db::JournalOutcome::NotSent));
+
+        let h = guided_harness(FakeApi::new().on_submit(SubmitBehaviour::Timeout { stored: true }))
+            .await;
+        let res = h
+            .preview_seeded(std::slice::from_ref(&d), seed_for(&d))
+            .await
+            .expect("preview");
+        let result = h
+            .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+            .await
+            .expect("unknown is a result");
+        assert_eq!(result.unknown.len(), 1);
+        assert_eq!(h.api.submits().len(), 1, "never retried");
+        let id = result.unknown[0].client_order_id.clone();
+        let entry = &h.journal()[0];
+        assert_eq!(entry.outcome, Some(db::JournalOutcome::Unknown));
+        assert_eq!(entry.client_order_ids, vec![id.clone()]);
+
+        // Reconciliation finds it.
+        assert!(
+            db::transition_unknown_order(
+                &h.db,
+                &id,
+                &[UnknownState::Checking],
+                UnknownState::Found,
+                Some("broker-1"),
+                1,
+                None,
+            )
+            .expect("found")
+        );
+        let entry = &h.journal()[0];
+        assert_eq!(entry.outcome, Some(db::JournalOutcome::Submitted));
+        assert_eq!(entry.broker_order_ids, vec!["broker-1".to_string()]);
+        assert_eq!(h.api.submits().len(), 1, "still one POST");
+    }
+
+    /// N3-04: a Pro submit writes nothing, and a Pro preview ignores a plan link.
+    #[tokio::test]
+    async fn journal_pro_submit_writes_nothing() {
+        let h = Harness::new(FakeApi::new(), true).await;
+        let d = draft("d1", "AAPL", "1", "150");
+        let res = h
+            .preview_seeded(std::slice::from_ref(&d), seed_for(&d))
+            .await
+            .expect("preview");
+        assert!(peek(&h, &res.token).journal.is_none(), "ignored in Pro");
+        let dialog = Arc::new(FakeDialog::answers([true]));
+        h.submit(dialog.clone(), &res.token).await.expect("sent");
+        assert!(h.journal().is_empty());
+        assert!(
+            !dialog.shown.lock().expect("lock")[0]
+                .1
+                .contains("Guided mode")
+        );
+    }
+
+    /// N3-04: the drafts must be exactly the plan's draft (and real money).
+    #[tokio::test]
+    async fn journal_plan_link_must_match_the_drafts() {
+        let h = guided_harness(FakeApi::new()).await;
+        let d = draft("d1", "AAPL", "1", "150");
+        let other = draft("d1", "AAPL", "2", "150");
+        let err = h
+            .preview_seeded(&[other], seed_for(&d))
+            .await
+            .expect_err("changed quantity");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, crate::guided::journal::MSG_PLAN_MISMATCH);
+        let practice = crate::guided::journal::test_seed("p", crate::mode::Money::Practice, &d);
+        let err = h
+            .preview_seeded(&[d], practice)
+            .await
+            .expect_err("practice plan");
+        assert_eq!(err.message, crate::guided::journal::MSG_PLAN_MISMATCH);
+        assert!(h.previews.is_empty(), "nothing stored");
     }
 }

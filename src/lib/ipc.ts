@@ -74,6 +74,13 @@ import type {
   PlanVersionSummary,
 } from "./types";
 import type {
+  JournalEntry,
+  JournalFilter,
+  JournalNewNote,
+  JournalPage,
+  JournalPatch,
+} from "./types";
+import type {
   PaperAccount,
   PaperFillsPage,
   PaperOrder,
@@ -141,9 +148,11 @@ export const validateOrder = (draft: OrderDraft) =>
  * Fresh positions/orders, full validation, split, client IDs, ClearStreet preview. Sends
  * nothing. Rejects with `validation` (details keyed "<draftId>.<field>", or the 50-order
  * limit) or `blocked` (short not allowed). Any earlier token stops working.
+ * `guidedPlanId` (Guided real money only, the plan's exact draft) links the batch to its
+ * `GuidedOrderPlan` so Rust writes the journal entry at submit.
  */
-export const previewBatch = (drafts: OrderDraft[]) =>
-  invoke<PreviewResult>("preview_batch", { drafts });
+export const previewBatch = (drafts: OrderDraft[], guidedPlanId?: string) =>
+  invoke<PreviewResult>("preview_batch", { drafts, guidedPlanId });
 /**
  * Rust checks live trading and the token, raises the native "Send n live orders?" dialog,
  * then sends exactly the previewed orders once. Rejects with `blocked` (live off, preview
@@ -461,3 +470,14 @@ export const paperSubmit = (token: string) => invoke<PaperSubmitResult>("paper_s
 /** No dialog (no money). Only open orders. */
 export const paperCancelOrder = (orderId: string) =>
   invoke<void>("paper_cancel_order", { orderId });
+
+// --- Novice redesign: journal (IPC.md `commands/journal.rs`, N3-04) ---
+
+/** 50 per page, newest first. */
+export const journalList = (filter: JournalFilter = {}) =>
+  invoke<JournalPage>("journal_list", { filter });
+/** A free note (kind `note`). Trade entries are written by Rust at submit, never here. */
+export const journalAdd = (entry: JournalNewNote) => invoke<JournalEntry>("journal_add", { entry });
+/** Only `note` / `outcomeNote`; reason, facts, prices and links can't change. */
+export const journalUpdate = (id: string, patch: JournalPatch) =>
+  invoke<JournalEntry>("journal_update", { id, patch });

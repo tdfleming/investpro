@@ -1,6 +1,13 @@
 //! `commands/guided.rs` group (docs/IPC.md). N1-05: `guided_broad_funds`; N3-03:
 //! `guided_plan_order`. Read-only: nothing here touches an order endpoint. Every request
 //! `guided_plan_order` makes is a `GET`; it never previews and never sends.
+//!
+//! N3 integration: the plan runs the same N-rules (`guided::rules::check`) as
+//! `preview_batch` / `paper_preview`, so `GuidedOrderPlan.blocks` shows a block before
+//! the preview does (the preview stays authoritative, from fresh reads). Because the UI
+//! re-plans as the user types, the plan path keeps the last 30 days of executions (per
+//! account) and an instrument's events for [`READ_CACHE_SECONDS`]; `preview_batch` never
+//! uses this cache. N3-04: a stored plan is the journal entry's source ([`TradeSeed`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,8 +22,8 @@ use crate::alerts::snapshot_change_pct;
 use crate::checked;
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{
-    AccountSubtype, Execution, Instrument, MarketDataSnapshot, Order, OrderType, Position,
-    PositionType, Side, TimeInForce,
+    AccountSubtype, Execution, Instrument, MarketDataSnapshot, MarketHoursDetail, Order, OrderType,
+    Position, PositionType, Side, TimeInForce,
 };
 use crate::clearstreet::pagination::fetch_all;
 use crate::clearstreet::read_only::ReadOnlyClient;
@@ -27,16 +34,22 @@ use crate::error::AppError;
 use crate::guided::convert::{self, field_error};
 use crate::guided::facts::{self, FactLimits, FactsInput, PretradeFact, TradeMark};
 use crate::guided::health::is_core;
+use crate::guided::journal::{self, TradeSeed};
 use crate::guided::plan::{self, GuidedLimits, PlanNumbers};
+use crate::guided::rules::{
+    self, AccountFacts, GuidedBlockReason, GuidedRefusal, HoldingFacts, OpenOrderFacts,
+    RuleContext, RuleDraft, RuleLimits, RuleQuote,
+};
 use crate::history::TradingCalendar;
 use crate::learn::{BroadFundEntry, BroadFunds};
 use crate::mode::{Mode, Money};
 use crate::orders::draft::{DraftSource, OrderDraft, StrategyKind, parse_decimal, present};
-use crate::paper::engine::practice_portfolio;
+use crate::paper::engine::{paper_open_order_facts, practice_portfolio};
 use crate::paper::ledger::{self, PaperOrderType, PaperSide};
 use crate::pollers::orders::fetch_open_orders;
 use crate::pollers::quotes::fetch_snapshots;
 use crate::research::{Research, fetch_research, validate_instrument_uuid};
+use crate::safety::guided::{market_hours_now, recent_holidays};
 use crate::safety::live::SelectedAccount;
 use crate::state::AppState;
 
@@ -72,23 +85,11 @@ const EARNINGS_LOOKAHEAD_DAYS: i64 = 10;
 const FILLS_PAGE: u32 = 200;
 /// How far back the calendar is searched for the day-trade window.
 const MAX_CALENDAR_STEPS: i64 = 20;
+/// The plan path's read cache (executions per account, events per instrument): how long
+/// a successful read is reused. `preview_batch` never reads this cache.
+pub const READ_CACHE_SECONDS: i64 = 20;
 
-/// IPC.md `TradeReason`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TradeReason {
-    CorePlan,
-    LongTermBelief,
-    Rebalancing,
-    Recommended,
-    GoingUpFast,
-    NeedCash,
-    ThesisChanged,
-    Other,
-    /// Anything else from the UI; refused by validation.
-    #[serde(other, skip_serializing)]
-    Unrecognized,
-}
+pub use crate::guided::journal::TradeReason;
 
 /// IPC.md `GuidedOrderRequest.amount`: exactly one of the three.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -120,11 +121,13 @@ pub struct GuidedOrderRequest {
     pub reason_note: Option<String>,
 }
 
-/// One N-rule block (`guided::rules::check`): `code` is a `GuidedBlockReason`.
+/// One N-rule block (`guided::rules::check`): `code` is the rule's reason
+/// (`GuidedBlockReason::code()` on the wire, e.g. `"guided_concentration_ceiling"`) and
+/// `message` its exact text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuidedBlock {
-    pub code: String,
+    pub code: GuidedBlockReason,
     pub message: String,
 }
 
@@ -155,8 +158,45 @@ pub struct StoredPlan {
     pub money: Money,
     pub reason: TradeReason,
     pub reason_note: Option<String>,
+    /// The accepted plan's version when the plan was made (`None` without one).
+    pub plan_version: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+}
+
+impl StoredPlan {
+    /// What the journal entry of this plan's submit carries (N3-04).
+    pub fn journal_seed(&self) -> TradeSeed {
+        let p = &self.plan;
+        TradeSeed {
+            plan_id: p.plan_id.clone(),
+            money: self.money,
+            instrument_id: p.draft.instrument_id.clone().unwrap_or_default(),
+            symbol: p.draft.symbol.clone(),
+            side: p.draft.side,
+            reason: self.reason,
+            reason_note: self.reason_note.clone(),
+            facts: p.facts.clone(),
+            price_at_time: p.price.clone(),
+            quantity: p.quantity.clone(),
+            estimated_amount: p.estimated_amount.clone(),
+            plan_version: self.plan_version,
+            draft: p.draft.clone(),
+        }
+    }
+}
+
+/// The plan path's cached reads ([`READ_CACHE_SECONDS`]).
+#[derive(Default)]
+struct ReadCache {
+    /// Real money, by account id: the last 30 days of executions.
+    executions: HashMap<i64, (DateTime<Utc>, Vec<Execution>)>,
+    /// By instrument id: its earnings dates.
+    events: HashMap<String, (DateTime<Utc>, Vec<NaiveDate>)>,
+}
+
+fn fresh_enough(at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now >= at && now - at < Duration::seconds(READ_CACHE_SECONDS)
 }
 
 /// In-memory Guided order plans (10 minutes, keyed by `planId`) and the trading calendar
@@ -165,6 +205,7 @@ pub struct StoredPlan {
 pub struct GuidedPlanner {
     plans: Mutex<HashMap<String, StoredPlan>>,
     calendar: TradingCalendar,
+    reads: Mutex<ReadCache>,
 }
 
 impl GuidedPlanner {
@@ -186,6 +227,19 @@ impl GuidedPlanner {
         reason_note: Option<String>,
         now: DateTime<Utc>,
     ) {
+        self.insert_with_version(plan, money, reason, reason_note, None, now);
+    }
+
+    /// [`Self::insert`] with the accepted plan's version (for the journal).
+    pub fn insert_with_version(
+        &self,
+        plan: GuidedOrderPlan,
+        money: Money,
+        reason: TradeReason,
+        reason_note: Option<String>,
+        plan_version: Option<i64>,
+        now: DateTime<Utc>,
+    ) {
         let mut plans = self.lock();
         plans.retain(|_, p| p.expires_at > now);
         while plans.len() >= MAX_STORED_PLANS {
@@ -205,6 +259,7 @@ impl GuidedPlanner {
                 money,
                 reason,
                 reason_note,
+                plan_version,
                 created_at: now,
                 expires_at: now + Duration::minutes(PLAN_TTL_MINUTES),
             },
@@ -221,6 +276,97 @@ impl GuidedPlanner {
                 None
             }
             None => None,
+        }
+    }
+
+    /// The journal seed for a preview that names `plan_id` (N3-04): the plan must still be
+    /// stored (else `blocked` [`journal::MSG_PLAN_EXPIRED`]), be for `money`, and the
+    /// drafts must be exactly its one draft (else `blocked` [`journal::MSG_PLAN_MISMATCH`]).
+    pub fn seed_for(
+        &self,
+        plan_id: &str,
+        money: Money,
+        drafts: &[OrderDraft],
+        now: DateTime<Utc>,
+    ) -> Result<TradeSeed, AppError> {
+        let stored = self
+            .get(plan_id, now)
+            .ok_or_else(|| AppError::blocked(journal::MSG_PLAN_EXPIRED))?;
+        let seed = stored.journal_seed();
+        seed.check_drafts(money, drafts)?;
+        Ok(seed)
+    }
+
+    fn reads(&self) -> MutexGuard<'_, ReadCache> {
+        self.reads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The last 30 days of executions of `account_id`: cached for
+    /// [`READ_CACHE_SECONDS`], else every page read (`GET`). `None` (logged, not cached)
+    /// when they can't be read.
+    async fn recent_executions(
+        &self,
+        api: &dyn ClearStreetApi,
+        account_id: i64,
+        now: DateTime<Utc>,
+    ) -> Option<Vec<Execution>> {
+        if let Some((at, list)) = self.reads().executions.get(&account_id)
+            && fresh_enough(*at, now)
+        {
+            return Some(list.clone());
+        }
+        let from = now - Duration::days(facts::RECENT_DAYS);
+        match fetch_all::<Execution>(
+            api,
+            &format!("/v1/accounts/{account_id}/executions"),
+            &[("from", rfc3339(from))],
+            crate::commands::accounts::MAX_PAGE_SIZE,
+        )
+        .await
+        {
+            Ok(list) => {
+                self.reads()
+                    .executions
+                    .insert(account_id, (now, list.clone()));
+                Some(list)
+            }
+            Err(e) => {
+                log_soft("executions", &e);
+                None
+            }
+        }
+    }
+
+    /// The instrument's earnings dates (`events`): cached for [`READ_CACHE_SECONDS`].
+    /// Unreadable → none (logged, not cached).
+    async fn earnings(
+        &self,
+        api: &dyn ClearStreetApi,
+        instrument_id: &str,
+        now: DateTime<Utc>,
+    ) -> Vec<NaiveDate> {
+        if let Some((at, dates)) = self.reads().events.get(instrument_id)
+            && fresh_enough(*at, now)
+        {
+            return dates.clone();
+        }
+        match fetch_research(api, instrument_id, "events", None).await {
+            Ok(r) => {
+                let dates: Vec<NaiveDate> = match r {
+                    Research::Events(ev) => ev.earnings.iter().map(|e| e.date).collect(),
+                    _ => Vec::new(),
+                };
+                let mut reads = self.reads();
+                reads.events.retain(|_, (at, _)| fresh_enough(*at, now));
+                reads
+                    .events
+                    .insert(instrument_id.to_string(), (now, dates.clone()));
+                dates
+            }
+            Err(e) => {
+                log_soft("events", &e);
+                Vec::new()
+            }
         }
     }
 
@@ -417,6 +563,24 @@ pub struct PlanPortfolio {
     pub trades: Option<Vec<TradeMark>>,
     /// N-7 applies (real margin account under 25,000).
     pub day_trade_limit_applies: bool,
+    /// The N-rules' view of the open orders (real or practice).
+    pub open_orders: Vec<OpenOrderFacts>,
+    /// Margin facts (real; default for practice).
+    pub account: AccountFacts,
+    /// The executions of the last 30 days (real; N-7). `None` = unreadable (or practice).
+    pub executions: Option<Vec<Execution>>,
+}
+
+/// What the N-rules need besides the plan context: the same inputs
+/// `safety::guided::check_batch` gathers for `preview_batch` (SAFETY.md §9.2).
+#[derive(Debug, Clone, Copy)]
+pub struct PlanRuleInputs<'a> {
+    pub money: Money,
+    /// A fresh market-hours read (only read for a MARKET order; `None` blocks it, N-1).
+    pub market: Option<&'a MarketHoursDetail>,
+    pub limits: RuleLimits,
+    /// Weekday holidays of the N-7 window (empty → weekdays).
+    pub holidays: &'a [NaiveDate],
 }
 
 /// Everything [`build_plan`] needs besides the portfolio. Pure inputs.
@@ -432,6 +596,7 @@ pub struct PlanContext<'a> {
     pub earnings: &'a [NaiveDate],
     pub earnings_window_end: Option<NaiveDate>,
     pub day_trade_window: &'a [NaiveDate],
+    pub rules: PlanRuleInputs<'a>,
 }
 
 /// Plan limits from the accepted plan, else the D-N5 defaults (no core target).
@@ -614,6 +779,7 @@ pub fn build_plan(
         extended_hours: false,
         source: DraftSource::Ticket,
     };
+    let blocks = rule_blocks(ctx, &draft)?;
     Ok(GuidedOrderPlan {
         plan_id,
         draft,
@@ -625,10 +791,51 @@ pub fn build_plan(
         weight_after_pct: weight_after.map(facts::pct1),
         cash_after: facts::money2(cash_after),
         facts: list,
-        // TODO(N3 integration): fill from `guided::rules::check` (N-1…N-7, built
-        // separately). Until then `preview_batch` / `paper_preview` stay authoritative.
-        blocks: Vec::new(),
+        blocks,
     })
+}
+
+/// N3 integration: the N-rules (`guided::rules::check`, the one function
+/// `preview_batch` and `paper_preview` run) on the plan's draft. A rule block is reported
+/// in `blocks` (code and exact message); anything else the rules refuse with (an amount
+/// too large, no live price for a MARKET order) fails the plan like it would fail the
+/// preview.
+fn rule_blocks(ctx: &PlanContext<'_>, draft: &OrderDraft) -> Result<Vec<GuidedBlock>, AppError> {
+    let p = ctx.portfolio;
+    let holdings = HoldingFacts::from_positions(&p.positions)?;
+    let quotes: HashMap<String, RuleQuote> = ctx
+        .snapshots
+        .iter()
+        .map(|s| (s.instrument_id.clone(), RuleQuote::from_snapshot(s)))
+        .collect();
+    let equity = p.equity.filter(|e| *e > Decimal::ZERO);
+    let rule_ctx = RuleContext {
+        now: ctx.now,
+        money: ctx.rules.money,
+        market: ctx.rules.market,
+        portfolio_value: equity,
+        settled_cash: Some(p.cash),
+        account: p.account,
+        limits: ctx.rules.limits,
+        core_funds: ctx.core_funds,
+        holdings: &holdings,
+        open_orders: &p.open_orders,
+        quotes: &quotes,
+        executions: p.executions.as_deref(),
+        holidays: ctx.rules.holidays,
+    };
+    let rule_drafts = [RuleDraft {
+        draft,
+        instrument: ctx.instrument,
+    }];
+    match rules::check(&rule_ctx, &rule_drafts) {
+        Ok(_) => Ok(Vec::new()),
+        Err(GuidedRefusal::Blocked(b)) => Ok(vec![GuidedBlock {
+            code: b.code,
+            message: b.message,
+        }]),
+        Err(GuidedRefusal::Error(e)) => Err(e),
+    }
 }
 
 /// SAFETY.md §9.1: on the broad-fund list by exact symbol **and** resolved id.
@@ -658,6 +865,7 @@ fn log_soft(what: &str, e: &AppError) {
 /// last 30 days of executions are optional (`trades: None`).
 async fn real_portfolio(
     api: &dyn ClearStreetApi,
+    planner: &GuidedPlanner,
     account: SelectedAccount,
     now: DateTime<Utc>,
 ) -> Result<PlanPortfolio, AppError> {
@@ -666,21 +874,11 @@ async fn real_portfolio(
         fetch_positions(api, account.id),
         fetch_open_orders(api, account.id)
     )?;
-    let from = now - Duration::days(facts::RECENT_DAYS);
-    let trades = match fetch_all::<Execution>(
-        api,
-        &format!("/v1/accounts/{}/executions", account.id),
-        &[("from", rfc3339(from))],
-        crate::commands::accounts::MAX_PAGE_SIZE,
-    )
-    .await
-    {
-        Ok(execs) => Some(execs.iter().filter_map(trade_mark).collect()),
-        Err(e) => {
-            log_soft("executions", &e);
-            None
-        }
-    };
+    // Cached for a few seconds (the UI re-plans as the user types).
+    let executions = planner.recent_executions(api, account.id, now).await;
+    let trades = executions
+        .as_ref()
+        .map(|execs| execs.iter().filter_map(trade_mark).collect());
     let margin =
         balances.margin_type.allows_shorting() || account.subtype == Some(AccountSubtype::Margin);
     Ok(PlanPortfolio {
@@ -690,6 +888,12 @@ async fn real_portfolio(
         open_buys: open_buys(&open),
         trades,
         day_trade_limit_applies: margin && balances.equity < DAY_TRADE_EQUITY,
+        open_orders: OpenOrderFacts::from_orders(&open),
+        account: AccountFacts {
+            margin_type: Some(balances.margin_type),
+            subtype: account.subtype,
+        },
+        executions,
     })
 }
 
@@ -790,6 +994,9 @@ async fn practice(
                 (o.instrument_id.clone(), o.quantity, limit)
             })
             .collect(),
+        open_orders: paper_open_order_facts(&orders),
+        account: AccountFacts::default(),
+        executions: None,
         trades: Some(
             fills
                 .iter()
@@ -837,11 +1044,13 @@ pub async fn plan_order(
     let portfolio = match money {
         Money::Real => {
             let account = deps.account.ok_or_else(AppError::not_connected)?;
-            real_portfolio(api, account, now).await?
+            real_portfolio(api, deps.planner, account, now).await?
         }
         Money::Practice => practice(deps.db, deps.api.clone(), now).await?,
     };
     let instrument = fetch_instrument(api, &req.instrument_id).await?;
+    // The instrument, plus every open BUY priced at the last price (a MARKET order or one
+    // without a limit price), as `check_batch` does.
     let mut ids = vec![instrument.id.clone()];
     ids.extend(
         portfolio
@@ -850,13 +1059,29 @@ pub async fn plan_order(
             .filter(|(_, _, l)| l.is_none())
             .map(|(id, _, _)| id.clone()),
     );
+    ids.extend(
+        portfolio
+            .open_orders
+            .iter()
+            .filter(|o| {
+                o.side == Side::Buy
+                    && (o.order_type == OrderType::Market || o.limit_price.is_none())
+            })
+            .filter_map(|o| o.instrument_id.clone()),
+    );
+    ids.sort();
+    ids.dedup();
     let snapshots = fetch_snapshots(api, &ids).await?;
 
     let db = deps.db.clone();
-    let accepted = tokio::task::spawn_blocking(move || plan::accepted_plan(&db))
+    let accepted = tokio::task::spawn_blocking(move || plan::get_plans(&db))
         .await
-        .map_err(AppError::from)??;
+        .map_err(AppError::from)??
+        .accepted;
+    let plan_version = accepted.as_ref().map(|v| v.version);
+    let accepted = accepted.map(|v| v.plan);
     let limits = fact_limits(accepted.as_ref().map(PlanNumbers::from_plan).transpose()?)?;
+    let rule_limits = RuleLimits::from_plan(accepted.as_ref())?;
     let core_funds = match deps.broad_funds.list_with_status(api).await {
         Ok(l) => l.entries,
         Err(e) => {
@@ -866,14 +1091,7 @@ pub async fn plan_order(
     };
 
     let today = new_york_date(now);
-    let earnings: Vec<NaiveDate> = match fetch_research(api, &instrument.id, "events", None).await {
-        Ok(Research::Events(ev)) => ev.earnings.iter().map(|e| e.date).collect(),
-        Ok(_) => Vec::new(),
-        Err(e) => {
-            log_soft("events", &e);
-            Vec::new()
-        }
-    };
+    let earnings = deps.planner.earnings(api, &instrument.id, now).await;
     let horizon = today + Duration::days(EARNINGS_LOOKAHEAD_DAYS);
     let earnings_window_end = if earnings.iter().any(|d| *d >= today && *d <= horizon) {
         deps.planner
@@ -888,6 +1106,18 @@ pub async fn plan_order(
         }
         _ => Vec::new(),
     };
+    // N-1: a MARKET order needs a fresh market-hours read. N-7: only a real margin
+    // account under the PDT equity needs the window's holidays.
+    let market = if checked_req.order_type == OrderType::Market {
+        market_hours_now(api).await
+    } else {
+        None
+    };
+    let holidays = if money == Money::Real && portfolio.day_trade_limit_applies {
+        recent_holidays(api, &deps.planner.calendar, today).await
+    } else {
+        Vec::new()
+    };
 
     let plan = build_plan(
         req,
@@ -901,14 +1131,21 @@ pub async fn plan_order(
             earnings: &earnings,
             earnings_window_end,
             day_trade_window: &day_trade_window,
+            rules: PlanRuleInputs {
+                money,
+                market: market.as_ref(),
+                limits: rule_limits,
+                holidays: &holidays,
+            },
         },
         uuid::Uuid::now_v7().to_string(),
     )?;
-    deps.planner.insert(
+    deps.planner.insert_with_version(
         plan.clone(),
         money,
         checked_req.reason,
         checked_req.reason_note,
+        plan_version,
         now,
     );
     Ok(plan)

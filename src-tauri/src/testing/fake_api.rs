@@ -132,6 +132,8 @@ struct State {
     economic_events: Vec<Value>,
     /// When set, `GET /v1/calendars/economic-events` fails with this error.
     economic_events_error: Option<AppError>,
+    /// When true, `GET /v1/instruments/{id}/events` answers with no events (else 404).
+    instrument_events: bool,
     /// When set, `GET /v1/instruments/{id}` fails with this error.
     instrument_error: Option<AppError>,
     /// Instrument GETs answered normally before `instrument_error` applies.
@@ -326,6 +328,7 @@ impl FakeApi {
                 market_facts_error: None,
                 economic_events: vec![],
                 economic_events_error: None,
+                instrument_events: false,
                 instrument_error: None,
                 instrument_ok_first: 0,
                 instrument_gets: 0,
@@ -512,6 +515,11 @@ impl FakeApi {
     /// Events `GET /v1/calendars/economic-events` returns (as given; filters ignored).
     pub fn with_economic_events(self, events: Vec<Value>) -> Self {
         self.st().economic_events = events;
+        self
+    }
+    /// `GET /v1/instruments/{id}/events` answers `{instrument_id, earnings: []}`.
+    pub fn with_instrument_events(self) -> Self {
+        self.st().instrument_events = true;
         self
     }
     /// `GET /v1/calendars/economic-events` fails with `e`.
@@ -1036,10 +1044,17 @@ impl ClearStreetApi for FakeApi {
                     None => Err(AppError::api("No rate cached").with_http_status(404)),
                 }
             }
-            // Instrument events and the market calendar aren't modelled: callers that
+            // Instrument events aren't modelled unless asked for (empty): callers that
             // treat them as optional (guided_plan_order) see a 404.
-            ["v1", "instruments", _, "events"] => {
-                Err(AppError::api("Not modelled by FakeApi").with_http_status(404))
+            ["v1", "instruments", id, "events"] => {
+                if self.st().instrument_events {
+                    Ok(env(
+                        json!({ "instrument_id": decode(id), "earnings": [] }),
+                        200,
+                    ))
+                } else {
+                    Err(AppError::api("Not modelled by FakeApi").with_http_status(404))
+                }
             }
             ["v1", "calendars", "economic-events"] => {
                 let st = self.st();

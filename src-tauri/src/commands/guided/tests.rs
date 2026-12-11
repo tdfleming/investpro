@@ -54,6 +54,12 @@ fn portfolio() -> PlanPortfolio {
         open_buys: vec![],
         trades: Some(vec![]),
         day_trade_limit_applies: false,
+        // A cash account: N-7 doesn't apply.
+        account: AccountFacts {
+            margin_type: Some(crate::clearstreet::models::MarginType::None),
+            subtype: Some(AccountSubtype::Cash),
+        },
+        ..Default::default()
     }
 }
 
@@ -99,6 +105,12 @@ fn build(
             earnings: &[],
             earnings_window_end: None,
             day_trade_window: &[],
+            rules: PlanRuleInputs {
+                money: Money::Real,
+                market: None,
+                limits: RuleLimits::default(),
+                holidays: &[],
+            },
         },
         "plan-1".into(),
     )
@@ -128,7 +140,7 @@ fn guided_plan_buy_dollars_is_a_protected_limit_day_sor_draft() {
     assert_eq!(d.strategy, StrategyKind::Sor);
     assert!(!d.extended_hours);
     assert_eq!(d.source, DraftSource::Ticket);
-    assert!(plan.blocks.is_empty());
+    assert!(plan.blocks.is_empty(), "{:?}", plan.blocks);
     let kinds: Vec<_> = plan.facts.iter().map(|f| f.kind).collect();
     assert_eq!(
         kinds,
@@ -365,6 +377,178 @@ async fn guided_plan_order_reads_only_and_sends_nothing() {
     assert!(api.submits().is_empty());
     assert!(api.mutations().is_empty());
     assert!(!calls.iter().any(|c| c.path.ends_with("/orders/preview")));
+}
+
+/// N3 integration: `blocks` comes from `guided::rules::check` (the function the preview
+/// runs), with the rule's code (`GuidedBlockReason::code()` on the wire) and exact
+/// message.
+#[test]
+fn guided_plan_blocks_report_the_rule_code_and_message() {
+    let i = inst(false);
+    let snaps = [snapshot("189.99", "190.01", "1")];
+    // 4,000 of a 10,000 portfolio is 40 %, over the 35 % ceiling.
+    let plan = build(&req(Side::Buy, dollars("4000")), &i, &snaps, &portfolio()).expect("plan");
+    assert_eq!(plan.blocks.len(), 1, "{:?}", plan.blocks);
+    assert_eq!(
+        plan.blocks[0].code,
+        GuidedBlockReason::GuidedConcentrationCeiling
+    );
+    let v = serde_json::to_value(&plan).expect("json");
+    assert_eq!(
+        v["blocks"][0]["code"],
+        GuidedBlockReason::GuidedConcentrationCeiling.code()
+    );
+    assert!(
+        plan.blocks[0].message.contains("35"),
+        "{}",
+        plan.blocks[0].message
+    );
+    // The same draft through the rules directly gives the same block.
+    let holdings = HoldingFacts::from_positions(&[]).expect("holdings");
+    let quotes: HashMap<String, RuleQuote> = snaps
+        .iter()
+        .map(|s| (s.instrument_id.clone(), RuleQuote::from_snapshot(s)))
+        .collect();
+    let p = portfolio();
+    let refusal = rules::check(
+        &RuleContext {
+            now: now(),
+            money: Money::Real,
+            market: None,
+            portfolio_value: p.equity,
+            settled_cash: Some(p.cash),
+            account: p.account,
+            limits: RuleLimits::default(),
+            core_funds: &[],
+            holdings: &holdings,
+            open_orders: &[],
+            quotes: &quotes,
+            executions: None,
+            holidays: &[],
+        },
+        &[RuleDraft {
+            draft: &plan.draft,
+            instrument: &i,
+        }],
+    )
+    .expect_err("blocked");
+    let b = refusal.block().expect("a rule block");
+    assert_eq!(
+        (b.code, b.message.as_str()),
+        (plan.blocks[0].code, plan.blocks[0].message.as_str())
+    );
+
+    // A MARKET order without a market-hours read (or with the market closed): N-1.
+    let mut r = req(Side::Buy, dollars("1000"));
+    r.order_type = Some(OrderType::Market);
+    let plan = build(&r, &i, &snaps, &portfolio()).expect("plan");
+    assert_eq!(
+        plan.blocks
+            .iter()
+            .map(|b| b.code.code())
+            .collect::<Vec<_>>(),
+        vec!["guided_market_closed"]
+    );
+    // A small margin account whose executions couldn't be read: N-7.
+    let mut p = portfolio();
+    p.account = AccountFacts::default();
+    p.executions = None;
+    let plan = build(&req(Side::Buy, dollars("1000")), &i, &snaps, &p).expect("plan");
+    assert_eq!(
+        plan.blocks[0].code,
+        GuidedBlockReason::GuidedDayTradesUnknown
+    );
+}
+
+/// Request volume: within [`READ_CACHE_SECONDS`] a re-plan reuses the executions and the
+/// instrument's events; after that they are read again. The plan never sends anything.
+#[tokio::test]
+async fn guided_plan_order_caches_executions_and_events_briefly() {
+    let api = Arc::new(
+        FakeApi::new()
+            .with_snapshots(vec![snapshot_value(AAPL_ID, "189.99", "190.01", "1")])
+            .with_instrument_events(),
+    );
+    let db = Arc::new(Db::open_in_memory().expect("db"));
+    let funds = BroadFunds::new();
+    let planner = GuidedPlanner::new();
+    let count = |suffix: &str| {
+        api.calls()
+            .iter()
+            .filter(|c| c.path.ends_with(suffix))
+            .count()
+    };
+    let mut d = deps(
+        api.clone(),
+        &db,
+        &funds,
+        &planner,
+        (Mode::Guided, Money::Real),
+    );
+    for (secs, executions, events) in [(0, 1, 1), (5, 1, 1), (19, 1, 1), (20, 2, 2), (25, 2, 2)] {
+        d.now = now() + Duration::seconds(secs);
+        plan_order(&d, &req(Side::Buy, dollars(&format!("{}", 1000 + secs))))
+            .await
+            .expect("plan");
+        assert_eq!(count("/executions"), executions, "executions at +{secs}s");
+        assert_eq!(count("/events"), events, "events at +{secs}s");
+    }
+    // Balances, positions and open orders are still read on every plan.
+    assert_eq!(count("/balances"), 5);
+    assert!(api.calls().iter().all(|c| c.method == Method::GET));
+    assert!(api.submits().is_empty());
+    assert!(api.mutations().is_empty());
+}
+
+/// N3-04: the journal seed of a plan: unknown/expired → `blocked`; other money or other
+/// drafts → `blocked`; the exact draft → the plan's reason, facts and prices.
+#[test]
+fn guided_plan_seed_for_checks_money_and_drafts() {
+    let planner = GuidedPlanner::new();
+    let i = inst(false);
+    let snaps = [snapshot("189.99", "190.01", "1")];
+    let plan = build(&req(Side::Buy, dollars("1000")), &i, &snaps, &portfolio()).expect("plan");
+    planner.insert_with_version(
+        plan.clone(),
+        Money::Real,
+        TradeReason::Rebalancing,
+        Some("back to 60/40".into()),
+        Some(3),
+        now(),
+    );
+    let drafts = [plan.draft.clone()];
+    let seed = planner
+        .seed_for("plan-1", Money::Real, &drafts, now())
+        .expect("seed");
+    assert_eq!(seed.reason, TradeReason::Rebalancing);
+    assert_eq!(seed.reason_note.as_deref(), Some("back to 60/40"));
+    assert_eq!(seed.facts, plan.facts);
+    assert_eq!(seed.price_at_time, plan.price);
+    assert_eq!(seed.quantity, plan.quantity);
+    assert_eq!(seed.estimated_amount, plan.estimated_amount);
+    assert_eq!(seed.plan_version, Some(3));
+    assert_eq!(seed.instrument_id, AAPL_ID);
+
+    let err = planner
+        .seed_for("plan-1", Money::Practice, &drafts, now())
+        .expect_err("money");
+    assert_eq!(err.message, journal::MSG_PLAN_MISMATCH);
+    let mut changed = plan.draft.clone();
+    changed.quantity = "6".into();
+    let err = planner
+        .seed_for("plan-1", Money::Real, &[changed], now())
+        .expect_err("drafts");
+    assert_eq!(err.message, journal::MSG_PLAN_MISMATCH);
+    let err = planner
+        .seed_for(
+            "plan-1",
+            Money::Real,
+            &drafts,
+            now() + Duration::minutes(11),
+        )
+        .expect_err("expired");
+    assert_eq!(err.kind, ErrorKind::Blocked);
+    assert_eq!(err.message, journal::MSG_PLAN_EXPIRED);
 }
 
 #[tokio::test]

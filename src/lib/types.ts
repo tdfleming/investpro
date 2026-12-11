@@ -1567,3 +1567,51 @@ export type PaperUpdate = {
   /** Newest first, up to 20. */
   recentFills: PaperFill[];
 };
+
+// --- Novice redesign: journal (IPC.md `commands/journal.rs`, N3-04) ---
+
+export type JournalOutcome = "submitted" | "not_sent" | "cancelled" | "filled" | "unknown";
+
+/** IPC.md `JournalEntry`. Trade entries are written by Rust at submit only. */
+export type JournalEntry = {
+  /** uuid v7 */
+  id: string;
+  money: Money;
+  kind: "trade" | "note";
+  instrumentId?: string;
+  symbol?: string;
+  side?: Side;
+  reason?: TradeReason;
+  reasonNote?: string;
+  note?: string;
+  /** What the check showed at the time (immutable). */
+  facts: PretradeFact[];
+  coachSummary?: string;
+  priceAtTime?: string;
+  quantity?: string;
+  estimatedAmount?: string;
+  planVersion?: number;
+  /** Real: `ip-…` client order ids; practice: paper order ids. */
+  clientOrderIds: string[];
+  /** `null` for a note. */
+  outcome: JournalOutcome | null;
+  /** The user's later reflection, at most 2,000 characters. */
+  outcomeNote?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type JournalFilter = {
+  money?: Money;
+  instrumentId?: string;
+  /** RFC 3339, or a `YYYY-MM-DD` New York date (from its start). */
+  from?: string;
+  /** RFC 3339 (exclusive), or a `YYYY-MM-DD` New York date (through its end). */
+  to?: string;
+  pageToken?: string;
+};
+export type JournalPage = { items: JournalEntry[]; nextPageToken?: string };
+/** `journal_add`: a free note, 1–2,000 characters. */
+export type JournalNewNote = { money: Money; instrumentId?: string; note: string };
+/** `journal_update`: only the user's own text; any other field is refused. */
+export type JournalPatch = { outcomeNote?: string; note?: string };

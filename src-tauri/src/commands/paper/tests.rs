@@ -559,3 +559,97 @@ async fn paper_preview_result_carries_the_guided_decision() {
         json!({ "warnings": [] })
     );
 }
+
+// ---- N3-04: the practice journal -----------------------------------------------------
+
+fn journal_rows(db: &Db) -> Vec<db::JournalRow> {
+    db::list_journal_entries(
+        db,
+        &db::JournalQuery {
+            limit: 100,
+            ..Default::default()
+        },
+    )
+    .expect("journal")
+}
+
+/// N3-04: a Guided practice submit writes exactly one trade entry linked to the paper
+/// order id after the dialog (declined → none), and its outcome follows the order: a
+/// marketable order fills at once (`filled`); a resting one stays `submitted`, and is
+/// `cancelled` when the user cancels it.
+#[tokio::test]
+async fn journal_practice_submit_writes_one_entry_linked_to_the_paper_order() {
+    let h = Harness::new(no_guided_rules());
+    let d = draft("d1", "BUY", "1", None);
+    let seed = crate::guided::journal::test_seed("plan-p", Money::Practice, &d);
+    let mode = h.mode_fn();
+    let res = preview(&h.engine, &mode, std::slice::from_ref(&d), Some(seed))
+        .await
+        .expect("preview");
+    let err = h
+        .submit(Arc::new(FakeDialog::answers([false])), &res.token)
+        .await
+        .expect_err("declined");
+    assert_eq!(err.kind, ErrorKind::CancelledByUser);
+    assert!(journal_rows(&h.db).is_empty(), "declined: no entry");
+
+    let out = h
+        .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+        .await
+        .expect("sent");
+    let rows = journal_rows(&h.db);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].money, db::JournalMoney::Practice);
+    assert_eq!(rows[0].account_id, None);
+    assert_eq!(rows[0].client_order_ids, vec![out.filled[0].id.clone()]);
+    assert!(rows[0].client_order_ids[0].starts_with("pp-"));
+    assert_eq!(rows[0].reason.as_deref(), Some("core_plan"));
+    assert_eq!(rows[0].outcome, Some(db::JournalOutcome::Filled));
+    let order = ledger::get_order(&h.db, &out.filled[0].id)
+        .expect("read")
+        .expect("order");
+    assert_eq!(order.guided_plan_id.as_deref(), Some("plan-p"));
+
+    // A resting limit: `submitted`, then `cancelled` when the user cancels it.
+    let d = draft("d2", "BUY", "1", Some("200"));
+    let seed = crate::guided::journal::test_seed("plan-q", Money::Practice, &d);
+    let res = preview(&h.engine, &mode, std::slice::from_ref(&d), Some(seed))
+        .await
+        .expect("preview");
+    let out = h
+        .submit(Arc::new(FakeDialog::answers([true])), &res.token)
+        .await
+        .expect("sent");
+    assert_eq!(out.open.len(), 1);
+    let outcome_of = |id: &str| {
+        journal_rows(&h.db)
+            .into_iter()
+            .find(|r| r.client_order_ids == vec![id.to_string()])
+            .expect("entry")
+            .outcome
+    };
+    assert_eq!(
+        outcome_of(&out.open[0].id),
+        Some(db::JournalOutcome::Submitted)
+    );
+    h.engine
+        .cancel_order(&out.open[0].id)
+        .await
+        .expect("cancel");
+    assert_eq!(
+        outcome_of(&out.open[0].id),
+        Some(db::JournalOutcome::Cancelled)
+    );
+    assert_eq!(journal_rows(&h.db).len(), 2, "one entry per submit");
+
+    // Without a plan link (not a Guided plan trade) nothing is written.
+    let res = h
+        .preview(&[draft("d3", "BUY", "1", None)])
+        .await
+        .expect("preview");
+    h.submit(Arc::new(FakeDialog::answers([true])), &res.token)
+        .await
+        .expect("sent");
+    assert_eq!(journal_rows(&h.db).len(), 2);
+    assert!(h.fake.submits().is_empty(), "practice never sends");
+}

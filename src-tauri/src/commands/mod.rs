@@ -7,6 +7,7 @@ pub mod app;
 pub mod guided;
 pub mod history;
 pub mod instructions;
+pub mod journal;
 pub mod learn;
 pub mod live;
 pub mod market;
