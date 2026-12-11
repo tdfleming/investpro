@@ -572,6 +572,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "prod")]
     updater::plugin::spawn_startup_check(&handle);
 
+    // Coach (N4): the Anthropic key has its own keychain entry. The client stays inside the
+    // gate, which checks consent, key and spend cap before every request (C-10).
+    let coach_key = Arc::new(coach::key::CoachKey::open(&app.path().app_data_dir()?));
+    let coach = coach::CoachGate::load(
+        db.clone(),
+        Arc::new(coach::AnthropicClient::new(coach_key.supplier())?),
+        coach_key,
+        Arc::new(|| chrono::Local::now().fixed_offset()),
+    );
+
     app.manage(AppState {
         session,
         api,
@@ -595,6 +605,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         plan_health,
         paper,
         guided_plans: Arc::new(commands::guided::GuidedPlanner::new()),
+        coach,
         uses_key_file,
     });
     Ok(())
@@ -776,6 +787,15 @@ pub fn run() {
             commands::journal::journal_list,
             commands::journal::journal_add,
             commands::journal::journal_update,
+            commands::coach::coach_status,
+            commands::coach::coach_consent_text,
+            commands::coach::coach_consent_accept,
+            commands::coach::coach_opt_out,
+            commands::coach::coach_set_key,
+            commands::coach::coach_forget_key,
+            commands::coach::coach_get_settings,
+            commands::coach::coach_update_settings,
+            commands::coach::coach_usage,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

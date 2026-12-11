@@ -108,6 +108,15 @@ const COMMANDS: &[&str] = &[
     "journal_list",
     "journal_add",
     "journal_update",
+    "coach_status",
+    "coach_consent_text",
+    "coach_consent_accept",
+    "coach_opt_out",
+    "coach_set_key",
+    "coach_forget_key",
+    "coach_get_settings",
+    "coach_update_settings",
+    "coach_usage",
 ];
 
 fn main() {

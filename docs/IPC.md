@@ -1352,6 +1352,26 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 | `coach_proposal_to_drafts` | `proposalId: string` | `{ drafts: OrderDraft[]; notAdded: { symbol: string; message: string }[] }` | N-10 / C-4. Proposals live in memory 30 min, dropped on mode/money/account/session change (then `validation` "This suggestion has expired. Ask the coach again."). |
 | `coach_feedback` | `answerId: string, rating: 'up' \| 'down', comment?: string` | `void` | Stored locally only (`coach_cache.feedback`); never sent anywhere. |
 
+**As built (N4-02):** `coach_status`, `coach_consent_text`, `coach_consent_accept`,
+`coach_opt_out`, `coach_set_key`, `coach_forget_key`, `coach_get_settings`,
+`coach_update_settings` and `coach_usage`. Details:
+- `spent` is rounded up to a cent and leaves out requests still running; `capReached` is
+  `spent >= cap`. A request whose worst case doesn't fit is refused before that (SAFETY §9.4).
+- `coach_consent_text`: `detail` is `""` for a row without one.
+- `coach_set_key`: before consent → `blocked` "Review what the coach sends and accept it
+  first."; empty → `validation` `details.key` "Paste your Anthropic API key."; no connection →
+  `network` "Couldn't reach Anthropic. Check your connection and try again."; Linux without
+  `passphrase` → `validation` `details.passphrase`; a passphrase that doesn't open the
+  ClearStreet key file → the errors of `unlock_key_file`; opt-out or key removal meanwhile →
+  `cancelled_by_user`. The previous key stays on every error.
+- `keySet` is `false` while the Linux key file is locked. `unlock_key_file` and
+  `set_key_file_passphrase` also open or re-save the coach's file.
+- `coach_update_settings`: `routes` may hold only some routes; the others don't change. A cap
+  outside the bounds → `validation` `details.monthlyCap`.
+- `coach_usage`: a bad `month` → `validation` `details.month` "Use a month like 2026-12.".
+- Any coach request while the coach is off → `blocked` "The coach is off. Turn it on in
+  Settings."; over the cap → `blocked` with C-10's text.
+
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
 `get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,
 `get_instrument`, `search_instruments`, `get_fundamentals`, `get_news`, `get_events`,

@@ -5,16 +5,25 @@
 //! - [`api`]: the [`AnthropicApi`] seam, request body rules (C-2) and `stop_reason`
 //!   handling (C-9).
 //! - [`client`]: the real client (fixed base URL, headers, timeouts, retries).
+//! - [`consent`], [`settings`], [`key`]: what the user agreed to, chose and pasted.
+//! - [`gate`]: the only way to send a request: consent, key and spend cap first (C-10).
 //! - [`route`]: the routes, their default model and effort, and output limits.
+//! - [`spend`]: the price table, reservations and usage rows.
 //! - [`sse`]: the streaming parser and message assembler.
 
 pub mod api;
 pub mod client;
+pub mod consent;
+pub mod gate;
+pub mod key;
 pub mod route;
+pub mod settings;
+pub mod spend;
 pub mod sse;
 
 pub use api::{AnthropicApi, CoachError, MessagesResponse, StreamEvent};
 pub use client::AnthropicClient;
+pub use gate::CoachGate;
 pub use route::CoachRoute;
 
 #[cfg(test)]

@@ -952,14 +952,56 @@ a connection error before that is retried at most twice (honouring `retry-after`
   stream is `cancelled_by_user`. Never `unauthorized` / `not_connected`, which mean the
   ClearStreet session.
 
+**As built (N4-02): `src-tauri/src/coach/{gate,key,consent,settings,spend}.rs`.**
+- **One way out.** `CoachGate` owns the client and gives it to nobody. Coach code sends
+  with `CoachGate::messages` / `messages_stream`, which run `preflight` → request →
+  `Permit::settle`. `preflight` checks consent for the current version, not opted out, a
+  key, then the cap. The free `count_tokens` call comes after the consent and key checks.
+- C-1: the key is in the keychain (user `anthropic-api-key`) or, on Linux,
+  `anthropic-key.enc`. Mock and prod builds share it (user decision). `coach_set_key` needs
+  consent first (its check is already a request to Anthropic); an opt-out or key removal
+  during the check means the key isn't saved. On Linux the passphrase must open the
+  ClearStreet key file when there is one; unlocking or re-saving that file does the same for
+  the coach's. If only the coach's file exists, nothing asks for its passphrase after a
+  restart: the key must be pasted again.
+- **Reservation.** The worst case is written to `coach_usage` (`stop_reason` `reserved`)
+  in the transaction that checks the cap, and replaced by the real cost afterwards. So
+  requests running together can't pass the cap, and an app that stops mid-request still
+  counts it. The check is `total + worst case > cap`; `spent` in the meter leaves out
+  requests still running.
+- **Worst case**, stricter than the formula in C-10: bytes of the body ÷ 2 up to 20,000
+  bytes, else `count_tokens` + 5 %; all input at the cache-write price; `max_tokens` at the
+  output price. With `fallbacks`: the input twice (own model and dearest model) and the
+  output at the dearest price. For `ask` (`max_tokens` 16,000) that is a little over $0.40,
+  so a request can be refused while the meter still shows that much left.
+- **Settlement:**
+
+  | Result | Counted |
+  |---|---|
+  | Answer, refusal, cut-off: usage reported | the real cost, rounded up to $0.000001 |
+  | Cancelled, timeout, connection lost after sending, stream error, unreadable answer, no usage | the reserved worst case (it may have been billed) |
+  | Request dropped, app stopped mid-request | the reserved worst case (`unsettled`) |
+  | Never sent, or a non-2xx status | nothing; the row is deleted |
+
+  So pressing Stop on an answer counts its worst case, not the little it really cost.
+  `usage.iterations` attempts that Anthropic lists but doesn't bill are counted too.
+- **What can still pass the cap:** output a model wrote before declining part-way and
+  falling back; input above the estimate; a retried attempt whose connection was lost but
+  which was billed; and use of the same key elsewhere, including this app's other build,
+  which has its own database. Only a spend limit in the Anthropic Console covers those.
+- A `coach_usage` cost that can't be read refuses requests; a saved cap that can't be read
+  becomes the lowest one ($1.00).
+
 ### 9.5 Required tests (C-rules)
 
 - C-1: `c1_anthropic_key_not_in_logs` (capture `tracing` during a request: no key, no
   `x-api-key` value, no `sk-ant-`; as built N4-01, `coach/client.rs`),
   `c1_anthropic_key_not_in_any_command_result_or_event`,
   `c1_anthropic_key_not_in_sqlite`, `c1_set_key_validates_with_models_list_and_never_echoes`,
-  `c1_forget_key_requires_dialog_confirm`. The other four need N4-02; the client half of the
-  validation is `c1_validate_key_uses_the_models_list_and_never_echoes` (N4-01).
+  `c1_forget_key_requires_dialog_confirm`. The client half of the validation is
+  `c1_validate_key_uses_the_models_list_and_never_echoes` (N4-01). As built (N4-02):
+  `coach/gate/tests.rs` and `commands/coach/tests.rs`. The coach has no events yet; N4-04's
+  `coach-response` must add its own check to the second one.
 - C-2: `c2_base_url_fixed_per_build_profile`, `c2_request_headers_version_and_fallback_beta`,
   `c2_body_has_no_sampling_thinking_or_prefill_and_tool_choice_auto`,
   `c2_real_host_is_only_in_config`. As built (N4-01): `coach/{api,client,mod}.rs`.
@@ -984,7 +1026,13 @@ a connection error before that is retried at most twice (honouring `retry-after`
 - C-10: `c10_no_request_before_consent`, `c10_reconsent_after_version_change`,
   `c10_cap_blocks_before_sending`, `c10_cost_from_usage_including_cache_tokens`,
   `c10_cost_uses_iterations_when_present`, `c10_opt_out_stops_requests`,
-  `c10_timeout_shows_unavailable_and_never_blocks_trading`.
+  `c10_timeout_shows_unavailable_and_never_blocks_trading`. As built (N4-02):
+  `coach/gate/tests.rs`, the two cost tests in `coach/spend.rs`; also
+  `c10_parallel_requests_cannot_pass_the_cap`,
+  `c10_usage_is_recorded_for_every_kind_of_result`,
+  `c10_dropped_and_interrupted_requests_keep_their_reservation`,
+  `c10_large_bodies_are_counted_by_the_api_first`, `c10_the_cap_is_per_local_month` and
+  `c1_a_key_removed_while_being_checked_is_not_saved`.
 - Golden-set evals (TESTING.md §7.4): all 40 pre-trade scenarios pass against the fake.
 - vitest: `advice-language lint` (UI strings, lessons and prompt files contain no banned
   phrase, UI_SPEC §10.13); the restricted renderer renders no link, image or HTML.

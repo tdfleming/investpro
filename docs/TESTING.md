@@ -328,7 +328,8 @@ timeout (`SCREENER_SEARCH_PATH`, `SCREENER_SEARCH_TIMEOUT`); the path is fixed. 
   `Reply` listed above, runs the same `check_body` as the client, answers streams through
   the real assembler, and panics when the script runs out; `validate_key` rejects the key
   `bad`. The client tests use a local socket server. `coach_mock_smoke` (ignored) runs the
-  client against `pnpm mock:state`. Log tests use `logging::test_support::capture`.
+  client against `pnpm mock:state`. `FakeAnthropic::requests()` counts every request, the
+  free ones included (N4-02). Log tests use `logging::test_support::capture`.
 - Prompt-prefix test helper (N4-03): `assert_prefix_stable(req_a, req_b)` compares the serialised
   `tools` + `system` bytes (C-7 `c7_system_prompt_prefix_is_byte_stable`).
 - `cache_read_input_tokens` check: a FakeAnthropic test sends two requests with the same

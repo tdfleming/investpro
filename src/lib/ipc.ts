@@ -74,6 +74,13 @@ import type {
   PlanVersionSummary,
 } from "./types";
 import type {
+  CoachConsent,
+  CoachSettings,
+  CoachSettingsPatch,
+  CoachStatus,
+  CoachUsage,
+} from "./types";
+import type {
   JournalEntry,
   JournalFilter,
   JournalNewNote,
@@ -481,3 +488,27 @@ export const journalAdd = (entry: JournalNewNote) => invoke<JournalEntry>("journ
 /** Only `note` / `outcomeNote`; reason, facts, prices and links can't change. */
 export const journalUpdate = (id: string, patch: JournalPatch) =>
   invoke<JournalEntry>("journal_update", { id, patch });
+
+// --- Novice redesign: coach (IPC.md `commands/coach.rs`, N4-02) ---
+
+/** No network. */
+export const coachStatus = () => invoke<CoachStatus>("coach_status");
+export const coachConsentText = () => invoke<CoachConsent>("coach_consent_text");
+/** `version` is the one shown to the user; an older one is refused. */
+export const coachConsentAccept = (version: number) =>
+  invoke<CoachStatus>("coach_consent_accept", { version });
+/** Stops running coach requests at once. */
+export const coachOptOut = () => invoke<CoachStatus>("coach_opt_out");
+/**
+ * Checks the key with Anthropic, then saves it; needs consent first. `passphrase` only for
+ * the Linux key file (the same one as for the ClearStreet key).
+ */
+export const coachSetKey = (key: string, passphrase?: string) =>
+  invoke<CoachStatus>("coach_set_key", { key, passphrase });
+/** Raises the native "Remove the coach key?" dialog (safe → `cancelled_by_user`). */
+export const coachForgetKey = () => invoke<CoachStatus>("coach_forget_key");
+export const coachGetSettings = () => invoke<CoachSettings>("coach_get_settings");
+export const coachUpdateSettings = (patch: CoachSettingsPatch) =>
+  invoke<CoachSettings>("coach_update_settings", { patch });
+/** `month` is "YYYY-MM"; the current one when left out. */
+export const coachUsage = (month?: string) => invoke<CoachUsage>("coach_usage", { month });

@@ -136,6 +136,15 @@ Build docs (read `../CLAUDE.md` first): `TASKS.md` (step-by-step tasks), `IPC.md
   (global) routing only: `inference_geo: "us"` would add 1.1×, so never send it.
   An unknown `response.model` is costed at the most expensive row and logged.
 
+  A refused request can be answered by another model (`fallbacks: "default"`), so the table
+  in code also has these rows (as built N4-02; checked 2026-12-10 on the same page). The
+  first is the most expensive row:
+
+  | Fallback model | Input | Output | Cache write | Cache read |
+  |---|---|---|---|---|
+  | `claude-opus-5`, `claude-opus-4-8` | 5.00 | 25.00 | 6.25 | 0.50 |
+  | `claude-sonnet-5` | 2.00 | 10.00 | 2.50 | 0.20 |
+
 **Frontend**
 - React 19 + TypeScript, Vite; `@tauri-apps/api`
 - `zustand`, `@tanstack/react-query`, `react-router-dom`
@@ -315,7 +324,8 @@ src-tauri/src/
   mode.rs                    # Guided/Pro + Practice/Real state (N-8)
   guided/                    # rules.rs (N-1…N-7), facts.rs, plan.rs, broad funds
   paper/                     # practice ledger; read-only API only (N-9)
-  coach/                     # Anthropic client, tools.rs (read-only allow-list), spend.rs, cache
+  coach/                     # Anthropic client, gate.rs (the only way to it: consent, key, cap),
+                             #   key/consent/settings/spend.rs, tools.rs (read-only allow-list), cache
   history.rs  learn.rs       # daily_closes recorder; glossary, lessons
 ```
 
