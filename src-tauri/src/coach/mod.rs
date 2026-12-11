@@ -4,14 +4,26 @@
 //!
 //! - [`api`]: the [`AnthropicApi`] seam, request body rules (C-2) and `stop_reason`
 //!   handling (C-9).
+//! - [`answer`]: what happens to the model's text (C-5, C-7, C-8).
+//! - [`cache`]: cache keys and the storage trait.
 //! - [`client`]: the real client (fixed base URL, headers, timeouts, retries).
+//! - [`context`]: the data a request carries, and how untrusted text is wrapped (C-7).
+//! - [`prompts`]: the frozen system prompts and `PROMPT_VERSION`.
+//! - [`run`]: the one entry point for every route, with its tool loop and hooks.
 //! - [`route`]: the routes, their default model and effort, and output limits.
 //! - [`sse`]: the streaming parser and message assembler.
+//! - [`tools`]: the fixed list of read-only tools (C-3).
 
+pub mod answer;
 pub mod api;
+pub mod cache;
 pub mod client;
+pub mod context;
+pub mod prompts;
 pub mod route;
+pub mod run;
 pub mod sse;
+pub mod tools;
 
 pub use api::{AnthropicApi, CoachError, MessagesResponse, StreamEvent};
 pub use client::AnthropicClient;

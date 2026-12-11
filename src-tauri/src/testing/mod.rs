@@ -2,6 +2,7 @@
 
 pub mod fake_anthropic;
 pub mod fake_api;
+pub mod fake_reads;
 
 #[cfg(test)]
 mod paper_mock_smoke;

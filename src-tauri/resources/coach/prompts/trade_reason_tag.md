@@ -1,0 +1,1 @@
+Choose the one tag, from the list in the output format, that best matches the reason the user wrote for a trade. The reason is in the app data. Go by what they wrote, not by what you think of it. If nothing fits or it is empty, use the tag for "other".

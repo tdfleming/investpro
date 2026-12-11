@@ -210,7 +210,7 @@ fn env(data: Value, status: u16) -> Envelope<Value> {
     }
 }
 
-fn fixture(file: &str, example: &str) -> Value {
+pub fn fixture(file: &str, example: &str) -> Value {
     let path = format!("{}/tests/fixtures/{file}.json", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).expect("fixture file");
     let all: Value = serde_json::from_str(&text).expect("fixture json");

@@ -588,9 +588,10 @@ mod tests {
     }
 
     /// The cache half of the name is structural here: a cut-off response yields an error
-    /// without any text, so there is nothing to cache (the cache itself is N4-03).
+    /// without any text, so there is nothing to cache
+    /// (`c9_max_tokens_not_cached_and_message_shown` in `run_tests.rs`).
     #[test]
-    fn c9_max_tokens_not_cached_and_message_shown() {
+    fn a_cut_off_answer_is_an_error_without_text() {
         let r = response(json!({
             "model": "claude-opus-5-5", "stop_reason": "max_tokens",
             "content": [{ "type": "text", "text": "PARTIAL" }],

@@ -35,6 +35,11 @@ impl Reply {
         })))
     }
 
+    /// Any content blocks, e.g. a thinking block before a tool call.
+    pub fn content(stop_reason: &str, content: Value) -> Self {
+        Self::message(stop_reason, content)
+    }
+
     pub fn text(text: &str) -> Self {
         Self::message("end_turn", json!([{ "type": "text", "text": text }]))
     }
