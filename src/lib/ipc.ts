@@ -62,6 +62,7 @@ import type {
   GlossaryTerm,
   GuidedOrderPlan,
   GuidedOrderRequest,
+  InstrumentFit,
 } from "./types";
 import type { ModeState, Money, ProCheckQuestions, ProCheckResult } from "./types";
 import type {
@@ -400,6 +401,9 @@ export const guidedBroadFunds = () => invoke<BroadFund[]>("guided_broad_funds");
  */
 export const guidedPlanOrder = (req: GuidedOrderRequest) =>
   invoke<GuidedOrderPlan>("guided_plan_order", { req });
+/** Guided mode only. Read-only, no AI: how an example purchase would fit the plan. */
+export const guidedInstrumentFit = (instrumentId: string) =>
+  invoke<InstrumentFit>("guided_instrument_fit", { instrumentId });
 // commands/mode.rs (N1-03; SAFETY.md §9.1, N-8)
 /** Current Guided/Pro mode and Practice/Real money. */
 export const modeGet = () => invoke<ModeState>("mode_get");

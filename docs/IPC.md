@@ -1051,6 +1051,26 @@ are stored sorted.
 | `guided_plan_order` | `req: GuidedOrderRequest` | `GuidedOrderPlan` | Guided mode only (else `blocked`). Fresh snapshot + instrument + positions + balances (paper in practice). Converts dollars → quantity and the protected limit (SAFETY.md §9.2), runs `guided::rules::check` and `guided::facts`. Sends nothing; previews nothing. |
 | `guided_broad_funds` | — | `{ symbol: string; instrumentId: string \| null; name: string; whatItIs: string }[]` | The shipped broad-fund list (static), ids resolved once per session. |
 
+| `guided_instrument_fit` | `instrumentId: string` | `InstrumentFit` | Added 2026-12-10 (user decision) for the "How it fits your plan" card (UI_SPEC §10.5). Guided mode only (else `blocked`). Read-only, no AI: current money's holdings and the accepted plan. Creates no plan, draft or order. |
+
+```ts
+type InstrumentFit = {
+  money: Money;
+  instrumentId: string;
+  symbol: string;
+  owned: { value: string; weightPct: string | null } | null;  // null = you don't own any
+  exampleAmount: string;        // "1000.00", the example purchase
+  weightAfterPct: string | null; // with the example added; null = portfolio value unknown
+  limitPct: string | null;      // null = no single-position limit applies (broad funds, N-5)
+  overLimit: boolean;           // weightAfterPct > limitPct, decided in Rust on unrounded values
+  sector: string | null;        // null = unknown, or a fund
+  sameSectorCount: number | null; // OTHER held companies in that sector; null = can't tell
+  asOf: string;
+};
+```
+Percents have one decimal. Holdings that can't be read are an error, never "you don't own any".
+A holding whose sector can't be read makes `sameSectorCount` `null`, not a lower count.
+
 **As built (N1-05):** `guided_broad_funds` (TS `guidedBroadFunds()`, type `BroadFund`) works
 in both modes. The list is `src-tauri/resources/broad_funds.json`, embedded at build time
 (`include_str!`) and parsed by `learn.rs` (`learn::broad_funds()`, `learn::BroadFunds`; meant

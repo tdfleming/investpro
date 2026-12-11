@@ -1373,6 +1373,26 @@ export type GuidedOrderPlan = {
   blocks: { code: GuidedBlockReason; message: string }[];
 };
 
+/** IPC.md `InstrumentFit`: the "How it fits your plan" card. Percents have one decimal. */
+export type InstrumentFit = {
+  money: Money;
+  instrumentId: string;
+  symbol: string;
+  /** `null`: the user doesn't own any. */
+  owned: { value: string; weightPct: string | null } | null;
+  /** The example purchase, "1000.00". */
+  exampleAmount: string;
+  /** `null`: the portfolio value is unknown. */
+  weightAfterPct: string | null;
+  /** `null`: no single-position limit applies (broad funds). */
+  limitPct: string | null;
+  overLimit: boolean;
+  sector: string | null;
+  /** Other held companies in that sector; `null`: can't tell. */
+  sameSectorCount: number | null;
+  asOf: string;
+};
+
 // --- Novice redesign: mode (IPC.md § Novice redesign, commands/mode.rs; N1-03) ---
 
 export type Mode = "guided" | "pro";
