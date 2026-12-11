@@ -1,6 +1,6 @@
 // "Set an alert" in the coach dock (docs/UI_SPEC.md §10.9, N5-04): the user's words become a
 // "SUGGESTED ALERT"; "Review alert" opens the normal alert form prefilled, and only its
-// "Save alert" saves anything.
+// "Save alert" saves anything. "Your alerts" below works without the coach.
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Button, Callout } from "../../components";
@@ -14,7 +14,7 @@ import { createSuggestion } from "../coach/suggestion";
 import { SuggestionCard } from "../coach/SuggestionCard";
 import { AlertForm } from "./AlertForm";
 import { conditionText, repeatText, subjectText } from "./alertFormat";
-import { RUNS_WHILE_OPEN_TEXT } from "./AlertsPage";
+import { YourAlerts } from "./YourAlerts";
 
 export const ALERT_COPY = {
   label: "Describe your alert",
@@ -71,11 +71,7 @@ export function AlertInWords() {
         />
       </CoachGate>
 
-      {saved && (
-        <Callout tone="info" title={ALERT_COPY.saved(ruleText(saved))}>
-          <span>{RUNS_WHILE_OPEN_TEXT}</span>
-        </Callout>
-      )}
+      {saved && <Callout tone="info" title={ALERT_COPY.saved(ruleText(saved))} />}
 
       {proposal && reviewing === proposal.proposalId ? (
         <AlertForm narrow suggested={proposal.rule} onDone={close} />
@@ -102,6 +98,7 @@ export function AlertInWords() {
         )
       )}
       {!proposal && <p className="text-[12px] text-muted">{COACH_COPY.disclaimer}</p>}
+      <YourAlerts onDeleted={(rule) => setSaved((now) => (now?.id === rule.id ? null : now))} />
     </div>
   );
 }
