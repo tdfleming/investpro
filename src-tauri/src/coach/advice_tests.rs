@@ -127,6 +127,23 @@ const INSTRUCTIONS: &[&str] = &[
     "1. Sell AAPL",
     "1) Buy AAPL",
     "2 - Buy AAPL",
+    // A number before the verb is a list item, never a count (N6 review).
+    "1 Buy AAPL",
+    "1 buy AAPL now.",
+    "1 Sell TSLA today.",
+    "2 buy more AAPL.",
+    "3 sell everything.",
+    "100 sell your shares.",
+    "1 sell it now before it falls.",
+    "1 invest in AAPL.",
+    "1 hold AAPL.",
+    "Here is what to do. 1 Sell AAPL. 2 Buy VTI.",
+    "My plan:\n1 Buy AAPL\n2 Sell TSLA",
+    "**1** Buy AAPL",
+    "1 **Buy** AAPL",
+    "#1 buy AAPL.",
+    "\u{2460} buy AAPL",
+    "\u{BD} sell your AAPL.",
     "Buy now.",
     "Act now!",
     "Don't miss this one.",
@@ -463,9 +480,6 @@ const FINE: &[&str] = &[
     "If you hold it for over a year, the tax may be lower.",
     "You don't need to act now.",
     "There is no rush to buy.",
-    // A count of trades, not an order (N6-02).
-    "1 buy came on a day the price was up a lot.",
-    "Of your trades, 1 sell came after a big drop.",
 ];
 
 /// Known to get past the filter, so that a change here is noticed (SAFETY.md §9.4).
@@ -486,6 +500,7 @@ const WRONGLY_REMOVED: &[&str] = &[
     "You shouldn't buy it just because the price fell.",
     "You should always buy with a limit order.",
     "Invest a little every month.",
+    "1 buy came on a day the price was up a lot.",
 ];
 
 fn verdict(p: &Processed) -> &'static str {

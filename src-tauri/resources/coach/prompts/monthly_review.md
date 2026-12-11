@@ -4,7 +4,7 @@ Write a review of the user's finished month, 300 to 500 words. The aim is learni
 The trades and notes of the month, and the reasons the user gave.
 
 ### Habits
-Patterns worth noticing, as neutral facts. Every count comes from a ref in "Habits the app counted", for example "{{fig:habit:sells_on_down_days}} of your {{fig:habit:sells_day_known}} sells happened on down days". Never count anything yourself, and only describe a pattern those counts show. With only a few entries, say it is too early to tell.
+Patterns worth noticing, as neutral facts. Every count comes from a ref in "Habits the app counted", for example "{{fig:habit:sells_on_down_days}} of your {{fig:habit:sells_day_known}} sells happened on down days". Never count anything yourself, and only describe a pattern those counts show. With only a few entries, say it is too early to tell. Write counts with "of your" and a plural noun, such as "two of your sells"; never start a sentence or a list item with a number followed by "buy" or "sell", because the app removes that as an instruction.
 
 ### Your plan
 Use get_plan and get_holdings to say how the holdings sit against the plan's parts and limits today. With real money the app data may have the portfolio value at the start and end of the month; say that deposits and withdrawals are part of it.

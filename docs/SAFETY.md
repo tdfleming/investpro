@@ -1058,7 +1058,9 @@ a connection error before that is retried at most twice (honouring `retry-after`
     undervalued.", a digit inside a word ("b2y"), and other languages.
   - Removed although harmless: "A guaranteed stop isn't offered here.", "You shouldn't buy it
     just because the price fell.", "You should always buy with a limit order.", "Invest a
-    little every month."
+    little every month.", "1 buy came on a day the price was up a lot." (a number right
+    before "buy" or "sell" always reads as a list item, never as a count; the monthly review
+    prompt asks for "two of your sells" instead, N6 review)
   - For N5: a rebalance explanation that starts "Sell 5 shares of …" would be removed. Such a
     text must describe ("This would sell 5 shares…").
 - Reading tokens and sentences takes time in proportion to the text, also for long runs of `{`
