@@ -325,6 +325,7 @@ impl ModeService {
             None => Self::first_run(&db, Utc::now())?,
         };
         live.money_gate().set(state.money);
+        live.money_gate().set_mode(state.mode);
         Ok(Self {
             inner: Mutex::new(Inner {
                 state,
@@ -526,6 +527,11 @@ impl ModeService {
         if next.money == Money::Practice {
             self.money_gate().set(Money::Practice);
         }
+        // N3-02: Guided (the N-rules) before the tokens are dropped, Pro only once saved,
+        // so a preview that starts during the change never skips the N-rules.
+        if next.mode == Mode::Guided {
+            self.money_gate().set_mode(Mode::Guided);
+        }
         self.live.force_off("mode changed");
         self.previews
             .invalidate_all(InvalidationReason::ModeChanged);
@@ -545,6 +551,7 @@ impl ModeService {
             // Nothing changed: the gate follows the state still in effect (live trading
             // stays off and the tokens stay dropped).
             self.money_gate().set(before.money);
+            self.money_gate().set_mode(before.mode);
             return Err(e);
         }
         let epoch = {
@@ -554,6 +561,7 @@ impl ModeService {
             inner.epoch
         };
         self.money_gate().set(next.money);
+        self.money_gate().set_mode(next.mode);
         let summary = format!("{} \u{2192} {}", before.label(), next.label());
         tracing::info!(%summary, "mode changed");
         let entry = audit::entry(AuditAction::ModeChange, account_id, None, vec![], summary);
@@ -1499,6 +1507,28 @@ mod tests {
             .expect("real");
         let h3 = harness_with(h.db.clone());
         assert!(h3.previews.begin_preview().is_ok());
+    }
+
+    /// N3-02: the mode service drives the gate's mode (the N-rules read it there): Guided
+    /// at first run, Pro after `mode_set_pro`, Guided again after `mode_set_guided`, and
+    /// the persisted mode after a restart.
+    #[tokio::test]
+    async fn mode_service_drives_the_guided_gate() {
+        let h = unlockable();
+        let gate = h.previews.money_gate().clone();
+        assert!(gate.is_guided(), "first run: Guided");
+        h.mode
+            .set_pro(dialog([true]), Some(MARGIN), &selected)
+            .await
+            .expect("pro");
+        assert!(!gate.is_guided());
+        assert!(!h.live.money_gate().is_guided(), "one shared gate");
+        let h2 = harness_with(h.db.clone());
+        assert!(!h2.previews.money_gate().is_guided(), "restart keeps Pro");
+        h.mode.set_guided(None).await.expect("guided");
+        assert!(gate.is_guided());
+        let h3 = harness_with(h.db.clone());
+        assert!(h3.previews.money_gate().is_guided(), "restart keeps Guided");
     }
 
     #[tokio::test]

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::clearstreet::read_only::ReadOnlyClient;
+use crate::guided::rules::CoolOffNeed;
 use crate::testing::fake_api::{AAPL_ID, FakeApi, XLE_ID, instrument};
 
 /// A settable clock.
@@ -487,19 +488,20 @@ async fn paper_token_is_single_use_and_expires_after_60_seconds() {
 async fn n_rules_hook_sees_paper_state_and_a_cool_off_keeps_the_token() {
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let s = seen.clone();
-    let rules: GuidedRules = Arc::new(move |ctx: &RuleContext<'_>| {
+    let rules: GuidedRules = Arc::new(move |ctx: &RuleContext<'_>, drafts: &[RuleDraft<'_>]| {
         s.lock().expect("lock").push(format!(
             "{} {} {}",
-            ctx.account.cash,
-            ctx.drafts.len(),
+            ctx.settled_cash.unwrap_or_default(),
+            drafts.len(),
             ctx.quotes.len()
         ));
-        Ok(GuidedGate {
-            cool_off: Some(CoolOff {
+        Ok(GuidedCheck {
+            cool_off: Some(CoolOffNeed {
                 until: ctx.now + Duration::seconds(30),
-                pct: "25".into(),
+                pct: dec!(25),
+                pct_text: "25".into(),
             }),
-            acknowledge: None,
+            ..GuidedCheck::default()
         })
     });
     let h = Harness::with_rules(aapl("214.90", "215.10"), rules);
@@ -527,7 +529,9 @@ async fn n_rules_hook_sees_paper_state_and_a_cool_off_keeps_the_token() {
     // A rule that blocks stores no token.
     let h = Harness::with_rules(
         aapl("214.90", "215.10"),
-        Arc::new(|_: &RuleContext<'_>| Err(AppError::blocked("no"))),
+        Arc::new(|_: &RuleContext<'_>, _: &[RuleDraft<'_>]| {
+            Err(GuidedRefusal::Error(AppError::blocked("no")))
+        }),
     );
     let err = h
         .engine
@@ -796,12 +800,12 @@ async fn m1_preview_amount_that_overflows_is_an_error_not_a_panic() {
 async fn l1_preview_refuses_to_store_after_tokens_were_dropped() {
     let slot: Arc<OnceLock<std::sync::Weak<PaperEngine>>> = Arc::new(OnceLock::new());
     let hook = slot.clone();
-    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>| {
+    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>, _: &[RuleDraft<'_>]| {
         // Runs after the preview's awaits, just before the store.
         if let Some(engine) = hook.get().and_then(std::sync::Weak::upgrade) {
             engine.invalidate_tokens();
         }
-        Ok(GuidedGate::default())
+        Ok(GuidedCheck::default())
     });
     let h = Harness::with_rules(aapl("214.90", "215.10"), rules);
     slot.set(Arc::downgrade(&h.engine)).expect("set once");
@@ -952,5 +956,252 @@ async fn l4_sweep_error_mid_poll_still_reports_what_happened() {
     assert_eq!(
         updates.last().expect("update").account.cash,
         dec!(10000) - dec!(209.00)
+    );
+}
+
+// ---- N3-02: the N-rules in practice ------------------------------------------------------
+
+const MSG_CLOSED: &str =
+    "Market orders are only placed while the market is open. Use a limit order.";
+
+fn guided(fake: FakeApi) -> Harness {
+    Harness::with_rules(fake, guided_rules())
+}
+
+async fn preview_err(h: &Harness, d: OrderDraft) -> AppError {
+    h.engine.preview(&[d], None).await.expect_err("blocked")
+}
+
+/// N-1 in practice, from a fresh market-hours read in the preview: MARKET only while the
+/// regular session is on (closed, after an early close, holidays); a failed read blocks
+/// MARKET. LIMIT orders are fine either way. Nothing is stored when blocked.
+#[tokio::test]
+async fn n1_practice_market_order_follows_fresh_market_hours() {
+    use crate::testing::fake_api::market_hours;
+    let market = || draft("d1", "AAPL", "BUY", "1", None);
+    let limit = || draft("d1", "AAPL", "BUY", "1", Some("100"));
+
+    // Pre-market.
+    let h = guided(aapl("214.90", "215.10").with_market_hours(market_hours(
+        false,
+        Some("pre_market"),
+        "TRADING_DAY",
+        None,
+        None,
+    )));
+    assert_eq!(preview_err(&h, market()).await.message, MSG_CLOSED);
+    assert_eq!(h.engine.token_count(), 0);
+    h.engine.preview(&[limit()], None).await.expect("limit ok");
+
+    // After an early close (13:00 ET): the session read still says regular, but now is
+    // outside today's regular schedule.
+    let h = guided(aapl("214.90", "215.10").with_market_hours(market_hours(
+        true,
+        Some("regular"),
+        "EARLY_CLOSE",
+        Some(("2026-12-10T14:30:00Z", "2026-12-10T18:00:00Z")),
+        None,
+    )));
+    h.clock.set(utc(2026, 12, 10, 18, 30));
+    assert_eq!(preview_err(&h, market()).await.message, MSG_CLOSED);
+
+    // A market holiday.
+    let h = guided(
+        aapl("214.90", "215.10")
+            .with_market_hours(market_hours(false, None, "HOLIDAY", None, None)),
+    );
+    assert_eq!(preview_err(&h, market()).await.message, MSG_CLOSED);
+
+    // The read fails: blocked, never allowed.
+    let h = guided(aapl("214.90", "215.10").market_hours_error(AppError::network("offline")));
+    let err = preview_err(&h, market()).await;
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Blocked, MSG_CLOSED)
+    );
+    assert_eq!(h.fake.gets_to("/calendars/market-hours"), 1, "read fresh");
+
+    // Open: allowed.
+    let h = guided(aapl("214.90", "215.10"));
+    let batch = h.engine.preview(&[market()], None).await.expect("open");
+    assert!(batch.guided.cool_off.is_none() && batch.guided.acknowledge.is_none());
+    h.assert_read_only();
+}
+
+/// N-3 in practice, at preview: a BUY must fit the paper cash less open practice BUY
+/// orders (no margin), not just at the fill.
+#[tokio::test]
+async fn n3_practice_buy_over_paper_cash_blocked_at_preview() {
+    let h = guided(aapl("214.90", "215.10"));
+    let err = preview_err(&h, draft("d1", "AAPL", "BUY", "100", Some("150"))).await;
+    assert_eq!(err.kind, ErrorKind::Blocked);
+    assert_eq!(
+        err.message,
+        "This costs more than your settled cash ($10,000.00). Guided mode never borrows money."
+    );
+    assert_eq!(h.engine.token_count(), 0);
+
+    // A resting practice BUY (30 × 100) is counted against the cash.
+    ledger::place_order(
+        &h.db,
+        &NewPaperOrder {
+            draft_json: "{}".into(),
+            instrument_id: AAPL_ID.into(),
+            symbol: "AAPL".into(),
+            side: PaperSide::Buy,
+            quantity: dec!(30),
+            order_type: PaperOrderType::Limit,
+            limit_price: Some(dec!(100)),
+            time_in_force: PaperTimeInForce::GoodTillCancel,
+            guided_plan_id: None,
+        },
+        morning(),
+    )
+    .expect("resting buy");
+    let err = preview_err(&h, draft("d1", "AAPL", "BUY", "50", Some("150"))).await;
+    assert_eq!(
+        err.message,
+        "This costs more than your settled cash ($7,000.00). Guided mode never borrows money."
+    );
+    // Sells never need cash; a small buy fits.
+    h.engine
+        .preview(&[draft("d1", "AAPL", "BUY", "1", Some("150"))], None)
+        .await
+        .expect("fits");
+}
+
+/// N-5 / N-6 in practice come from the same rules: a big BUY gets the acknowledgment and
+/// the cool-off, which `begin_submit` enforces on the engine clock.
+#[tokio::test]
+async fn practice_rules_give_acknowledgment_and_cool_off() {
+    let h = guided(aapl("214.90", "215.10"));
+    // 15 × 150 = 2,250 of 10,000: 22.5 % (limit 10 %, cool-off over 20 %).
+    let batch = h
+        .engine
+        .preview(&[draft("d1", "AAPL", "BUY", "15", Some("150"))], None)
+        .await
+        .expect("preview");
+    let ack = batch.guided.acknowledge.as_ref().expect("acknowledge");
+    assert_eq!(
+        ack.message,
+        "This makes AAPL 22.5% of your portfolio. Your plan's limit is 10%."
+    );
+    let err = h.engine.begin_submit(&batch.token).expect_err("cool-off");
+    assert_eq!(
+        err.message,
+        "Take a moment: this order is 22.5% of your portfolio. You can submit in 30 s."
+    );
+    h.clock.advance(Duration::seconds(30));
+    h.engine
+        .begin_submit(&batch.token)
+        .expect("after the cool-off");
+}
+
+/// DAY expiry follows an early close learned from the preview's market-hours read.
+#[tokio::test]
+async fn practice_day_order_expires_at_an_early_close() {
+    use crate::testing::fake_api::market_hours;
+    let h = Harness::new(aapl("214.90", "215.10").with_market_hours(market_hours(
+        true,
+        Some("regular"),
+        "EARLY_CLOSE",
+        Some(("2026-12-10T14:30:00Z", "2026-12-10T18:00:00Z")),
+        None,
+    )));
+    h.send(&[draft("d1", "AAPL", "BUY", "1", Some("100"))])
+        .await;
+    h.clock.set(utc(2026, 12, 10, 17, 59));
+    assert!(!h.engine.expire_due().await.expect("sweep"), "12:59 ET");
+    h.clock.set(utc(2026, 12, 10, 18, 0));
+    assert!(
+        h.engine.expire_due().await.expect("sweep"),
+        "13:00 ET early close"
+    );
+    let orders = ledger::list_orders(&h.db, false, 10).expect("read");
+    assert_eq!(orders[0].status, PaperOrderStatus::Expired);
+}
+
+/// DAY expiry skips a holiday: an order placed on a market holiday lasts until the next
+/// session's close, not 16:00 that day.
+#[tokio::test]
+async fn practice_day_order_placed_on_a_holiday_expires_at_the_next_close() {
+    use crate::testing::fake_api::market_hours;
+    let h = Harness::new(aapl("214.90", "215.10").with_market_hours(market_hours(
+        false,
+        None,
+        "HOLIDAY",
+        None,
+        Some(("2026-12-11T14:30:00Z", "2026-12-11T21:00:00Z")),
+    )));
+    h.send(&[draft("d1", "AAPL", "BUY", "1", Some("100"))])
+        .await;
+    h.clock.set(utc(2026, 12, 10, 21, 0));
+    assert!(
+        !h.engine.expire_due().await.expect("sweep"),
+        "not at 16:00 on the holiday"
+    );
+    h.clock.set(utc(2026, 12, 11, 20, 59));
+    assert!(!h.engine.expire_due().await.expect("sweep"));
+    h.clock.set(utc(2026, 12, 11, 21, 0));
+    assert!(
+        h.engine.expire_due().await.expect("sweep"),
+        "next session's close"
+    );
+}
+
+/// With no market-hours data for today, the sweep reads it once (throttled) before
+/// expiring DAY orders, and unknown days keep the 16:00 weekday rule.
+#[tokio::test]
+async fn sweep_reads_market_hours_when_today_is_unknown() {
+    let h = Harness::new(aapl("214.90", "215.10").market_hours_error(AppError::network("x")));
+    h.send(&[draft("d1", "AAPL", "BUY", "1", Some("100"))])
+        .await;
+    let reads = h.fake.gets_to("/calendars/market-hours");
+    assert!(!h.engine.expire_due().await.expect("sweep"));
+    assert!(!h.engine.expire_due().await.expect("sweep"));
+    assert_eq!(
+        h.fake.gets_to("/calendars/market-hours"),
+        reads + 1,
+        "one read, then throttled"
+    );
+    h.clock.set(utc(2026, 12, 10, 21, 0));
+    assert!(
+        h.engine.expire_due().await.expect("sweep"),
+        "16:00 ET fallback"
+    );
+}
+
+#[test]
+fn learned_closes_drive_day_expiry() {
+    use crate::testing::fake_api::market_hours;
+    let mut closes = SessionCloses::new();
+    // Wednesday before Thanksgiving: today closes normally, Thursday is a holiday, Friday
+    // closes early (13:00 ET).
+    let mut m: MarketHoursDetail = serde_json::from_value(market_hours(
+        true,
+        Some("regular"),
+        "TRADING_DAY",
+        Some(("2026-11-25T14:30:00Z", "2026-11-25T21:00:00Z")),
+        Some(("2026-11-27T14:30:00Z", "2026-11-27T18:00:00Z")),
+    ))
+    .expect("detail");
+    m.date = NaiveDate::from_ymd_opt(2026, 11, 25).expect("d");
+    learn_closes(&mut closes, &m);
+    let thanksgiving = NaiveDate::from_ymd_opt(2026, 11, 26).expect("d");
+    assert_eq!(closes.get(&thanksgiving), Some(&None));
+    // Placed Wednesday after the close: skips Thursday, ends at Friday's early close.
+    assert_eq!(
+        day_order_expiry_with(utc(2026, 11, 25, 22, 0), &closes),
+        utc(2026, 11, 27, 18, 0)
+    );
+    // Placed Wednesday morning: Wednesday's close.
+    assert_eq!(
+        day_order_expiry_with(utc(2026, 11, 25, 15, 0), &closes),
+        utc(2026, 11, 25, 21, 0)
+    );
+    // Nothing learned: the 16:00 weekday rule.
+    assert_eq!(
+        day_order_expiry_with(utc(2026, 3, 6, 21, 30), &SessionCloses::new()),
+        day_order_expiry(utc(2026, 3, 6, 21, 30))
     );
 }

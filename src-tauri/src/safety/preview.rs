@@ -15,9 +15,16 @@
 //! drive it with a paused clock. A preview still in flight when the tokens are dropped is
 //! not stored ("Session changed. Preview again.", via the store's generation counter), and
 //! no preview starts while a pasted key is being validated.
+//!
+//! Guided mode (N3-02, SAFETY.md §9.2): when the gate's mode is Guided, `preview_batch`
+//! also runs the N-rules from fresh data ([`super::guided::check_batch`]) after the
+//! V-rules and the short analysis, before `POST …/orders/preview`; a block fails the
+//! preview with its exact message. The decision ([`GuidedStored`]: cool-off, the extra
+//! acknowledgment, warnings) is stored with the token and returned as
+//! `PreviewResult.guided`. Pro mode is unchanged (no N-rule, no extra read).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -30,13 +37,14 @@ use uuid::Uuid;
 
 use crate::clearstreet::ClearStreetApi;
 use crate::clearstreet::models::{
-    Instrument, MarginType, NewOrderRequest, Order, OrderPreviewEntry, OrderPreviewOutcome,
-    Position, PositionIntent, Side,
+    AccountBalances, Instrument, MarginType, NewOrderRequest, Order, OrderPreviewEntry,
+    OrderPreviewOutcome, Position, PositionIntent, Side,
 };
 use crate::commands::accounts::{fetch_balances, fetch_positions};
 use crate::commands::market::{fetch_borrow_rate_percent, fetch_instrument};
 use crate::db::{AuditAction, Db};
 use crate::error::{AppError, ErrorKind};
+use crate::guided::rules::RuleDraft;
 use crate::orders::draft::parse_decimal;
 use crate::orders::summary::{LineStyle, order_line};
 use crate::orders::{
@@ -46,6 +54,7 @@ use crate::orders::{
 use crate::pollers::orders::fetch_open_orders;
 use crate::pollers::quotes::fetch_snapshots;
 use crate::safety::audit;
+use crate::safety::guided::{self, GuidedInputs, GuidedStored};
 use crate::safety::live::KEY_CHECK_MESSAGE;
 use crate::safety::money::MoneyGate;
 use crate::session::SessionState;
@@ -157,6 +166,9 @@ pub struct PreviewResult {
     pub entries: Vec<PreviewEntry>,
     pub ready_count: usize,
     pub rejected_count: usize,
+    /// Guided mode only (N3-02; IPC.md `GuidedPreviewInfo`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guided: Option<guided::GuidedPreviewInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -230,6 +242,9 @@ pub struct StoredBatch {
     pub expires_at: DateTime<Utc>,
     pub deadline: Instant,
     pub orders: Vec<StoredOrder>,
+    /// What the N-rules decided (Guided mode only; `None` in Pro mode). `submit_batch`
+    /// reads it from here, so the acknowledgment and the cool-off can't be skipped.
+    pub guided: Option<GuidedStored>,
 }
 
 impl StoredBatch {
@@ -271,8 +286,11 @@ pub struct PreviewStore {
     emit: InvalidatedEmitter,
     ttl: Duration,
     /// Practice money (N-9): no preview starts or is stored and no token is used while
-    /// closed. Shared with [`LiveTrading`](super::live::LiveTrading).
+    /// closed. Shared with [`LiveTrading`](super::live::LiveTrading). Also carries the mode
+    /// (Guided → the N-rules run in `preview_batch`).
     money: Arc<MoneyGate>,
+    /// What the Guided gate reads besides the API (set once at startup).
+    guided: OnceLock<GuidedInputs>,
 }
 
 fn lock(inner: &Mutex<StoreInner>) -> MutexGuard<'_, StoreInner> {
@@ -292,7 +310,21 @@ impl PreviewStore {
             emit,
             ttl: PREVIEW_TTL,
             money,
+            guided: OnceLock::new(),
         }
+    }
+
+    /// Installs the Guided gate's inputs (startup). Only the first call takes effect.
+    pub fn set_guided_inputs(&self, inputs: GuidedInputs) {
+        if self.guided.set(inputs).is_err() {
+            tracing::warn!("guided inputs already set; ignored");
+        }
+    }
+
+    fn guided_inputs(&self) -> Result<&GuidedInputs, AppError> {
+        self.guided
+            .get()
+            .ok_or_else(|| AppError::bug("Guided mode preview without its inputs"))
     }
 
     /// The practice-money gate this store checks (set by the mode service).
@@ -311,7 +343,7 @@ impl PreviewStore {
     /// (`preview-invalidated {reason:'edited'}`): one live preview at a time. Starts the
     /// 60 s expiry timer.
     pub fn insert(&self, account_id: i64, orders: Vec<StoredOrder>) -> Arc<StoredBatch> {
-        let batch = self.new_batch(account_id, orders);
+        let batch = self.new_batch(account_id, orders, None);
         let replaced = Self::replace_all(&mut lock(&self.inner), &batch);
         self.emit_all(replaced);
         self.start_timer(&batch);
@@ -338,7 +370,18 @@ impl PreviewStore {
         account_id: i64,
         orders: Vec<StoredOrder>,
     ) -> Result<Arc<StoredBatch>, AppError> {
-        let batch = self.new_batch(account_id, orders);
+        self.insert_if_current_with(generation, account_id, orders, None)
+    }
+
+    /// [`Self::insert_if_current`] with the N-rules' decision (Guided mode).
+    pub fn insert_if_current_with(
+        &self,
+        generation: u64,
+        account_id: i64,
+        orders: Vec<StoredOrder>,
+        guided: Option<GuidedStored>,
+    ) -> Result<Arc<StoredBatch>, AppError> {
+        let batch = self.new_batch(account_id, orders, guided);
         let replaced = {
             self.money.require_real()?;
             let mut inner = lock(&self.inner);
@@ -356,7 +399,12 @@ impl PreviewStore {
         Ok(batch)
     }
 
-    fn new_batch(&self, account_id: i64, orders: Vec<StoredOrder>) -> Arc<StoredBatch> {
+    fn new_batch(
+        &self,
+        account_id: i64,
+        orders: Vec<StoredOrder>,
+        guided: Option<GuidedStored>,
+    ) -> Arc<StoredBatch> {
         let now = Utc::now();
         let ttl = chrono::Duration::from_std(self.ttl).unwrap_or(chrono::Duration::seconds(60));
         Arc::new(StoredBatch {
@@ -366,6 +414,7 @@ impl PreviewStore {
             expires_at: now + ttl,
             deadline: Instant::now() + self.ttl,
             orders,
+            guided,
         })
     }
 
@@ -592,16 +641,28 @@ pub async fn fetch_account_context(
     api: &dyn ClearStreetApi,
     account_id: i64,
 ) -> Result<AccountContext, AppError> {
+    Ok(fetch_account_context_and_balances(api, account_id).await?.0)
+}
+
+/// [`fetch_account_context`] keeping the balances (the same three GETs; the Guided
+/// N-rules need equity and settled cash).
+pub async fn fetch_account_context_and_balances(
+    api: &dyn ClearStreetApi,
+    account_id: i64,
+) -> Result<(AccountContext, AccountBalances), AppError> {
     let (positions, open_orders, balances) = tokio::try_join!(
         fetch_positions(api, account_id),
         fetch_open_orders(api, account_id),
         fetch_balances(api, account_id),
     )?;
-    Ok(AccountContext {
-        positions,
-        open_orders,
-        margin_type: balances.margin_type,
-    })
+    Ok((
+        AccountContext {
+            positions,
+            open_orders,
+            margin_type: balances.margin_type,
+        },
+        balances,
+    ))
 }
 
 /// The instrument a draft trades: by `instrumentId` when given, else by symbol. `None`
@@ -897,6 +958,9 @@ pub async fn preview_batch(
     // A pasted key is being validated: nothing may be previewed with it yet. The
     // generation detects a session change while this preview is in flight.
     let generation = deps.store.begin_preview()?;
+    // Read after the generation: a switch to Guided sets the mode before it drops the
+    // tokens, so a preview that misses it is never stored (SAFETY.md §9.1).
+    let guided_mode = deps.store.money_gate().is_guided();
     if drafts.is_empty() {
         return Err(AppError::new(ErrorKind::Validation, MSG_BATCH_EMPTY));
     }
@@ -906,7 +970,7 @@ pub async fn preview_batch(
     let api = deps.api;
 
     // S-8: fresh positions, open orders and balances; fresh instruments.
-    let ctx = fetch_account_context(api, account_id).await?;
+    let (ctx, balances) = fetch_account_context_and_balances(api, account_id).await?;
     let mut instruments: HashMap<InstrumentKey, Option<Instrument>> = HashMap::new();
     for d in drafts {
         let key = (d.instrument_id.clone(), d.symbol.clone());
@@ -980,6 +1044,29 @@ pub async fn preview_batch(
             plans[i] = Some(plan);
         }
     }
+
+    // Guided mode (SAFETY.md §9.2): the N-rules from fresh data, before anything is
+    // built or previewed. A block fails the whole preview.
+    let guided = if guided_mode {
+        let inputs = deps.store.guided_inputs()?;
+        let rule_drafts = drafts
+            .iter()
+            .map(|d| {
+                instrument_of(d)
+                    .map(|instrument| RuleDraft {
+                        draft: d,
+                        instrument,
+                    })
+                    .ok_or_else(|| AppError::internal("Validated draft without an instrument."))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let check =
+            guided::check_batch(api, inputs, account_id, now, &ctx, &balances, &rule_drafts)
+                .await?;
+        Some(GuidedStored::new(check))
+    } else {
+        None
+    };
 
     // Build the exact requests (S-11 client IDs), refusing blocked shorts.
     let mut built: Vec<(usize, BuiltLeg)> = vec![];
@@ -1079,7 +1166,7 @@ pub async fn preview_batch(
 
     let batch = deps
         .store
-        .insert_if_current(generation, account_id, orders)?;
+        .insert_if_current_with(generation, account_id, orders, guided)?;
     if let Some(db) = &deps.db {
         audit::record(
             db,
@@ -1145,6 +1232,7 @@ pub fn result_of(batch: &StoredBatch) -> PreviewResult {
         rejected_count: entries.len() - ready_count,
         ready_count,
         entries,
+        guided: batch.guided.as_ref().map(GuidedStored::info),
     }
 }
 
@@ -1239,6 +1327,52 @@ mod tests {
             PRACTICE_MONEY_MESSAGE
         );
         assert!(store.is_empty());
+    }
+
+    /// N-1 / D-N4 (N3-02): Pro mode is today's gate. A STOP order previews exactly as
+    /// before (no N-rule, no extra read, no `guided`); the same draft in Guided mode is
+    /// blocked with `guided_order_type` before ClearStreet's preview is called.
+    #[tokio::test]
+    async fn n1_pro_mode_unchanged_allows_stop_order() {
+        let stop = OrderDraft {
+            order_type: OrderType::Stop,
+            limit_price: None,
+            stop_price: Some("90".into()),
+            ..draft("d1", "AAPL", Side::Sell, "1")
+        };
+        let api = FakeApi::new().with_positions(vec![position("AAPL", AAPL_ID, "5", true)]);
+        let (store, _) = store();
+        let res = preview(&api, &store, std::slice::from_ref(&stop))
+            .await
+            .expect("Pro: stop order previews");
+        assert_eq!(res.ready_count, 1);
+        assert!(res.guided.is_none());
+        let sent = api.calls_to(Method::POST, "/orders/preview");
+        assert_eq!(sent.len(), 1);
+        let body = sent[0].body.as_ref().expect("body");
+        assert_eq!(body[0]["order_type"], "STOP");
+        assert_eq!(
+            api.calls()
+                .iter()
+                .filter(|c| c.method == Method::GET)
+                .map(|c| c.path.as_str())
+                .filter(|p| p.ends_with("/calendars/market-hours")
+                    || p.ends_with("/executions")
+                    || p.ends_with("/market-data/snapshot"))
+                .count(),
+            0,
+            "no Guided reads in Pro mode"
+        );
+
+        let api = FakeApi::new().with_positions(vec![position("AAPL", AAPL_ID, "5", true)]);
+        let guided = crate::safety::guided::test_support::guided_store();
+        let err = preview(&api, &guided, &[stop])
+            .await
+            .expect_err("Guided: stop blocked");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(err.message, "Guided mode uses limit or market orders only.");
+        assert!(api.calls_to(Method::POST, "/orders/preview").is_empty());
+        assert!(guided.is_empty());
     }
 
     #[tokio::test]

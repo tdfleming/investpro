@@ -1819,7 +1819,10 @@ subtype is unknown, as in §6.3). The Pro check's five questions are in
   practice account" and "Go above your plan's limit" exactly as above. "Practice order"
   uses the singular/plural per `{n}`; the estimate line is `Est. cost  $x` for a net buy
   and `Est. proceeds  $x` for a net sell. The "Go above" message is the N-5 gate's text
-  (N3 supplies it; N2-02 has a no-op rules hook). Safe button → `cancelled_by_user`; for
+  (N3 supplies it; N2-02 has a no-op rules hook). As built (N3-02): the copy constants are
+  `guided::rules::ACK_*` and the message `Acknowledgment::message` (company or core
+  variant exactly as above); `submit_batch` (real, Guided) raises the same dialog before
+  the §6.3 submit dialog; its safe button is audited as `dialog_declined`. Safe button → `cancelled_by_user`; for
   reset the decline is audited as `dialog_declined`, a confirmed reset as `paper_reset`.
 - **Remove the coach key** — Title `Remove the coach key?`, message `The coach turns off
   until you add a key again. Your Anthropic account isn't changed.`, buttons `Keep key` /

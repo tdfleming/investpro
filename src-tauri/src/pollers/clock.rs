@@ -47,7 +47,12 @@ pub async fn fetch_market_hours_on(
         query.push(("date", d.format("%Y-%m-%d").to_string()));
     }
     let env = api.get_json("/v1/calendars/market-hours", &query).await?;
-    let raw = env.data.unwrap_or_default();
+    market_hours_from_data(env.data.unwrap_or_default())
+}
+
+/// The US equities entry of a `GET /v1/calendars/market-hours` `data` (an object, or a
+/// list of markets). Shared with the practice engine, which reads through `ReadOnlyApi`.
+pub fn market_hours_from_data(raw: serde_json::Value) -> Result<MarketHoursDetail, AppError> {
     if raw.is_array() {
         let items: Vec<MarketHoursDetail> = serde_json::from_value(raw)?;
         let selected = items

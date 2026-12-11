@@ -13,7 +13,10 @@ use super::*;
 use crate::clearstreet::read_only::ReadOnlyClient;
 use crate::db::{self, Db};
 use crate::error::ErrorKind;
-use crate::paper::engine::{CoolOff, GuidedGate, GuidedRules, RuleContext, no_guided_rules};
+use crate::guided::rules::{
+    AcknowledgeKind, Acknowledgment, CoolOffNeed, GuidedCheck, RuleContext, RuleDraft,
+};
+use crate::paper::engine::{GuidedRules, no_guided_rules};
 use crate::paper::ledger;
 use crate::safety::dialog::fake::FakeDialog;
 use crate::safety::money::MoneyGate;
@@ -344,12 +347,17 @@ async fn paper_and_real_tokens_never_mix() {
 
 #[tokio::test]
 async fn acknowledgment_dialog_comes_first_and_declining_sends_nothing() {
-    let rules: GuidedRules = Arc::new(|_: &RuleContext<'_>| {
-        Ok(GuidedGate {
-            cool_off: None,
-            acknowledge: Some(
-                "This makes AAPL 22% of your portfolio. Your plan's limit is 10%.".into(),
-            ),
+    let rules: GuidedRules = Arc::new(|_: &RuleContext<'_>, _: &[RuleDraft<'_>]| {
+        Ok(GuidedCheck {
+            acknowledge: Some(Acknowledgment {
+                symbol: "AAPL".into(),
+                weight_after_pct: "22".into(),
+                limit_pct: "10".into(),
+                kind: AcknowledgeKind::Company,
+                message: "This makes AAPL 22% of your portfolio. Your plan's limit is 10%.".into(),
+                weight_after: dec!(22),
+            }),
+            ..GuidedCheck::default()
         })
     });
     let h = Harness::new(rules);
@@ -384,13 +392,14 @@ async fn acknowledgment_dialog_comes_first_and_declining_sends_nothing() {
 
 #[tokio::test]
 async fn cool_off_is_refused_before_any_dialog() {
-    let rules: GuidedRules = Arc::new(|ctx: &RuleContext<'_>| {
-        Ok(GuidedGate {
-            cool_off: Some(CoolOff {
+    let rules: GuidedRules = Arc::new(|ctx: &RuleContext<'_>, _: &[RuleDraft<'_>]| {
+        Ok(GuidedCheck {
+            cool_off: Some(CoolOffNeed {
                 until: ctx.now + chrono::Duration::seconds(30),
-                pct: "40".into(),
+                pct: dec!(40),
+                pct_text: "40".into(),
             }),
-            acknowledge: None,
+            ..GuidedCheck::default()
         })
     });
     let h = Harness::new(rules);
@@ -488,9 +497,9 @@ fn views_serialise_to_the_ipc_shape() {
 async fn l1_preview_refuses_to_store_when_the_mode_epoch_changed() {
     let epoch = Arc::new(AtomicU64::new(0));
     let bump = epoch.clone();
-    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>| {
+    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>, _: &[RuleDraft<'_>]| {
         bump.fetch_add(1, Ordering::SeqCst);
-        Ok(GuidedGate::default())
+        Ok(GuidedCheck::default())
     });
     let mut h = Harness::new(rules);
     h.epoch = epoch;
@@ -510,9 +519,9 @@ async fn l1_preview_refuses_to_store_when_the_mode_epoch_changed() {
 async fn l1_preview_refuses_to_store_when_money_changed() {
     let money = Arc::new(Mutex::new(Money::Practice));
     let flip = money.clone();
-    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>| {
+    let rules: GuidedRules = Arc::new(move |_: &RuleContext<'_>, _: &[RuleDraft<'_>]| {
         *flip.lock().expect("lock") = Money::Real;
-        Ok(GuidedGate::default())
+        Ok(GuidedCheck::default())
     });
     let mut h = Harness::new(rules);
     h.money = money;
@@ -522,4 +531,31 @@ async fn l1_preview_refuses_to_store_when_money_changed() {
         .expect_err("changed");
     assert_eq!(err.message, engine::MSG_STATE_CHANGED);
     assert_eq!(h.engine.token_count(), 0);
+}
+
+/// N3-02: `paper_preview` returns the N-rules' decision as `PreviewResult.guided` (IPC.md
+/// `GuidedPreviewInfo`; practice is always Guided), from the shared rules.
+#[tokio::test]
+async fn paper_preview_result_carries_the_guided_decision() {
+    let h = Harness::new(crate::paper::engine::guided_rules());
+    // 10 × 215.10 × 1.01 (a MARKET buy's estimate) ≈ 21.7 % of 10,000.
+    let res = h
+        .preview(&[draft("d1", "BUY", "10", None)])
+        .await
+        .expect("preview");
+    let json = serde_json::to_value(&res).expect("json");
+    let g = &json["guided"];
+    assert_eq!(g["acknowledge"]["kind"], json!("company"));
+    assert_eq!(g["acknowledge"]["limitPct"], json!("10"));
+    assert!(g["coolOffUntil"].is_string());
+    assert_eq!(g["warnings"], json!([]));
+    // A small LIMIT order: `guided` is still there, with nothing in it.
+    let res = h
+        .preview(&[draft("d1", "BUY", "1", Some("150"))])
+        .await
+        .expect("preview");
+    assert_eq!(
+        serde_json::to_value(&res).expect("json")["guided"],
+        json!({ "warnings": [] })
+    );
 }

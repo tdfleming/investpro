@@ -2,6 +2,10 @@
 //! `commands/instructions.rs`; UI_SPEC §5.7, §6.3 "Option instruction").
 //!
 //! `submit_option_instruction`:
+//! - Guided mode (N-4, N3-02): refused before anything else (`blocked` "Option
+//!   instructions are off in Guided mode. Switch to Pro mode to use them."). Pro mode is
+//!   unchanged. A switch to Guided while the dialog is open turns live trading off, which
+//!   the re-checks below refuse.
 //! 0. One at a time per account ([`InstructionsInFlight`]): a second call while one is in
 //!    progress → `blocked` [`MSG_IN_FLIGHT`].
 //! 1. Live trading must be on for the selected account (S-2).
@@ -53,6 +57,7 @@ use crate::db::{
     self, AuditAction, Db, INSTRUCTION_PENDING_SEND, INSTRUCTION_UNKNOWN, OptionInstructionRow,
 };
 use crate::error::{AppError, ErrorKind};
+use crate::guided::rules::refuse_option_instruction;
 use crate::safety::audit;
 use crate::safety::dialog::ConfirmDialog;
 use crate::safety::live::{LiveTrading, SelectedAccount, account_label};
@@ -625,6 +630,10 @@ pub async fn submit_option_instruction(
     req: &InstructionRequest,
 ) -> Result<InstructionResult, AppError> {
     let account_id = deps.account.id;
+    // N-4: off in Guided mode (the mode the gate holds; SAFETY.md §9.2).
+    if deps.live.money_gate().is_guided() {
+        return Err(refuse_option_instruction());
+    }
     // One instruction at a time per account: a second call (double click, two windows)
     // is refused until this one returns.
     let _slot = deps.in_flight.begin(account_id)?;
@@ -1311,6 +1320,46 @@ mod tests {
         assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
         assert!(h.api.calls().is_empty(), "nothing read or sent");
         assert!(h.rows().is_empty());
+    }
+
+    /// N-4 (N3-02): Guided mode refuses an option instruction before anything else: no
+    /// read, no dialog, no row, nothing sent; even with live trading on.
+    #[tokio::test]
+    async fn n4_guided_refuses_option_instruction() {
+        use crate::mode::Mode;
+        let h = Harness::new(held("2"), true).await;
+        h.live.money_gate().set_mode(Mode::Guided);
+        let dialog = yes();
+        let err = h
+            .submit(dialog.clone(), &req("EXERCISE", "1"))
+            .await
+            .expect_err("guided");
+        assert_eq!(err.kind, ErrorKind::Blocked);
+        assert_eq!(
+            err.message,
+            "Option instructions are off in Guided mode. Switch to Pro mode to use them."
+        );
+        assert!(dialog.shown.lock().expect("lock").is_empty(), "no dialog");
+        assert!(h.api.calls().is_empty(), "nothing read or sent");
+        assert!(h.api.instruction_submits().is_empty());
+        assert!(h.rows().is_empty());
+        assert!(h.audit().is_empty());
+    }
+
+    /// N-4: Pro mode is today's gate: the same request is read, confirmed and sent once.
+    #[tokio::test]
+    async fn n4_pro_mode_instruction_unchanged() {
+        use crate::mode::Mode;
+        let h = Harness::new(held("2"), true).await;
+        h.live.money_gate().set_mode(Mode::Pro);
+        let dialog = yes();
+        h.submit(dialog.clone(), &req("EXERCISE", "1"))
+            .await
+            .expect("sent in Pro mode");
+        assert_eq!(dialog.shown.lock().expect("lock").len(), 1);
+        let sent = h.api.instruction_submits();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].guarded, "TradingGuard attached");
     }
 
     #[tokio::test]

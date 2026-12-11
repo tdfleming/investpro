@@ -12,6 +12,8 @@
 //!   exercise instructions, SAFETY.md §5).
 //! - `trading` (private): the only creator of a [`TradingGuard`] (always with a
 //!   per-action [`Precheck`], [`TradingGuard::with_precheck`]); sends the requests.
+//! - [`guided`]: Guided mode's N-rules in the gate (SAFETY.md §9.2; N3-02): fresh inputs
+//!   for `preview_batch`, the decision stored with the token for `submit_batch`.
 //! - [`audit`]: `audit_log` rows (S-16).
 //! - [`money`]: the practice-money gate (N-9): while money is Practice no real preview,
 //!   submit, replace, instruction or live-trading turn-on gets through.
@@ -19,6 +21,7 @@
 pub mod audit;
 pub mod cancel;
 pub mod dialog;
+pub mod guided;
 pub mod instruction;
 pub mod live;
 pub mod money;

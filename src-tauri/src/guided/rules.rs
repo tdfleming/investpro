@@ -14,10 +14,11 @@
 //! batch) or `Err(`[`GuidedRefusal`]`)`: a rule block (reason code + exact message; the
 //! whole preview fails with `blocked`, no token is stored) or an error.
 //!
-//! Not here (N3-02): calling this from the gate and the paper engine, refusing
-//! `preview_replace` / `submit_option_instruction` in Guided mode (the messages are
-//! [`MSG_REPLACE`] / [`MSG_OPTION_INSTRUCTION`]), the acknowledgment dialog and refusing a
-//! submit before the cool-off ([`cool_off_refusal`]).
+//! Wired in by N3-02: `safety::guided` gathers the fresh real-money inputs for
+//! `preview_batch` (Guided mode) and `paper::engine` the practice ones for `paper_preview`;
+//! `safety::replace` / `safety::instruction` refuse with [`MSG_REPLACE`] /
+//! [`MSG_OPTION_INSTRUCTION`]; `submit_batch` / `paper_submit` raise the acknowledgment
+//! dialog ([`ACK_TITLE`]) and refuse before the cool-off ([`cool_off_refusal`]).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -28,8 +29,8 @@ use serde::Serialize;
 
 use crate::checked;
 use crate::clearstreet::models::{
-    AccountSubtype, Execution, Instrument, MarginType, MarketHoursDetail, MarketSessionType, Order,
-    OrderType, Position, PositionType, SecurityType, Side, TimeInForce,
+    AccountSubtype, Execution, Instrument, MarginType, MarketDataSnapshot, MarketHoursDetail,
+    MarketSessionType, Order, OrderType, Position, PositionType, SecurityType, Side, TimeInForce,
 };
 use crate::commands::accounts::new_york_date;
 use crate::error::AppError;
@@ -84,6 +85,12 @@ pub const MSG_DAY_TRADE_LIMIT: &str = "This would be your 4th day trade in 5 tra
      Guided mode stops here to avoid pattern-day-trader limits.";
 pub const MSG_DAY_TRADES_UNKNOWN: &str =
     "Couldn't check your recent trades, so nothing was previewed. Try again.";
+
+// UI_SPEC §10.11 "Go above your plan's limit?" (N-5), raised before the submit dialog.
+pub const ACK_TITLE: &str = "Go above your plan's limit?";
+pub const ACK_FOOTER: &str = "You can change your limits in your plan.";
+pub const ACK_SAFE_LABEL: &str = "Keep within plan";
+pub const ACK_CONFIRM_LABEL: &str = "Go above limit";
 
 // ---------------------------------------------------------------------------------------
 // Result types
@@ -239,6 +246,14 @@ pub struct Acknowledgment {
     pub weight_after: Decimal,
 }
 
+impl Acknowledgment {
+    /// The "Go above your plan's limit?" dialog message (UI_SPEC §10.11): the rule's
+    /// sentence, a blank line, [`ACK_FOOTER`].
+    pub fn dialog_message(&self) -> String {
+        format!("{}\n\n{ACK_FOOTER}", self.message)
+    }
+}
+
 /// IPC.md `GuidedPreviewInfo.warnings[]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -390,6 +405,20 @@ pub struct RuleQuote {
     pub bid: Option<Decimal>,
     pub ask: Option<Decimal>,
     pub last: Option<Decimal>,
+}
+
+impl RuleQuote {
+    /// Bid and ask from the snapshot's last quote, last from its last trade (each only
+    /// when positive).
+    pub fn from_snapshot(s: &MarketDataSnapshot) -> Self {
+        let positive = |p: Option<Decimal>| p.filter(|p| *p > Decimal::ZERO);
+        let q = s.last_quote.as_ref();
+        Self {
+            bid: positive(q.and_then(|q| q.bid)),
+            ask: positive(q.and_then(|q| q.ask)),
+            last: positive(s.last_trade.as_ref().map(|t| t.price)),
+        }
+    }
 }
 
 /// The account facts N-7 needs (real money only).
