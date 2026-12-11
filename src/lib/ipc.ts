@@ -74,7 +74,11 @@ import type {
   PlanVersionSummary,
 } from "./types";
 import type {
+  CoachAnswer,
+  CoachAskRequest,
+  CoachAskStarted,
   CoachConsent,
+  CoachScreenContext,
   CoachSettings,
   CoachSettingsPatch,
   CoachStatus,
@@ -512,3 +516,17 @@ export const coachUpdateSettings = (patch: CoachSettingsPatch) =>
   invoke<CoachSettings>("coach_update_settings", { patch });
 /** `month` is "YYYY-MM"; the current one when left out. */
 export const coachUsage = (month?: string) => invoke<CoachUsage>("coach_usage", { month });
+
+// --- Novice redesign: coach answers (N4-04/N4-05) ---
+
+/** Starts an answer; it arrives in `coach-response` events with the same `requestId`. */
+export const coachAsk = (req: CoachAskRequest) => invoke<CoachAskStarted>("coach_ask", { req });
+/** Stops an answer. What was already used still counts toward the monthly limit. */
+export const coachCancel = (requestId: string) => invoke<void>("coach_cancel", { requestId });
+export const coachExplainTerm = (termId: string, context?: CoachScreenContext) =>
+  invoke<CoachAnswer>("coach_explain_term", { termId, context });
+export const coachCompanySummary = (instrumentId: string, refresh?: boolean) =>
+  invoke<CoachAnswer>("coach_company_summary", { instrumentId, refresh });
+/** Stored on this computer only. */
+export const coachFeedback = (answerId: string, rating: "up" | "down", comment?: string) =>
+  invoke<void>("coach_feedback", { answerId, rating, comment });

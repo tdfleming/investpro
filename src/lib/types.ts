@@ -1676,3 +1676,91 @@ export type CoachUsage = {
   requests: number;
   byRoute: { route: CoachRoute; requests: number; spent: string }[];
 };
+
+// --- Novice redesign: coach answers (IPC.md `commands/coach.rs`, N4-04/N4-05) ---
+
+export type CoachScreenContext = {
+  screen:
+    | "today"
+    | "discover"
+    | "holdings"
+    | "instrument"
+    | "trade"
+    | "journal"
+    | "learn"
+    | "practice"
+    | "other";
+  instrumentId?: string;
+  guidedPlanId?: string;
+  termId?: string;
+  lessonId?: string;
+};
+export type CitationSource =
+  | "positions"
+  | "balances"
+  | "plan"
+  | "profile"
+  | "quote"
+  | "fundamentals"
+  | "news"
+  | "transcript"
+  | "analysts"
+  | "events"
+  | "journal"
+  | "lesson"
+  | "glossary"
+  | "portfolio_history"
+  | "paper";
+export type Figure = {
+  value: string;
+  format: "money" | "signedMoney" | "price" | "qty" | "pct" | "pctRaw" | "date" | "text";
+  label: string;
+  source: CitationSource;
+  asOf: string;
+};
+export type Citation = {
+  id: string;
+  source: CitationSource;
+  label: string;
+  asOf: string;
+  instrumentId?: string;
+  /** Plain text only, never a link. */
+  newsUrl?: string;
+};
+export type CoachAnswer = {
+  answerId: string;
+  route: CoachRoute;
+  /** The model asked for. */
+  model: CoachModel;
+  /** The model that answered; differs from `model` after a fallback. */
+  servedBy: string;
+  /** Restricted markdown (UI_SPEC §10.12) with `{{fig:id}}` and `[[c:id]]` tokens. */
+  text: string;
+  figures: Record<string, Figure>;
+  citations: Citation[];
+  /** Spans of `text` in UTF-16 code units (JavaScript string indexes). */
+  unverified: { start: number; end: number }[];
+  removedSentences: number;
+  asOf: string;
+  cached: boolean;
+  costUsd: string;
+};
+export type CoachAskRequest = {
+  conversationId?: string;
+  /** 1 to 4,000 characters, sent as typed. */
+  text: string;
+  context: CoachScreenContext;
+};
+export type CoachAskStarted = { requestId: string; conversationId: string };
+/** IPC.md `coach-response`. `proposals` comes with N5. */
+export type CoachResponseEvent = {
+  requestId: string;
+  conversationId?: string;
+  route: CoachRoute;
+  status: "streaming" | "tool" | "done" | "refused" | "error" | "cancelled";
+  /** Checked whole sentences; show as plain text. */
+  textDelta?: string;
+  toolLabel?: string;
+  answer?: CoachAnswer;
+  error?: AppError;
+};
