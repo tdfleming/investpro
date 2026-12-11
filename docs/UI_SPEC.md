@@ -1899,9 +1899,10 @@ questions. Here is exactly what is sent:". Two lists (from `coach_consent_text`)
   average cost, today's change and share of your portfolio (real or practice)", "Your cash and
   portfolio value: now and, with real money, on past days", "Your journal: dates, what you
   bought or sold, your reasons, outcomes and your notes, for any question that needs them",
-  "Prices, company data, news, events, analyst ratings and earnings calls: for the companies
-  and funds involved or found in a search", "Your question: with your earlier questions and
-  the coach's answers in the same conversation", "Where you are in the app: the screen, the
+  "A trade you're preparing or just sent: what you would buy or sell, how much, the price, your
+  reason and note, and the app's checks of it", "Prices, company data, news, events, analyst ratings and earnings calls: for the companies
+  and funds involved or found in a search", "Your question: or what you type for a search or
+  an alert, with your earlier questions and the coach's answers in the same conversation", "Where you are in the app: the screen, the
   company, word or lesson on it, today's date, and whether you use practice or real money",
   "The app's own word list, lessons and list of broad funds".
 - "Never sent": "Your ClearStreet API key", "Your Anthropic API key, except to Anthropic

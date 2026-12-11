@@ -129,7 +129,9 @@ impl CoachApp {
             Arc::new(CoachKey::new(KeyBackend::Store(Box::new(store)))),
             Arc::new(|| now().fixed_offset()),
         );
-        gate.accept_consent(1).await.expect("consent");
+        gate.accept_consent(crate::coach::consent::CONSENT_VERSION)
+            .await
+            .expect("consent");
 
         chats.set_basis(basis_of(session.clone(), mode.clone(), gate.clone()));
         let accounts = session.clone();

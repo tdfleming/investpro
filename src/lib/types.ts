@@ -1603,6 +1603,8 @@ export type JournalEntry = {
   side?: Side;
   reason?: TradeReason;
   reasonNote?: string;
+  /** What the coach made of the user's note when `reason` is "other" (N5-06). */
+  reasonTag?: TradeReason;
   note?: string;
   /** What the check showed at the time (immutable). */
   facts: PretradeFact[];
@@ -1774,7 +1776,37 @@ export type CoachAskRequest = {
   context: CoachScreenContext;
 };
 export type CoachAskStarted = { requestId: string; conversationId: string };
-/** IPC.md `coach-response`. `proposals` comes with N5. */
+/** Something the coach suggests (SAFETY C-4). Checked in Rust; nothing happens until the user acts.
+ * Rust never makes an `order` proposal yet (IPC.md "N5 decisions"). */
+export type CoachProposal =
+  | { kind: "order"; proposalId: string; lines: string[]; explanation: string }
+  /** `lines` is empty when no trade is needed; `explanation` then says why. */
+  | { kind: "rebalance"; proposalId: string; lines: string[]; explanation: string }
+  | { kind: "alert"; proposalId: string; rule: AlertRuleInput; explanation: string }
+  | {
+      kind: "screener";
+      proposalId: string;
+      request: ScreenerSearchRequest;
+      /** One line per filter of `request`, in the same order. */
+      plainFilters: string[];
+      /** What couldn't be used, in plain words. */
+      dropped: string[];
+    }
+  | { kind: "plan_change"; proposalId: string; plan: PlanInput; changes: string[] };
+export type CoachProposalOf<K extends CoachProposal["kind"]> = Extract<CoachProposal, { kind: K }>;
+/** `facts` always come from Rust; a coach failure only fills `coachError`. */
+export type PretradeReview = {
+  facts: PretradeFact[];
+  /** `null` with the coach off or failed. */
+  answer: CoachAnswer | null;
+  coachError?: AppError;
+};
+export type DailyBriefResult = { cached: CoachAnswer } | { requestId: string };
+export type ProposalDrafts = {
+  drafts: OrderDraft[];
+  notAdded: { symbol: string; message: string }[];
+};
+/** IPC.md `coach-response`, for `ask` and `daily_brief`. */
 export type CoachResponseEvent = {
   requestId: string;
   conversationId?: string;

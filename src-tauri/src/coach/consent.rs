@@ -8,7 +8,7 @@ use crate::db::{self, Db};
 use crate::error::AppError;
 
 /// Raise this whenever the text below changes what is sent: everyone is asked again.
-pub const CONSENT_VERSION: u32 = 1;
+pub const CONSENT_VERSION: u32 = 2;
 
 /// `kv` key (DB_SCHEMA.md).
 const KV_KEY: &str = "coach_consent";
@@ -57,12 +57,16 @@ pub fn consent_text() -> CoachConsent {
                 "dates, what you bought or sold, your reasons, outcomes and your notes, for any question that needs them",
             ),
             row(
+                "A trade you're preparing or just sent",
+                "what you would buy or sell, how much, the price, your reason and note, and the app's checks of it",
+            ),
+            row(
                 "Prices, company data, news, events, analyst ratings and earnings calls",
                 "for the companies and funds involved or found in a search",
             ),
             row(
                 "Your question",
-                "with your earlier questions and the coach's answers in the same conversation",
+                "or what you type for a search or an alert, with your earlier questions and the coach's answers in the same conversation",
             ),
             row(
                 "Where you are in the app",
@@ -84,7 +88,7 @@ pub fn consent_text() -> CoachConsent {
     }
 }
 
-/// What `kv` holds: `{"version":1,"acceptedAt":"…"}` or `{"optedOut":true}`.
+/// What `kv` holds: `{"version":2,"acceptedAt":"…"}` or `{"optedOut":true}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ConsentRecord {
@@ -157,7 +161,7 @@ mod tests {
             assert!(spec.contains(&format!("\"{line}\"")), "{line}");
         }
         assert!(spec.contains(text.retention_note));
-        assert_eq!((text.sent.len(), text.never_sent.len()), (8, 4));
+        assert_eq!((text.sent.len(), text.never_sent.len()), (9, 4));
     }
 
     /// SAFETY.md C-10: each tool of `ask`, which has them all, is named by a row, and a new tool
@@ -215,7 +219,7 @@ mod tests {
         let json = |r: &ConsentRecord| serde_json::to_string(r).expect("json");
         assert_eq!(
             json(&ConsentRecord::accepted(now)),
-            r#"{"version":1,"acceptedAt":"2026-12-10T12:00:00.000Z"}"#
+            r#"{"version":2,"acceptedAt":"2026-12-10T12:00:00.000Z"}"#
         );
         assert_eq!(json(&ConsentRecord::declined()), r#"{"optedOut":true}"#);
 
@@ -225,7 +229,7 @@ mod tests {
             "",
             "yes",
             r#"{"version":"1"}"#,
-            r#"{"version":1,"optedOut":true}"#,
+            r#"{"version":2,"optedOut":true}"#,
         ] {
             db::kv_set(&db, KV_KEY, bad).expect("kv");
             assert!(!ConsentRecord::load(&db).is_current(), "{bad}");

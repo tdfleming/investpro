@@ -362,7 +362,11 @@ impl Trigger {
                 app.mode.set_guided(Some(ACCOUNT)).await.expect("guided");
             }
             Self::OptOut => {
-                app.service.gate.accept_consent(1).await.expect("consent");
+                app.service
+                    .gate
+                    .accept_consent(crate::coach::consent::CONSENT_VERSION)
+                    .await
+                    .expect("consent");
             }
             Self::CoachKeyRemoved => {
                 let key = COACH_KEY.to_owned().into();

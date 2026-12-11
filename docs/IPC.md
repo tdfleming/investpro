@@ -1232,6 +1232,7 @@ type JournalEntry = {
   kind: 'trade' | 'note';
   instrumentId?: string; symbol?: string; side?: Side;
   reason?: TradeReason; reasonNote?: string; note?: string;
+  reasonTag?: TradeReason;    // the coach's reading of reasonNote when reason is 'other' (N5-06)
   facts: PretradeFact[];      // what the check showed at the time
   coachSummary?: string;      // the coach check's text at the time, if any (plain text)
   priceAtTime?: string; quantity?: string; estimatedAmount?: string;
@@ -1440,6 +1441,31 @@ Route defaults (user decision 2026-12-10, OQ-1): `claude-haiku-5-5` for the chea
 - `coach_feedback` works while the coach is off; rating again replaces. An answer the app no
   longer knows → `validation` `details.answerId`; a comment over 1,000 characters →
   `details.comment`. `ask` answers can be rated until the conversations are cleared.
+
+**N5 decisions (contract for N5-01…N5-06):**
+- **No order suggestions in chat.** `ask` has no proposal tool, so `coach-response` carries no
+  `proposals` and Rust makes no `order` proposal. Each kind of proposal has its own command
+  that the user starts: rebalance, search, alert, plan draft.
+- `coach_pretrade_review` rejects only for an unknown or expired plan (`blocked`, the journal's
+  text) or the wrong mode. Coach off → `answer: null`, no `coachError`. Coach failed, over the
+  cap or cancelled → `coachError`. At most one answer per plan is paid for: asking again for
+  the same `guidedPlanId` returns the kept one.
+- `coach_daily_brief`: events have `route: 'daily_brief'` and no `conversationId`. It can be
+  stopped with `coach_cancel`.
+- `coach_nl_screener`, `coach_nl_alert`: text 1–500 characters (`details.text`). An alert's
+  number must be one the user typed. No clear company → `validation` `details.text` "The coach
+  couldn't tell which company or fund you mean. Try its ticker.".
+- `coach_rebalance`: no accepted plan → `blocked` "Accept a plan first. The coach rebalances
+  toward your own plan.". `lines: []` means no trade is needed, and `explanation` says why.
+- `coach_proposal_to_drafts` works for `rebalance` only. The drafts go to `preview_batch` /
+  `paper_preview` with the **proposal id as `guidedPlanId`**, which writes one journal entry
+  per order, with the reason `rebalancing`. The preview must hold exactly those drafts (a
+  subset is allowed).
+- `JournalEntry.reasonTag?: TradeReason`: after a Guided trade with the reason `other` and a
+  note was sent, `trade_reason_tag` runs in the background. It never delays or changes the
+  submit, and a failure leaves the tag out. `journal_update` can't change it.
+- Explanations describe, because C-8 removes orders ("This would sell 5 shares…", never "Sell
+  5 shares…"). `lines` are written by Rust, not by the model.
 
 **Coach tools (C-3 allow-list, `coach/tools.rs` `TOOL_ALLOWLIST`), all read-only:**
 `get_plan`, `get_profile_summary`, `get_holdings`, `get_balances_summary`, `get_quote`,

@@ -516,7 +516,7 @@ exposure tiles, 403/offline banners, doc fixes. Release 0.1.2.
 ### Novice redesign roadmap (approved 2026-12-10)
 
 Design: `NOVICE_REDESIGN.md`. Contracts: `SAFETY.md` §9, `IPC.md` § Novice redesign,
-`DB_SCHEMA.md` 0003–0007, `UI_SPEC.md` §10, `TESTING.md` §7. Tasks: `TASKS.md` § Novice
+`DB_SCHEMA.md` 0003–0008, `UI_SPEC.md` §10, `TESTING.md` §7. Tasks: `TASKS.md` § Novice
 redesign. Each phase ships on its own; N1–N3 need no AI at all. Focused days, as above.
 
 | Phase | Scope | Done when |

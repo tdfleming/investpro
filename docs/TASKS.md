@@ -673,7 +673,7 @@ command also adds its UI_SPEC section and IPC.md entry in the same change.
 
 Approved 2026-12-10 (`NOVICE_REDESIGN.md`, decisions D-N1…D-N7; roadmap `PLAN.md` §9).
 Contracts: `SAFETY.md` §9 (N-rules, C-rules and their named tests), `IPC.md` § Novice
-redesign, `DB_SCHEMA.md` 0003–0007, `UI_SPEC.md` §10, `TESTING.md` §7. Every task: read
+redesign, `DB_SCHEMA.md` 0003–0008, `UI_SPEC.md` §10, `TESTING.md` §7. Every task: read
 those sections first; build commands and events exactly as named; when a task finishes,
 mark the matching IPC.md / DB_SCHEMA.md / UI_SPEC.md / SAFETY.md text "as built" (drop
 "planned") in the same change. Open questions (OQ-1…OQ-12, `NOVICE_REDESIGN.md` §9.1)
@@ -1019,8 +1019,8 @@ rule 8; TESTING.md §7).
 
 #### N6-01 Lessons
 - **Depends on**: N1-05
-- **Read**: UI_SPEC §10.15; D-N7; DB_SCHEMA 0007
-- **Files**: `src-tauri/resources/lessons/*.md`, `src-tauri/migrations/0007_lessons.sql`,
+- **Read**: UI_SPEC §10.15; D-N7; DB_SCHEMA 0008
+- **Files**: `src-tauri/resources/lessons/*.md`, `src-tauri/migrations/0008_lessons.sql`,
   `db.rs`, `src-tauri/src/learn.rs`, `src/features/learn/*`
 - **Done when**: the first 8 lessons are drafted (by the coach or the agent), pass the
   advice-language lint, and are **reviewed and approved by the user** before merge; Learn

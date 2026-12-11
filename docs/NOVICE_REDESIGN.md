@@ -3,7 +3,7 @@
 Status: **approved 2026-12-10; specified in the docs below.** The decisions are in §9
 (and `PLAN.md` §12). The binding contracts now live in the build docs, which win over this
 file wherever they differ: `SAFETY.md` §9 (N-rules, coach rules), `IPC.md` § Novice
-redesign (planned commands and events), `DB_SCHEMA.md` (migrations 0003–0007),
+redesign (planned commands and events), `DB_SCHEMA.md` (migrations 0003–0008),
 `UI_SPEC.md` §10 (Guided screens, copy, advice-language rules), `TESTING.md` §7 (fake LLM,
 mock coach, evals), `TASKS.md` § Novice redesign (N1-01…). No app code has changed yet
 (phase N0 is docs only).
@@ -286,7 +286,7 @@ convention.
 
 ## 7. Contract and data changes (specified in N0)
 
-The exact contracts are in `IPC.md` § Novice redesign, `DB_SCHEMA.md` (0003–0007) and
+The exact contracts are in `IPC.md` § Novice redesign, `DB_SCHEMA.md` (0003–0008) and
 `UI_SPEC.md` §10. The list below is the original outline.
 
 **IPC (new groups):**
