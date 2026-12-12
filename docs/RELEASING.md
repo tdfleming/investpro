@@ -10,7 +10,7 @@ hand from the Actions tab). It builds the **prod** profile (`--features prod`:
 and uploads them with `latest.json` to a **draft** GitHub release named
 "InvestPro vX.Y.Z". Nothing is published until you publish the draft. The in-app updater
 (Settings → Updates) reads
-`https://github.com/tdfleming/investpro/releases/latest/download/latest.json`, which only
+`https://github.com/Maetek-Technologies/investpro/releases/latest/download/latest.json`, which only
 points at **published** releases.
 
 The proprietary `docs/clearstreet-openapi.yaml` is not needed to build (it is gitignored;

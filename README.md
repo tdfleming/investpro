@@ -24,6 +24,7 @@ optional AI coach (Claude) and short lessons.
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-5FA04E?logo=nodedotjs&logoColor=white)
 ![Platforms](https://img.shields.io/badge/platforms-macOS_|_Windows_|_Linux-lightgrey)
 ![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)
+![License](https://img.shields.io/badge/License-Apache_2.0-D22128?logo=apache&logoColor=white)
 
 > [!WARNING]
 > **InvestPro places real orders with real money.** The app's order path is built
@@ -404,7 +405,7 @@ warning), and the Rust and JS test suites still run, but you can't run the mock 
 ### Install
 
 ```bash
-git clone https://github.com/tdfleming/investpro.git
+git clone https://github.com/Maetek-Technologies/investpro.git
 cd investpro
 pnpm install
 ```
@@ -645,9 +646,16 @@ Out of scope for v1: private markets and locate requests.
 
 ## License
 
-No license has been granted yet; all rights are reserved by the author. The ClearStreet
-OpenAPI specification is ClearStreet's proprietary material and is not included.
+Copyright 2026 Maetek Technologies. Licensed under the [Apache License, Version 2.0](LICENSE).
+
+InvestPro is provided "as is", without warranties or conditions of any kind (see sections
+7 and 8 of the license). It is not financial advice, and neither is anything the coach
+says. You are responsible for every order you place with it and for any losses.
+
+The license covers this repository's own code and docs only. The ClearStreet OpenAPI
+specification is ClearStreet's proprietary material; it is not included and not covered
+by this license.
 TradingView is a trademark of TradingView, Inc.; its widget is used under TradingView's
 terms with its attribution kept.
 
-InvestPro is not affiliated with or endorsed by ClearStreet.
+InvestPro is not affiliated with or endorsed by ClearStreet or Anthropic.

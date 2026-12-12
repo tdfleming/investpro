@@ -689,7 +689,7 @@ type UpdateCheck = {
 ```
 
 - Updates come from this repo's GitHub Releases:
-  `https://github.com/tdfleming/investpro/releases/latest/download/latest.json`
+  `https://github.com/Maetek-Technologies/investpro/releases/latest/download/latest.json`
   (`tauri.conf.json` → `plugins.updater`; packages signed with the Tauri updater key and
   verified against `plugins.updater.pubkey`). `tauri-plugin-updater` is used from Rust
   only; no updater or process permission is granted to any webview.

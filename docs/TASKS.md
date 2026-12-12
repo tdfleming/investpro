@@ -550,7 +550,7 @@ account and balance.
 - **P7-01** Updater (`tauri-plugin-updater`): ask the user for the update host before
   starting.
   **Done.** Host: this repo's GitHub Releases
-  (`https://github.com/tdfleming/investpro/releases/latest/download/latest.json`, user
+  (`https://github.com/Maetek-Technologies/investpro/releases/latest/download/latest.json`, user
   decision). Prod build only (`prod` feature), Rust only: `check_for_update` /
   `install_update` (IPC.md § `commands/updates.rs`), Settings → Updates card (UI_SPEC
   §5.10), native "Install update" dialog (§6.3). Install guard: refuses while an order
