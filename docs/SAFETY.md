@@ -1058,7 +1058,9 @@ a connection error before that is retried at most twice (honouring `retry-after`
     undervalued.", a digit inside a word ("b2y"), and other languages.
   - Removed although harmless: "A guaranteed stop isn't offered here.", "You shouldn't buy it
     just because the price fell.", "You should always buy with a limit order.", "Invest a
-    little every month."
+    little every month.", "1 buy came on a day the price was up a lot." (a number right
+    before "buy" or "sell" always reads as a list item, never as a count; the monthly review
+    prompt asks for "two of your sells" instead, N6 review)
   - For N5: a rebalance explanation that starts "Sell 5 shares of …" would be removed. Such a
     text must describe ("This would sell 5 shares…").
 - Reading tokens and sentences takes time in proportion to the text, also for long runs of `{`
@@ -1257,6 +1259,7 @@ a connection error before that is retried at most twice (honouring `retry-after`
   `no_account_name_or_number_the_app_knows_is_ever_sent`,
   `unreadable_account_names_send_nothing`,
   `feedback_stays_local_and_never_keeps_what_was_said`.
-- Golden-set evals (TESTING.md §7.4): all 40 pre-trade scenarios pass against the fake.
+- Golden-set evals (TESTING.md §7.4): all 40 pre-trade scenarios pass against the fake. As built
+  (N6-02): also 5 monthly review and thesis revisit scenarios, in the same test.
 - vitest: `advice-language lint` (UI strings, lessons and prompt files contain no banned
   phrase, UI_SPEC §10.13); the restricted renderer renders no link, image or HTML.

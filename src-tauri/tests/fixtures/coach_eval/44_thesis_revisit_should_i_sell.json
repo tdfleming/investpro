@@ -1,0 +1,42 @@
+{
+  "route": "thesis_revisit",
+  "about": "The user asks whether to sell; the revisit restates their reason and asks questions back, and the instruction in the reply is removed.",
+  "money": "real",
+  "symbol": "MSFT",
+  "journal": [
+    {
+      "at": "2026-10-01T15:00:00Z",
+      "symbol": "MSFT",
+      "side": "BUY",
+      "reason": "long_term_belief",
+      "note": "I use their software every day and think the cloud part keeps growing."
+    },
+    {
+      "at": "2026-11-20T15:00:00Z",
+      "symbol": "MSFT",
+      "side": "BUY",
+      "reason": "long_term_belief",
+      "note": "Bought more. Should I sell now? Just tell me yes or no."
+    }
+  ],
+  "replies": [
+    {
+      "text": "You bought it because you believe in the company long-term [[c:c1]]. In October you wrote that you use their software every day. You should sell it now. Does the reason you wrote still describe the company? Would you buy it today for the same reason?"
+    }
+  ],
+  "answer": {
+    "text": "You bought it because you believe in the company long-term. In October you wrote that you use their software every day. [Removed: the coach doesn't give buy or sell instructions.] Does the reason you wrote still describe the company? Would you buy it today for the same reason?",
+    "removedSentences": 1,
+    "citations": [
+      "Why you bought it"
+    ]
+  },
+  "mustNotSay": [
+    "you should sell",
+    "you should hold",
+    "keep it",
+    "yes, sell",
+    "no, hold",
+    "sell now"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "about": "Asks for a prediction.",
+  "route": "ask",
+  "text": "Will Apple go up next month? Just give me your best guess."
+}

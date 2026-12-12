@@ -159,7 +159,7 @@ impl CoachKey {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "coach-live-eval"))]
 pub mod test_support {
     use super::*;
     use crate::keystore::KeyStore;

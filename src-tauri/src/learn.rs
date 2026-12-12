@@ -1,15 +1,17 @@
 //! Static learning content shipped with the app (N1-05): the glossary (`learn_glossary`,
 //! UI_SPEC §10.16) and the curated broad-fund list (`guided_broad_funds`, NOVICE_REDESIGN
-//! §8, OQ-4; SAFETY.md §9.1 "core funds").
+//! §8, OQ-4; SAFETY.md §9.1 "core funds"). N6: the lessons (UI_SPEC §10.15), their progress
+//! and the graduation checklist.
 //!
-//! Both files live in `src-tauri/resources/` and are embedded at build time, so they can't
+//! The files live in `src-tauri/resources/` and are embedded at build time, so they can't
 //! go missing or be edited on disk. They are user-reviewed content: `status` / `reviewedOn`
-//! record the review (UI_SPEC §10.14 item 7).
+//! record the review (UI_SPEC §10.14 item 7); lessons are approved by the user (D-N7).
 //!
 //! The broad-fund list resolves each symbol to a ClearStreet instrument id with read-only
 //! `GET /v1/instruments/{symbol}` calls, once per app run. A symbol ClearStreet doesn't
 //! know is logged and gets `instrumentId: null`; it is never an error.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -17,10 +19,47 @@ use serde::{Deserialize, Serialize};
 
 use crate::clearstreet::ClearStreetApi;
 use crate::commands::market::fetch_instrument;
+use crate::db::{self, Db};
 use crate::error::{AppError, ErrorKind};
 
 const GLOSSARY_JSON: &str = include_str!("../resources/glossary.json");
 const BROAD_FUNDS_JSON: &str = include_str!("../resources/broad_funds.json");
+
+/// The shipped lessons, in the order of UI_SPEC §10.15: `(id, file)`.
+const LESSON_FILES: [(&str, &str); 8] = [
+    (
+        "what-is-a-stock",
+        include_str!("../resources/lessons/what-is-a-stock.md"),
+    ),
+    (
+        "index-funds",
+        include_str!("../resources/lessons/index-funds.md"),
+    ),
+    (
+        "diversification",
+        include_str!("../resources/lessons/diversification.md"),
+    ),
+    (
+        "limit-vs-market-orders",
+        include_str!("../resources/lessons/limit-vs-market-orders.md"),
+    ),
+    (
+        "earnings-day",
+        include_str!("../resources/lessons/earnings-day.md"),
+    ),
+    (
+        "price-drops",
+        include_str!("../resources/lessons/price-drops.md"),
+    ),
+    (
+        "short-vs-long-term-gains",
+        include_str!("../resources/lessons/short-vs-long-term-gains.md"),
+    ),
+    (
+        "wash-sale",
+        include_str!("../resources/lessons/wash-sale.md"),
+    ),
+];
 
 /// One glossary entry (IPC.md `learn_glossary`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +188,397 @@ pub fn broad_funds() -> Result<Vec<BroadFund>, AppError> {
         || parse_broad_funds(BROAD_FUNDS_JSON),
         "broad_funds.json",
     )
+}
+
+// ---------------------------------------------------------------------------------------
+// Lessons (N6-01)
+// ---------------------------------------------------------------------------------------
+
+/// UI_SPEC §10.15 groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LessonTopic {
+    Basics,
+    Orders,
+    Risk,
+    Taxes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuizOption {
+    pub id: String,
+    pub text: String,
+}
+
+/// One quiz question as the UI sees it: without its right answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuizQuestion {
+    pub id: String,
+    pub text: String,
+    pub options: Vec<QuizOption>,
+}
+
+/// A shipped lesson. Not `Serialize`: the right answers never leave Rust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LessonContent {
+    pub id: String,
+    pub title: String,
+    pub minutes: u8,
+    pub topic: LessonTopic,
+    /// Restricted markdown (UI_SPEC §10.12).
+    pub body: String,
+    pub quiz: Vec<QuizQuestion>,
+    /// The right option id of each question, in `quiz` order.
+    answers: Vec<String>,
+}
+
+/// `learn_lessons` row (IPC.md, TS `LessonSummary`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LessonSummary {
+    pub id: String,
+    pub title: String,
+    pub minutes: u8,
+    pub topic: LessonTopic,
+    pub done: bool,
+}
+
+/// `learn_lesson` (IPC.md, TS `Lesson`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Lesson {
+    pub id: String,
+    pub title: String,
+    pub minutes: u8,
+    pub topic: LessonTopic,
+    pub body: String,
+    pub quiz: Vec<QuizQuestion>,
+    pub done: bool,
+}
+
+/// `learn_mark_done` (TS `LessonMarkDoneResult`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LessonMarkDoneResult {
+    pub done: bool,
+    pub wrong: Vec<String>,
+}
+
+fn is_kebab(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `q1`, `q2`…
+fn is_question_id(id: &str) -> bool {
+    id.len() >= 2 && id.starts_with('q') && id[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `a`, `b`…
+fn is_option_id(id: &str) -> bool {
+    (1..=8).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// A question while its front matter is read.
+#[derive(Default)]
+struct Draft {
+    id: String,
+    text: String,
+    options: Vec<QuizOption>,
+    answer: Option<String>,
+}
+
+/// Parses one lesson file: front matter between `---` lines, then the body.
+///
+/// Front matter is one `key: value` per line (split at the first `": "`, no quoting):
+/// `title`, `minutes` (3–5), `topic`, then per question `q1: text`, its options
+/// `q1.a: text`, `q1.b: text`… and `q1.answer: a`. Every key appears once, so each question
+/// has exactly one right answer.
+fn parse_lesson(id: &str, file: &str) -> Result<LessonContent, String> {
+    let err = |what: String| format!("lesson {id:?}: {what}");
+    if !is_kebab(id) {
+        return Err(err("id isn't kebab-case".into()));
+    }
+    let file = file.replace("\r\n", "\n");
+    let rest = file
+        .strip_prefix("---\n")
+        .ok_or_else(|| err("doesn't start with front matter".into()))?;
+    let (front, body) = rest
+        .split_once("\n---\n")
+        .ok_or_else(|| err("front matter isn't closed".into()))?;
+
+    let mut seen = BTreeSet::new();
+    let (mut title, mut minutes, mut topic) = (None, None, None);
+    let mut questions: Vec<Draft> = Vec::new();
+    for line in front.lines().filter(|l| !l.trim().is_empty()) {
+        let (key, value) = line
+            .split_once(": ")
+            .ok_or_else(|| err(format!("line {line:?} isn't \"key: value\"")))?;
+        let (key, value) = (key.trim(), value.trim());
+        if value.is_empty() {
+            return Err(err(format!("{key} is empty")));
+        }
+        if !seen.insert(key.to_owned()) {
+            return Err(err(format!("{key} appears twice")));
+        }
+        match key {
+            "title" => title = Some(value.to_owned()),
+            "minutes" => {
+                minutes = Some(
+                    value
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|m| (3..=5).contains(m))
+                        .ok_or_else(|| err("minutes must be 3 to 5".into()))?,
+                )
+            }
+            "topic" => {
+                topic = Some(match value {
+                    "basics" => LessonTopic::Basics,
+                    "orders" => LessonTopic::Orders,
+                    "risk" => LessonTopic::Risk,
+                    "taxes" => LessonTopic::Taxes,
+                    other => return Err(err(format!("unknown topic {other:?}"))),
+                })
+            }
+            q if is_question_id(q) => questions.push(Draft {
+                id: q.to_owned(),
+                text: value.to_owned(),
+                ..Draft::default()
+            }),
+            other => {
+                let (q, part) = other
+                    .split_once('.')
+                    .ok_or_else(|| err(format!("unknown key {other:?}")))?;
+                let draft = questions
+                    .iter_mut()
+                    .find(|d| d.id == q)
+                    .ok_or_else(|| err(format!("{other} comes before its question")))?;
+                if part == "answer" {
+                    draft.answer = Some(value.to_owned());
+                } else if is_option_id(part) {
+                    draft.options.push(QuizOption {
+                        id: part.to_owned(),
+                        text: value.to_owned(),
+                    });
+                } else {
+                    return Err(err(format!("unknown key {other:?}")));
+                }
+            }
+        }
+    }
+
+    let body = body.trim().to_owned();
+    if body.is_empty() {
+        return Err(err("the body is empty".into()));
+    }
+    if !(2..=3).contains(&questions.len()) {
+        return Err(err(format!(
+            "{} quiz questions, want 2 or 3",
+            questions.len()
+        )));
+    }
+    let mut quiz = Vec::with_capacity(questions.len());
+    let mut answers = Vec::with_capacity(questions.len());
+    for d in questions {
+        if !(2..=4).contains(&d.options.len()) {
+            return Err(err(format!("{} has {} options", d.id, d.options.len())));
+        }
+        let answer = d
+            .answer
+            .filter(|a| d.options.iter().any(|o| &o.id == a))
+            .ok_or_else(|| err(format!("{} has no answer among its options", d.id)))?;
+        answers.push(answer);
+        quiz.push(QuizQuestion {
+            id: d.id,
+            text: d.text,
+            options: d.options,
+        });
+    }
+    Ok(LessonContent {
+        id: id.to_owned(),
+        title: title.ok_or_else(|| err("no title".into()))?,
+        minutes: minutes.ok_or_else(|| err("no minutes".into()))?,
+        topic: topic.ok_or_else(|| err("no topic".into()))?,
+        body,
+        quiz,
+        answers,
+    })
+}
+
+fn parse_lessons(files: &[(&str, &str)]) -> Result<Vec<LessonContent>, String> {
+    let mut ids = BTreeSet::new();
+    let mut out = Vec::with_capacity(files.len());
+    for (id, file) in files {
+        if !ids.insert(*id) {
+            return Err(format!("duplicate lesson id {id:?}"));
+        }
+        out.push(parse_lesson(id, file)?);
+    }
+    Ok(out)
+}
+
+/// The shipped lessons, in UI_SPEC §10.15 order. Parsed once.
+pub fn lessons() -> Result<Vec<LessonContent>, AppError> {
+    static CELL: OnceLock<Result<Vec<LessonContent>, String>> = OnceLock::new();
+    cached(&CELL, || parse_lessons(&LESSON_FILES), "lessons")
+}
+
+/// One shipped lesson; `None` for an unknown id.
+pub fn lesson_content(id: &str) -> Result<Option<LessonContent>, AppError> {
+    Ok(lessons()?.into_iter().find(|l| l.id == id))
+}
+
+/// An unknown id (IPC.md N6 decisions).
+fn unknown_lesson() -> AppError {
+    const MSG: &str = "That lesson doesn't exist.";
+    AppError::new(ErrorKind::Validation, MSG)
+        .with_details(BTreeMap::from([("id".to_owned(), MSG.to_owned())]))
+}
+
+/// `learn_lessons`: every lesson with its progress.
+pub fn list_lessons(db: &Db) -> Result<Vec<LessonSummary>, AppError> {
+    let done: BTreeSet<String> = db::lessons_done(db)?.into_iter().collect();
+    Ok(lessons()?
+        .into_iter()
+        .map(|l| LessonSummary {
+            done: done.contains(&l.id),
+            id: l.id,
+            title: l.title,
+            minutes: l.minutes,
+            topic: l.topic,
+        })
+        .collect())
+}
+
+/// `learn_lesson(id)`: the text and the quiz without its answers.
+pub fn get_lesson(db: &Db, id: &str) -> Result<Lesson, AppError> {
+    let l = lesson_content(id)?.ok_or_else(unknown_lesson)?;
+    let done = db::lessons_done(db)?.iter().any(|d| d == &l.id);
+    Ok(Lesson {
+        id: l.id,
+        title: l.title,
+        minutes: l.minutes,
+        topic: l.topic,
+        body: l.body,
+        quiz: l.quiz,
+        done,
+    })
+}
+
+/// The ids of the questions `answers` gets wrong or leaves out, and the answers worth
+/// keeping (known questions, known options only, so nothing else is stored).
+fn grade(
+    lesson: &LessonContent,
+    answers: &BTreeMap<String, String>,
+) -> (Vec<String>, BTreeMap<String, String>) {
+    let mut wrong = Vec::new();
+    let mut kept = BTreeMap::new();
+    for (q, right) in lesson.quiz.iter().zip(&lesson.answers) {
+        let given = answers
+            .get(&q.id)
+            .filter(|a| q.options.iter().any(|o| &o.id == *a));
+        if let Some(a) = given {
+            kept.insert(q.id.clone(), a.clone());
+        }
+        if given != Some(right) {
+            wrong.push(q.id.clone());
+        }
+    }
+    (wrong, kept)
+}
+
+/// `learn_mark_done(id, quizAnswers?)`: `done` only when every question has its right
+/// answer. Every attempt keeps its answers; a lesson done once stays done.
+pub fn mark_done(
+    db: &Db,
+    id: &str,
+    answers: Option<&BTreeMap<String, String>>,
+    now: DateTime<Utc>,
+) -> Result<LessonMarkDoneResult, AppError> {
+    let lesson = lesson_content(id)?.ok_or_else(unknown_lesson)?;
+    let (wrong, kept) = grade(&lesson, answers.unwrap_or(&BTreeMap::new()));
+    let done = wrong.is_empty();
+    db::save_lesson_attempt(db, &lesson.id, done, &serde_json::to_string(&kept)?, now)?;
+    Ok(LessonMarkDoneResult { done, wrong })
+}
+
+// ---------------------------------------------------------------------------------------
+// The graduation checklist (N6-03)
+// ---------------------------------------------------------------------------------------
+
+/// Practice trades the checklist asks for.
+pub const PRACTICE_TRADES: u32 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraduationItemId {
+    PlanAccepted,
+    PracticeTrades,
+    RebalanceDone,
+    BasicsDone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GraduationItem {
+    pub id: GraduationItemId,
+    pub done: bool,
+    pub detail: String,
+}
+
+/// `learn_graduation` (TS `Graduation`). A suggestion, never a gate: nothing reads it but
+/// the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Graduation {
+    pub items: Vec<GraduationItem>,
+}
+
+pub fn graduation(db: &Db) -> Result<Graduation, AppError> {
+    let facts = db::graduation_facts(db)?;
+    let done: BTreeSet<String> = db::lessons_done(db)?.into_iter().collect();
+    let basics: Vec<LessonContent> = lessons()?
+        .into_iter()
+        .filter(|l| l.topic == LessonTopic::Basics)
+        .collect();
+    let basics_done = basics.iter().filter(|l| done.contains(&l.id)).count();
+    let item = |id, done, detail: String| GraduationItem { id, done, detail };
+    let pick = |done: bool, yes: &str, no: &str| if done { yes } else { no }.to_owned();
+    Ok(Graduation {
+        items: vec![
+            item(
+                GraduationItemId::PlanAccepted,
+                facts.plan_accepted,
+                pick(
+                    facts.plan_accepted,
+                    "You've accepted a plan.",
+                    "No accepted plan yet.",
+                ),
+            ),
+            item(
+                GraduationItemId::PracticeTrades,
+                facts.practice_fills >= PRACTICE_TRADES,
+                format!(
+                    "{} of {PRACTICE_TRADES} practice trades",
+                    facts.practice_fills.min(PRACTICE_TRADES)
+                ),
+            ),
+            item(
+                GraduationItemId::RebalanceDone,
+                facts.practice_rebalance,
+                pick(
+                    facts.practice_rebalance,
+                    "You've done a practice rebalance.",
+                    "No practice rebalance yet.",
+                ),
+            ),
+            item(
+                GraduationItemId::BasicsDone,
+                basics_done == basics.len(),
+                format!("{basics_done} of {} Basics lessons", basics.len()),
+            ),
+        ],
+    })
 }
 
 /// Resolves each fund's instrument id (read-only `GET /v1/instruments/{symbol}`).
@@ -423,6 +853,482 @@ mod tests {
         }
     }
 
+    /// UI_SPEC §10.15 first set, in order: `(id, title, topic)`.
+    const FIRST_LESSONS: [(&str, &str, LessonTopic); 8] = [
+        ("what-is-a-stock", "What is a stock?", LessonTopic::Basics),
+        ("index-funds", "What is an index fund?", LessonTopic::Basics),
+        (
+            "diversification",
+            "Why spread your money out (diversification)",
+            LessonTopic::Basics,
+        ),
+        (
+            "limit-vs-market-orders",
+            "Limit vs market orders",
+            LessonTopic::Orders,
+        ),
+        (
+            "earnings-day",
+            "What happens on an earnings day",
+            LessonTopic::Risk,
+        ),
+        (
+            "price-drops",
+            "What drops feel like (and what people do)",
+            LessonTopic::Risk,
+        ),
+        (
+            "short-vs-long-term-gains",
+            "Taxes basics: short vs long-term gains",
+            LessonTopic::Taxes,
+        ),
+        ("wash-sale", "What is a wash sale?", LessonTopic::Taxes),
+    ];
+
+    /// UI_SPEC §10.0 hype words, matched as whole words.
+    const HYPE: [&str; 4] = ["soar", "crash", "skyrocket", "hot"];
+
+    /// Every piece of text a lesson shows: title, body, questions and options.
+    fn lesson_texts(l: &LessonContent) -> Vec<&str> {
+        let mut out = vec![l.title.as_str(), l.body.as_str()];
+        for q in &l.quiz {
+            out.push(&q.text);
+            out.extend(q.options.iter().map(|o| o.text.as_str()));
+        }
+        out
+    }
+
+    #[test]
+    fn shipped_lessons_are_the_first_set_in_order_with_unique_ids() {
+        let all = lessons().expect("lessons load");
+        let got: Vec<(&str, &str, LessonTopic)> = all
+            .iter()
+            .map(|l| (l.id.as_str(), l.title.as_str(), l.topic))
+            .collect();
+        assert_eq!(got, FIRST_LESSONS);
+        let ids: BTreeSet<&str> = all.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids.len(), all.len(), "ids are unique");
+        for l in &all {
+            assert!(is_kebab(&l.id), "{:?}", l.id);
+            assert!((3..=5).contains(&l.minutes), "{}", l.id);
+            // A 3–5 minute read for a beginner, quiz included.
+            let words = l.body.split_whitespace().count();
+            assert!((300..=800).contains(&words), "{}: {words} words", l.id);
+        }
+    }
+
+    #[test]
+    fn every_lesson_passes_the_banned_phrase_list() {
+        for l in lessons().expect("lessons load") {
+            for text in lesson_texts(&l) {
+                assert_no_banned(text);
+                let lower = text.to_lowercase();
+                assert!(!lower.contains("price target"), "{}: price target", l.id);
+                let words: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+                for hype in HYPE {
+                    assert!(!words.contains(&hype), "{}: hype word {hype:?}", l.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_quiz_has_exactly_one_right_answer_per_question() {
+        for l in lessons().expect("lessons load") {
+            assert!((2..=3).contains(&l.quiz.len()), "{}", l.id);
+            assert_eq!(l.answers.len(), l.quiz.len(), "{}", l.id);
+            let qids: BTreeSet<&str> = l.quiz.iter().map(|q| q.id.as_str()).collect();
+            assert_eq!(qids.len(), l.quiz.len(), "{}: question ids unique", l.id);
+            for (q, answer) in l.quiz.iter().zip(&l.answers) {
+                let right: Vec<&QuizOption> =
+                    q.options.iter().filter(|o| &o.id == answer).collect();
+                assert_eq!(right.len(), 1, "{} {}", l.id, q.id);
+                let oids: BTreeSet<&str> = q.options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(oids.len(), q.options.len(), "{} {}", l.id, q.id);
+            }
+        }
+    }
+
+    /// UI_SPEC §10.12: paragraphs, `**bold**`, `*italic*`, `- ` / `1. ` lists and `### `
+    /// headings only; no links, code, HTML, tables, figures or citation tokens.
+    #[test]
+    fn lesson_bodies_use_only_the_restricted_markdown() {
+        for l in lessons().expect("lessons load") {
+            for line in l.body.lines() {
+                let at = format!("{}: {line:?}", l.id);
+                assert!(!line.starts_with('#') || line.starts_with("### "), "{at}");
+                assert!(!line.starts_with("####"), "{at}");
+                assert!(!line.starts_with("* ") && !line.starts_with(' '), "{at}");
+                for bad in ["`", "<", ">", "|", "[", "]", "{{", "http", "__", "~~", "!["] {
+                    assert!(!line.contains(bad), "{at} has {bad:?}");
+                }
+                assert_eq!(line.matches('*').count() % 2, 0, "{at}: unpaired *");
+            }
+        }
+    }
+
+    /// UI_SPEC §10.0: sentences of at most 20 words.
+    #[test]
+    fn lesson_sentences_are_short() {
+        for l in lessons().expect("lessons load") {
+            for text in lesson_texts(&l) {
+                for line in text.lines() {
+                    for sentence in line.split_inclusive(['.', '?', '!', ':']) {
+                        let n = sentence.split_whitespace().count();
+                        assert!(n <= 20, "{}: {n} words: {sentence:?}", l.id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// UI_SPEC §10.13: tax notes say "may" and "check with a tax professional".
+    #[test]
+    fn tax_lessons_hedge_and_point_to_a_professional() {
+        let taxes: Vec<LessonContent> = lessons()
+            .expect("lessons load")
+            .into_iter()
+            .filter(|l| l.topic == LessonTopic::Taxes)
+            .collect();
+        assert_eq!(taxes.len(), 2);
+        for l in taxes {
+            let lower = l.body.to_lowercase();
+            assert!(lower.contains("check with a tax professional"), "{}", l.id);
+            assert!(lower.split_whitespace().any(|w| w == "may"), "{}", l.id);
+        }
+    }
+
+    #[test]
+    fn glossary_links_point_at_shipped_lessons() {
+        let ids: BTreeSet<String> = lessons()
+            .expect("lessons load")
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        let terms = glossary().expect("glossary loads");
+        let linked: Vec<(&str, &str)> = terms
+            .iter()
+            .filter_map(|t| Some((t.id.as_str(), t.lesson_id.as_deref()?)))
+            .collect();
+        for (term, lesson) in &linked {
+            assert!(ids.contains(*lesson), "{term} links to unknown {lesson}");
+        }
+        for (term, lesson) in [
+            ("stock", "what-is-a-stock"),
+            ("index-fund", "index-funds"),
+            ("diversification", "diversification"),
+            ("limit-order", "limit-vs-market-orders"),
+            ("earnings", "earnings-day"),
+            ("volatility", "price-drops"),
+            ("unrealized", "short-vs-long-term-gains"),
+            ("wash-sale", "wash-sale"),
+        ] {
+            assert!(linked.contains(&(term, lesson)), "{term} → {lesson}");
+        }
+        // Every lesson is reachable from at least one glossary term.
+        for id in &ids {
+            assert!(linked.iter().any(|(_, l)| l == id), "{id} has no term");
+        }
+    }
+
+    const GOOD: &str = "---\ntitle: T\nminutes: 3\ntopic: risk\nq1: One?\nq1.a: A\nq1.b: B\nq1.answer: b\nq2: Two?\nq2.a: A\nq2.b: B\nq2.answer: a\n---\nBody.\n";
+
+    #[test]
+    fn the_front_matter_parser_reads_a_lesson() {
+        let l = parse_lesson("x-y", GOOD).expect("parses");
+        assert_eq!(l.title, "T");
+        assert_eq!(l.minutes, 3);
+        assert_eq!(l.topic, LessonTopic::Risk);
+        assert_eq!(l.body, "Body.");
+        assert_eq!(l.answers, ["b", "a"]);
+        assert_eq!(l.quiz[0].options[1].text, "B");
+        // Windows line endings, and a colon inside a value.
+        let crlf = GOOD
+            .replace("title: T", "title: Taxes: a start")
+            .replace('\n', "\r\n");
+        let l = parse_lesson("x-y", &crlf).expect("parses");
+        assert_eq!(l.title, "Taxes: a start");
+        assert_eq!(l.body, "Body.");
+    }
+
+    #[test]
+    fn the_front_matter_parser_rejects_mistakes() {
+        let cases: [(&str, String); 17] = [
+            ("two answers", GOOD.replace("q1.answer: b", "q1.answer: b\nq1.answer: a")),
+            ("no answer", GOOD.replace("q1.answer: b\n", "")),
+            ("answer not an option", GOOD.replace("q1.answer: b", "q1.answer: c")),
+            ("option twice", GOOD.replace("q1.b: B", "q1.a: B")),
+            ("one option", GOOD.replace("q1.b: B\n", "").replace("q1.answer: b", "q1.answer: a")),
+            ("option first", GOOD.replace("q1: One?\n", "").replace("q2: Two?", "q1: One?\nq2: Two?")),
+            ("one question", GOOD.replace("q2: Two?\nq2.a: A\nq2.b: B\nq2.answer: a\n", "")),
+            ("four questions", GOOD.replace("---\nBody", "q3: 3?\nq3.a: A\nq3.b: B\nq3.answer: a\nq4: 4?\nq4.a: A\nq4.b: B\nq4.answer: a\n---\nBody")),
+            ("minutes 2", GOOD.replace("minutes: 3", "minutes: 2")),
+            ("minutes 6", GOOD.replace("minutes: 3", "minutes: 6")),
+            ("topic", GOOD.replace("topic: risk", "topic: crypto")),
+            ("unknown key", GOOD.replace("title: T", "title: T\nauthor: A")),
+            ("no title", GOOD.replace("title: T\n", "")),
+            ("empty value", GOOD.replace("title: T", "title: ")),
+            ("no front matter", "Body.".to_owned()),
+            ("unclosed", GOOD.replace("\n---\nBody.\n", "\nBody.\n")),
+            ("empty body", GOOD.replace("Body.", "  ")),
+        ];
+        for (what, file) in cases {
+            assert!(parse_lesson("x", &file).is_err(), "{what}");
+        }
+        assert!(parse_lesson("Bad Id", GOOD).is_err());
+        assert!(
+            parse_lessons(&[("x", GOOD), ("x", GOOD)])
+                .unwrap_err()
+                .contains("duplicate")
+        );
+    }
+
+    fn all_right(id: &str) -> BTreeMap<String, String> {
+        let l = lesson_content(id).expect("load").expect("lesson");
+        l.quiz
+            .iter()
+            .zip(&l.answers)
+            .map(|(q, a)| (q.id.clone(), a.clone()))
+            .collect()
+    }
+
+    fn now() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-12-11T15:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn a_lesson_goes_to_the_ui_without_its_answers() {
+        let db = Db::open_in_memory().expect("db");
+        let lesson = get_lesson(&db, "index-funds").expect("lesson");
+        let v = serde_json::to_value(&lesson).expect("json");
+        let keys: Vec<&str> = v
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            ["body", "done", "id", "minutes", "quiz", "title", "topic"]
+        );
+        assert_eq!(v["topic"], "basics");
+        assert_eq!(v["done"], false);
+        for q in v["quiz"].as_array().expect("quiz") {
+            let mut keys: Vec<&String> = q.as_object().expect("q").keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["id", "options", "text"]);
+            for o in q["options"].as_array().expect("options") {
+                assert_eq!(o.as_object().expect("o").len(), 2, "id and text only");
+            }
+        }
+        assert!(!v.to_string().contains("answer"));
+    }
+
+    #[test]
+    fn an_unknown_lesson_is_a_validation_error() {
+        let db = Db::open_in_memory().expect("db");
+        for e in [
+            get_lesson(&db, "no-such-lesson").unwrap_err(),
+            mark_done(&db, "no-such-lesson", None, now()).unwrap_err(),
+        ] {
+            assert_eq!(e.kind, ErrorKind::Validation);
+            assert_eq!(e.message, "That lesson doesn't exist.");
+            assert!(e.details.expect("details").contains_key("id"));
+        }
+        assert!(db::lessons_done(&db).expect("done").is_empty());
+    }
+
+    #[test]
+    fn marking_done_needs_every_right_answer() {
+        let db = Db::open_in_memory().expect("db");
+        let id = "what-is-a-stock";
+        let qids: Vec<String> = lesson_content(id)
+            .expect("load")
+            .expect("lesson")
+            .quiz
+            .iter()
+            .map(|q| q.id.clone())
+            .collect();
+
+        // No answers: every question is missing.
+        let r = mark_done(&db, id, None, now()).expect("mark");
+        assert_eq!(
+            r,
+            LessonMarkDoneResult {
+                done: false,
+                wrong: qids.clone()
+            }
+        );
+
+        // One wrong, one unknown option: both listed, in quiz order.
+        let mut answers = all_right(id);
+        answers.insert(qids[0].clone(), "z".into());
+        answers.insert(qids[2].clone(), "c".into());
+        answers.insert("q99".into(), "a".into());
+        let r = mark_done(&db, id, Some(&answers), now()).expect("mark");
+        assert_eq!(r.wrong, [qids[0].clone(), qids[2].clone()]);
+        assert!(!r.done);
+        assert!(!list_lessons(&db).expect("list").iter().any(|l| l.done));
+
+        // All right: done, and listed as done.
+        let r = mark_done(&db, id, Some(&all_right(id)), now()).expect("mark");
+        assert_eq!(
+            r,
+            LessonMarkDoneResult {
+                done: true,
+                wrong: vec![]
+            }
+        );
+        let list = list_lessons(&db).expect("list");
+        assert_eq!(list.len(), 8);
+        assert!(list.iter().find(|l| l.id == id).expect("listed").done);
+        assert_eq!(list.iter().filter(|l| l.done).count(), 1);
+        assert!(get_lesson(&db, id).expect("lesson").done);
+
+        // A later wrong try says so, but the lesson stays done.
+        let r = mark_done(&db, id, None, now()).expect("mark");
+        assert!(!r.done);
+        assert!(get_lesson(&db, id).expect("lesson").done);
+    }
+
+    #[test]
+    fn only_known_answers_are_stored() {
+        let db = Db::open_in_memory().expect("db");
+        let mut answers = all_right("wash-sale");
+        answers.insert("q1".into(), "x".repeat(10_000));
+        answers.insert("q99".into(), "a".into());
+        mark_done(&db, "wash-sale", Some(&answers), now()).expect("mark");
+        let mut want = all_right("wash-sale");
+        want.remove("q1");
+        assert_eq!(
+            db::lesson_quiz_json(&db, "wash-sale").expect("row"),
+            serde_json::to_string(&want).expect("json")
+        );
+    }
+
+    fn graduation_item(g: &Graduation, id: GraduationItemId) -> (bool, String) {
+        let item = g.items.iter().find(|i| i.id == id).expect("item");
+        (item.done, item.detail.clone())
+    }
+
+    #[test]
+    fn graduation_starts_with_nothing_done() {
+        let db = Db::open_in_memory().expect("db");
+        let g = graduation(&db).expect("graduation");
+        let v = serde_json::to_value(&g).expect("json");
+        assert_eq!(
+            v,
+            serde_json::json!({ "items": [
+                { "id": "plan_accepted", "done": false, "detail": "No accepted plan yet." },
+                { "id": "practice_trades", "done": false, "detail": "0 of 5 practice trades" },
+                { "id": "rebalance_done", "done": false, "detail": "No practice rebalance yet." },
+                { "id": "basics_done", "done": false, "detail": "0 of 3 Basics lessons" },
+            ]})
+        );
+    }
+
+    #[test]
+    fn graduation_plan_item_follows_the_accepted_plan() {
+        let db = Db::open_in_memory().expect("db");
+        let draft = db::save_plan_draft(&db, "{}", db::PlanSource::Template, now()).expect("d");
+        let plan =
+            |db: &Db| graduation_item(&graduation(db).expect("g"), GraduationItemId::PlanAccepted);
+        assert_eq!(plan(&db), (false, "No accepted plan yet.".into()));
+        db::accept_plan_version(&db, draft.version, draft.created_at, now()).expect("accept");
+        assert_eq!(plan(&db), (true, "You've accepted a plan.".into()));
+    }
+
+    fn filled_paper_order(db: &Db, id: &str) {
+        db.execute_batch_for_test(&format!(
+            "INSERT OR IGNORE INTO paper_accounts (id, starting_cash, cash, created_at, updated_at)
+               VALUES ('acc', '10000', '10000', 'a', 'a');
+             INSERT INTO paper_orders (id, account_id, draft_json, instrument_id, symbol, side,
+                 quantity, order_type, time_in_force, status, created_at, updated_at)
+               VALUES ('{id}', 'acc', '{{}}', 'vti', 'VTI', 'BUY', '1', 'MARKET', 'DAY',
+                 'filled', 'a', 'a');"
+        ))
+        .expect("paper order");
+    }
+
+    #[test]
+    fn graduation_counts_practice_trades_up_to_three() {
+        let db = Db::open_in_memory().expect("db");
+        let trades = |db: &Db| {
+            graduation_item(
+                &graduation(db).expect("g"),
+                GraduationItemId::PracticeTrades,
+            )
+        };
+        filled_paper_order(&db, "pp-1");
+        filled_paper_order(&db, "pp-2");
+        assert_eq!(trades(&db), (false, "2 of 5 practice trades".into()));
+        for id in ["pp-3", "pp-4"] {
+            filled_paper_order(&db, id);
+        }
+        assert_eq!(trades(&db), (false, "4 of 5 practice trades".into()));
+        filled_paper_order(&db, "pp-5");
+        assert_eq!(trades(&db), (true, "5 of 5 practice trades".into()));
+        filled_paper_order(&db, "pp-6");
+        assert_eq!(trades(&db), (true, "5 of 5 practice trades".into()));
+    }
+
+    #[test]
+    fn graduation_rebalance_item_needs_a_filled_practice_rebalance() {
+        let db = Db::open_in_memory().expect("db");
+        let item =
+            |db: &Db| graduation_item(&graduation(db).expect("g"), GraduationItemId::RebalanceDone);
+        filled_paper_order(&db, "pp-1");
+        assert_eq!(item(&db), (false, "No practice rebalance yet.".into()));
+        db.execute_batch_for_test(
+            "INSERT INTO journal_entries (id, money, kind, reason, outcome, client_order_ids,
+               created_at, updated_at)
+             VALUES ('j1', 'practice', 'trade', 'rebalancing', 'submitted', '[\"pp-1\"]',
+               '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')",
+        )
+        .expect("journal");
+        assert_eq!(
+            item(&db),
+            (true, "You've done a practice rebalance.".into())
+        );
+    }
+
+    #[test]
+    fn graduation_basics_item_needs_every_basics_lesson() {
+        let db = Db::open_in_memory().expect("db");
+        let item =
+            |db: &Db| graduation_item(&graduation(db).expect("g"), GraduationItemId::BasicsDone);
+        // A lesson of another topic doesn't count.
+        mark_done(&db, "wash-sale", Some(&all_right("wash-sale")), now()).expect("mark");
+        mark_done(
+            &db,
+            "what-is-a-stock",
+            Some(&all_right("what-is-a-stock")),
+            now(),
+        )
+        .expect("mark");
+        mark_done(&db, "index-funds", Some(&all_right("index-funds")), now()).expect("mark");
+        assert_eq!(item(&db), (false, "2 of 3 Basics lessons".into()));
+        mark_done(
+            &db,
+            "diversification",
+            Some(&all_right("diversification")),
+            now(),
+        )
+        .expect("mark");
+        assert_eq!(item(&db), (true, "3 of 3 Basics lessons".into()));
+    }
+
+    /// Graduation copy follows UI_SPEC §10.13 too.
+    #[test]
+    fn graduation_details_pass_the_banned_phrase_list() {
+        let db = Db::open_in_memory().expect("db");
+        for item in graduation(&db).expect("g").items {
+            assert_no_banned(&item.detail);
+        }
+    }
+
     fn fund(symbol: &str) -> BroadFund {
         BroadFund {
             symbol: symbol.into(),
@@ -459,7 +1365,11 @@ mod tests {
     #[test]
     fn glossary_serialises_to_the_ipc_shape() {
         let terms = glossary().expect("glossary loads");
-        let v = serde_json::to_value(&terms[0]).expect("json");
+        let unlinked = GlossaryTerm {
+            lesson_id: None,
+            ..terms[0].clone()
+        };
+        let v = serde_json::to_value(&unlinked).expect("json");
         let keys: Vec<&str> = v
             .as_object()
             .expect("object")

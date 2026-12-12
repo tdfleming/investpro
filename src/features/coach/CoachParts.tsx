@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Button, CitationChip, RichText, type ButtonProps } from "../../components";
 import { coachFeedback } from "../../lib/ipc";
 import { toAppError, type AppError, type CoachAnswer } from "../../lib/types";
+import { FromLesson } from "../learn/FromLesson";
 import { FeedbackRow } from "../omni/Feedback";
 import type { CoachTurn } from "./coachStore";
 import { COACH_COPY, modelName, servedByAnother } from "./copy";
@@ -41,6 +42,7 @@ export function Answer({ answer }: { answer: CoachAnswer }) {
           ))}
         </ul>
       )}
+      <FromLesson citations={answer.citations} />
       <AnsweredBy answer={answer} />
       <FeedbackRow
         messageId={answer.answerId}

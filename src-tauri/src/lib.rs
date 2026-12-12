@@ -26,8 +26,9 @@ pub mod safety;
 pub mod session;
 pub mod settings;
 pub mod state;
-#[cfg(test)]
-pub(crate) mod testing;
+#[cfg(any(test, feature = "coach-live-eval"))]
+#[doc(hidden)]
+pub mod testing;
 pub mod tray;
 pub mod updater;
 
@@ -793,6 +794,10 @@ pub fn run() {
             commands::updates::install_update,
             commands::updates::get_available_update,
             commands::learn::learn_glossary,
+            commands::learn::learn_lessons,
+            commands::learn::learn_lesson,
+            commands::learn::learn_mark_done,
+            commands::learn::learn_graduation,
             commands::guided::guided_broad_funds,
             commands::guided::guided_plan_order,
             commands::guided::guided_instrument_fit,
@@ -837,6 +842,8 @@ pub fn run() {
             commands::coach::coach_company_summary,
             commands::coach::coach_pretrade_review,
             commands::coach::coach_daily_brief,
+            commands::coach::coach_monthly_review,
+            commands::coach::coach_thesis_revisit,
             commands::coach::coach_nl_screener,
             commands::coach::coach_nl_alert,
             commands::coach::coach_rebalance,

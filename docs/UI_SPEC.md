@@ -1520,7 +1520,8 @@ the list has "Review" (`aria-label` "Review: {sentence}") → `/instrument/:id`
 `/settings` (key_expiring); `unknown_order` has none (Orders is a Pro screen).
 "Rebalance…" (as built N5-05, next to "Review", `aria-label` "Rebalance… {sentence}") is on
 the drift and cash reasons and opens `/holdings#rebalance`; it asks the coach nothing by
-itself. "Open lesson" (N6) isn't built. The mix bar has a "Now" row and a
+itself. "Open lesson" (as built N6-01, `aria-label` "Open lesson: {lesson title}") shows on a
+reason whose idea has a lesson (§10.15 as built). The mix bar has a "Now" row and a
 "Your plan" row (only with an accepted plan), each a labelled `role="img"` bar plus visible
 percent text. Holdings: CASH rows hidden; SHARE OF PORTFOLIO = `market_value / equity`
 (one decimal); "over limit" for a `COMMON_STOCK` that isn't a core fund above the plan's
@@ -1869,12 +1870,28 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   `startingCash`) + "Reset" (secondary) / "Don't reset" (ghost). The dialog's safe button
   (`cancelled_by_user`) leaves the form open with nothing shown; success closes it and
   shows "Practice account reset." (`role="status"`).
-- Not built: the "Graduate to real money" card (`learn_graduation` is a later task). No
-  order ticket here: practice orders are placed from the Guided trade flow (§10.6, N3).
+- No order ticket here: practice orders are placed from the Guided trade flow (§10.6, N3).
+  The "Graduate to real money" card is built (N6-03, below).
 - Invented copy (not above): the create-state sentence and "Start practising", the amount
   hint and error, "Started with {x}", the two card titles and empty lines, the reset lead,
   "Don't reset", "Practice account reset.", the order summary format, the Cancel label and
   the fill announcement text after "Practice order filled:".
+
+**As built (N6-03, UI):** `src/features/practice/GraduationCard.tsx` (copy in
+`src/features/learn/copy.ts` `GRADUATION_COPY`), between the tiles and the open orders, shown
+whenever the practice account exists. Reads `learn_graduation` (`['learn','graduation']`,
+read again on every `paper-update` and after a lesson is marked done). Each item: a tick when
+done (an empty circle when not), the label, a hidden "(Done)" / "(Not yet)" for screen
+readers, and Rust's `detail` under it in `--muted`. Then the note and "Switch to real money…"
+(secondary) → `mode_set_money('real')`, which raises Rust's "Use real money?" dialog; the
+safe button (`cancelled_by_user`) shows nothing, other errors show under the card, success
+stores the new mode (the `/practice` route then goes to Today). The button never waits on the
+list: it works while the list loads, after an error, and with items left (a suggestion, never
+a gate). States: skeleton rows; `ErrorState` + Retry inside the card.
+- The second item reads "Make 5 practice trades with a reason"; Rust counts 5 filled practice
+  orders (IPC.md N6 decisions).
+- Invented copy: the lead "Some things to try with pretend money first." and the hidden
+  "Done" / "Not yet".
 
 ### 10.8 Journal (`/journal`)
 
@@ -1889,6 +1906,9 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   `coach_monthly_review` (streamed). Tone rule: learning, never a grade (§10.13).
 - Holding rows with big moves or earnings show "Revisit why you bought it" →
   `coach_thesis_revisit`.
+  As built (N6-02, Rust strings): "You can review a month once it has ended." and "There's
+  nothing in your journal from that month." (`details.month`); the revisit's "There's no
+  reason saved for this one yet." is IPC's.
 - Empty: "No trades yet. Your reasons will show up here after your first trade."
 
 **As built (N3-05, without the coach parts):** `src/features/journal/` (`JournalPage`,
@@ -1909,12 +1929,53 @@ money). Only `paper_*` commands; nothing here can reach a ClearStreet order endp
   next?" + "Save" → `journal_update(id, {outcomeNote})` only, then "Saved."; Rust's
   `details.outcomeNote` shows under the field. A note entry expands to its text.
 - States: skeletons, `ErrorState` + Retry, the empty sentence above.
-- Not built: "Monthly review" and "Revisit why you bought it" (coach, N6).
 - N5-06: under "Your note: …", "The coach read your note as: {reason label}" when the entry has a
   `reasonTag` (invented). The tag `other` says nothing new and isn't shown.
 - Invented copy: "Show", "Note", "Your note", "Cancel", "Saved.", "Note added.", "Show
   more", "Checks at the time", "No checks were shown.", "Coach note at the time", "Your
   note: …", the price/amount line, "Plan version {n}".
+
+**As built (N6-02, UI):** `src/features/journal/{MonthlyReviewCard.tsx,months.ts}`,
+`src/features/holdings/{Revisit.tsx,revisitRule.ts,revisitStore.ts}`.
+- "Monthly review" card, between the filter / "Add a note" and the list. A "Month" select of the
+  finished New York months of the entries the page has loaded **for the money in use** (newest
+  first; the current month never), then "Review {Month}" ("Review November 2026") →
+  `coach_monthly_review(month)`. It works like Today's brief: only the button asks; a stored
+  review shows at once with "Review of {Month} · prepared {date}"; a new one streams as plain
+  text from `coach-response` events with `route: 'monthly_review'` (the chat's and the brief's
+  never mix in), with the "working" line and Stop; Rust's errors and a refusal show under it;
+  then "Refresh" (`refresh: true`, off at the limit) keeps the old review until a new one is
+  done. The review lives in the coach store (`review`), so leaving the Journal neither stops it
+  nor asks again, and a money, account, mode or session change cancels and clears it. While it
+  runs the select is off. Picking another month hides the review; picking it again shows it.
+  At the limit: the cap line and "Open Settings"; a stored review still opens. Coach off:
+  `CoachOff` with the sentence below. Disclaimer always.
+- Scope: when the filter isn't the money in use, "Reviews cover only your {practice|real-money}
+  trades."; when it shows only the other money there are no months to choose, and it adds
+  "Show All or {Practice|Real} to choose a month.". Months come only from loaded pages, so a
+  month older than the last loaded page shows after "Show more".
+- "Revisit why you bought it" is on Guided `/holdings` rows (not on the Journal): a
+  full-width row under the holding row (not clickable, so it never opens the company page),
+  shown only while the coach is on. Rule (IPC.md N6 decisions), all with exact decimals: a day
+  move of at least 5% either way (`instrument_price` against `closing_price`, as Rust's
+  `big_move`; else `daily_unrealized_pnl_pct`; or a `big_move` plan-health reason), or
+  `unrealized_pnl_pct` at least 20% either way, or an `earnings_soon` plan-health reason dated
+  0 to 7 New York days ahead (the only earnings date the screen has; Rust doesn't produce it
+  yet); and a `BUY` trade entry for the instrument in the money in use (`journal_list({
+  instrumentId, money })`, read only for rows that moved enough; the first page, newest 50).
+  The press calls `coach_thesis_revisit` once; "The coach is reading why you bought it. It can
+  take a minute." while it runs; then the answer (`Answer`: RichText, sources, feedback,
+  disclaimer) and "Dismiss". Errors, the `blocked` "There's no reason saved for this one yet."
+  included, show under the button with the request id; the button stays for another try. At
+  the limit the cap line and "Open Settings" replace the button. Answers are kept per
+  instrument in memory and dropped (a reply on its way too) whenever the coach is cleared.
+- Invented copy: "Month", "The coach can look back at a finished month of your trades and
+  describe your habits." (coach off), "You can review a month once it's over and has trades in
+  your journal." (no finished month), the two scope sentences above, "Review of {Month} ·
+  prepared {date}", "Makes a new review. It counts toward your monthly limit." (Refresh's
+  title), "Your monthly review is ready." (announced), "The coach is reading why you bought it.
+  It can take a minute.", "Why you bought {Name (SYMBOL)}" (the accessible name of the part
+  under a row).
 
 ### 10.9 Coach dock
 
@@ -2314,6 +2375,64 @@ section per shared version). A failed item blocks sharing.
 - Lessons are linked where the idea comes up (glossary chips, facts in step 5, health
   reasons).
 
+As built (N6-01, N6-03, Rust): the 8 lessons are `src-tauri/resources/lessons/*.md` (approved
+by the user on 2026-12-11, D-N7); topics: 3 Basics, 1 Placing orders, 2 Risk, 2 Taxes basics.
+Unit tests (`learn.rs`) hold every lesson to §10.13 (banned list, "price target", hype words),
+§10.12 (no links, code, HTML, tokens), §10.0 (sentences of at most 20 words) and, for tax
+lessons, "may" and "check with a tax professional". Invented copy, from Rust: "That lesson
+doesn't exist."; graduation details "You've accepted a plan.", "No accepted plan yet.", "{n} of
+5 practice trades", "You've done a practice rebalance.", "No practice rebalance yet.", "{n} of
+{m} Basics lessons".
+
+**As built (N6-01, UI):** `src/features/learn/` (`LearnPage`, `LessonPage`, `LessonLink`,
+`FromLesson`, `lessonTerms.ts`, `queries.ts`, `copy.ts`), replacing the two `/learn`
+placeholders (`GuidedPlaceholder` is gone; every Guided route is a real screen now). Local
+reads only (`learn_lessons`, `learn_lesson`, `learn_mark_done`); nothing here calls the coach
+by itself.
+- `/learn`: h1 "Learn", a lead, then one `Card` per topic that has lessons, in the order
+  Basics, Placing orders, Risk, Taxes basics. A row: the title (a link to the lesson), "{n} min
+  read" under it, and a "Done" badge (`gain`, check icon plus the word) when done. States:
+  skeletons; `ErrorState` + Retry; empty "No lessons yet.".
+- `/learn/:lessonId`: "All lessons" (link back), h1 = the title with the "Done" badge when
+  done, "{n} min read", the body in `RichText` (§10.12; no figures or chips), then the quiz:
+  "Check what you learned" (h2, only with questions) and one `fieldset` per question (legend
+  "{n}. {text}", native radios, so arrow keys move within a group). "Mark as done" (primary)
+  → `learn_mark_done(id, answers)` with whatever is chosen (an unanswered question is wrong,
+  Rust lists it). Wrong: the questions in `wrong` get a `--loss` border, `aria-invalid` and
+  "Needs another look." (their description), and a callout "{n} answer(s) need(s) another
+  look."; the answers stay so the user can change them. Right: callout "Lesson done.", the
+  badge, and the lesson list, the lesson and the graduation checklist are read again. A
+  failed call shows Rust's message (`role="alert"`). Loading: skeletons. Error (an unknown
+  id too: Rust's `validation` "That lesson doesn't exist."): h1 "Learn", `ErrorState` + Retry, and the way back.
+- "Ask the coach about this lesson" (secondary, next to "Mark as done") shows only while the
+  coach is enabled in Guided mode. It opens the dock at the question box (as "Ask the coach
+  about this" does, `openCoachDock`) and asks nothing: the dock's questions carry
+  `lessonId` because `coachContext` reads it from `/learn/:lessonId`, and the dock suggests
+  "Explain this in simpler words." there. The dock's footer has the §10.13 disclaimer; the
+  lesson page itself is not a coach surface.
+- "From the lesson: {title}": under every coach answer (`Answer`, so the dock, the brief, the
+  trade note), one line per distinct `lesson` citation, using the citation's `label` (Rust's
+  `get_lesson` labels it with the lesson title). It links to the lesson when a lesson in
+  `learn_lessons` has that exact title, else it is plain text. Lessons are read only when an
+  answer has a lesson citation.
+- Lesson links ("Open lesson", `aria-label` "Open lesson: {title}", → `/learn/:id`): the
+  lesson is always the glossary's (`GlossaryTerm.lessonId`), so no lesson id is written in the
+  UI and nothing shows until a term links a lesson that is in the app. Reasons and facts map
+  to a glossary term in `lessonTerms.ts`: health reasons drift → rebalancing,
+  position_over_limit → diversification, big_move → volatility, earnings_soon → earnings
+  (Today's "Needs your attention", §10.3); facts over_limit / core_over_target →
+  diversification, earnings_soon → earnings, chasing / panic_sell → volatility,
+  wash_sale_may → wash-sale, day_trade → day-trade, shown next to the journal's "facts shown
+  at the time" (§10.8; `FactList lessonLinks`). **Not on step 5 of the trade flow**: the
+  trade's state is local to the page, so leaving it for a lesson would lose the trade.
+- Glossary chips: the Shell provides `TermLessonContext` in Guided mode, so every `Term` whose
+  entry has a `lessonId` shows "Read more" → `/learn/:lessonId` (a caller's `onReadMore`
+  still wins). Pro has no `/learn`, so no "Read more" there.
+- Invented copy: the lead "Short lessons, 3 to 5 minutes each.", "No lessons yet.", "Done",
+  "All lessons", "Check what you learned", "Checking…" (while marking), "Lesson done.",
+  "Needs another look.", "{n} answers need another look." / "1 answer needs another look."
+  (as the Pro check), "Open lesson: {title}" (the accessible name).
+
 ### 10.16 Glossary chips
 
 `Term` component: the term text with a 1 px dotted underline (`--muted`), focusable
@@ -2336,7 +2455,8 @@ the term). The `short` text sits in a `role="tooltip"` element that the term ref
 with `aria-describedby` at all times, so screen readers read the definition as the term's
 description even while it is hidden. "Read more" shows only when the entry has a
 `lessonId` and the caller passes `onReadMore`; "Ask the coach about this" only when the
-caller passes `onAskCoach` (pass it only while the coach is enabled). An id that isn't in
+caller passes `onAskCoach` (pass it only while the coach is enabled). As built (N6-01):
+`onReadMore` defaults to `TermLessonContext`, which the Shell provides in Guided mode. An id that isn't in
 the glossary, or a glossary that hasn't loaded, renders the text plainly (no tab stop).
 The 25 terms are in `src-tauri/resources/glossary.json` (draft, awaiting the user's
 review like lessons, D-N7).

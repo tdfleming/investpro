@@ -69,7 +69,7 @@ impl ConfirmDialog for TauriConfirmDialog {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "coach-live-eval"))]
 pub mod fake {
     use super::ConfirmDialog;
     use std::sync::Mutex;

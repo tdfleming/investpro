@@ -2,6 +2,7 @@
 // talks to the paper engine (`paper_*` commands), which never calls a ClearStreet order
 // endpoint (SAFETY.md N-9). Reset goes through Rust's native "Reset practice account?"
 // dialog; its safe button is `cancelled_by_user`. Money stays a string (CLAUDE.md rule 3).
+// The "Graduate to real money" card (N6-03) reads `learn_graduation` and offers the switch.
 import { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -23,6 +24,7 @@ import { fmtMoney, fmtPrice, fmtQty, fmtTime } from "../../lib/format";
 import { paperCancelOrder, paperCreateAccount, paperResetAccount } from "../../lib/ipc";
 import { toAppError, type AppError, type PaperFill, type PaperOrder } from "../../lib/types";
 import { AmountField } from "./AmountField";
+import { GraduationCard } from "./GraduationCard";
 import {
   DEFAULT_PRACTICE_AMOUNT,
   paperOrderSummary,
@@ -83,6 +85,7 @@ export function PracticePage() {
       ) : ready ? (
         <>
           <PracticeTiles />
+          <GraduationCard />
           <OpenOrdersCard />
           <FillsCard />
           <ResetCard startingCash={account.data.startingCash} />

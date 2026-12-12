@@ -1273,6 +1273,37 @@ export type GlossaryTerm = {
   lessonId?: string;
 };
 
+/** IPC.md `learn_lessons` (N6). Static content plus `lesson_progress`. */
+export type LessonTopic = "basics" | "orders" | "risk" | "taxes";
+export type LessonSummary = {
+  id: string;
+  title: string;
+  minutes: number;
+  topic: LessonTopic;
+  done: boolean;
+};
+export type LessonQuizQuestion = {
+  id: string;
+  text: string;
+  options: { id: string; text: string }[];
+};
+/** IPC.md `learn_lesson`. `body` is restricted markdown (UI_SPEC §10.12). */
+export type Lesson = {
+  id: string;
+  title: string;
+  minutes: number;
+  topic: LessonTopic;
+  body: string;
+  quiz: LessonQuizQuestion[];
+  done: boolean;
+};
+/** `wrong`: question ids answered wrongly; `done` is false while any are wrong. */
+export type LessonMarkDoneResult = { done: boolean; wrong: string[] };
+export type GraduationItemId =
+  "plan_accepted" | "practice_trades" | "rebalance_done" | "basics_done";
+/** A suggestion, never a gate. */
+export type Graduation = { items: { id: GraduationItemId; done: boolean; detail: string }[] };
+
 /** One row of the shipped broad-fund list (IPC.md `guided_broad_funds`). */
 export type BroadFund = {
   symbol: string;
@@ -1817,6 +1848,8 @@ export type PretradeReview = {
   coachError?: AppError;
 };
 export type DailyBriefResult = { cached: CoachAnswer } | { requestId: string };
+/** Same shape as the brief: a stored review, or a stream in `coach-response`. */
+export type MonthlyReviewResult = { cached: CoachAnswer } | { requestId: string };
 export type ProposalDrafts = {
   drafts: OrderDraft[];
   notAdded: { symbol: string; message: string }[];

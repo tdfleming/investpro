@@ -2,7 +2,7 @@
 // "invented" (N3-05) and listed in the spec's as-built note.
 import type { BadgeTone } from "../../components";
 import { fmtMoney, fmtPrice, fmtQty } from "../../lib/format";
-import type { JournalOutcome, Side } from "../../lib/types";
+import type { JournalOutcome, Money, Side } from "../../lib/types";
 
 export const JOURNAL_COPY = {
   title: "Journal",
@@ -40,6 +40,31 @@ export const JOURNAL_COPY = {
   planVersion: (v: number) => `Plan version ${v}`,
   /** Invented (N3-05): accessible name of the expand button's details. */
   details: "Details",
+
+  review: {
+    title: "Monthly review",
+    ask: (month: string) => `Review ${month}`,
+    /** Invented (N6-02). */
+    month: "Month",
+    /** Invented (N6-02). */
+    off: "The coach can look back at a finished month of your trades and describe your habits.",
+    /** Invented (N6-02). */
+    none: "You can review a month once it's over and has trades in your journal.",
+    /** Invented (N6-02): the review is about the money in use, not the filter's. */
+    scope: (money: Money) =>
+      money === "practice"
+        ? "Reviews cover only your practice trades."
+        : "Reviews cover only your real-money trades.",
+    /** Invented (N6-02): the filter shows the other kind of money. */
+    showMine: (money: Money) =>
+      money === "practice"
+        ? "Show All or Practice to choose a month."
+        : "Show All or Real to choose a month.",
+    /** Invented (N6-02). */
+    prepared: (month: string, date: string) => `Review of ${month} · prepared ${date}`,
+    /** Invented (N6-02). */
+    refreshHint: "Makes a new review. It counts toward your monthly limit.",
+  },
 } as const;
 
 /** UI_SPEC §10.8 outcome badges. */

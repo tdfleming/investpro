@@ -107,6 +107,9 @@ export const COACH_COPY = {
   briefReady: "Today's brief is ready.",
   briefRefreshHint: "Makes a new brief. It counts toward your monthly limit.",
 
+  /** Invented (N6-02). */
+  reviewReady: "Your monthly review is ready.",
+
   checkTitle: "The coach's note",
   checkLoading: "The coach is reading these checks. You don't have to wait for it.",
   checkUnavailable: "Coach unavailable. These checks still apply.",

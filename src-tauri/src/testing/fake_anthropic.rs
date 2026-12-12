@@ -284,6 +284,7 @@ pub fn sse_events(message: &Value) -> Vec<SseEvent> {
     events
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::coach::api::{CoachEffort, CoachModel, Finish, MessagesRequest};

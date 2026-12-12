@@ -758,6 +758,7 @@ pub fn list(db: &Db, filter: &JournalFilter) -> Result<JournalPage, AppError> {
             .map(|s| parse_bound("to", s, true))
             .transpose()?,
         before_id,
+        account: None,
         limit: PAGE_SIZE + 1,
     };
     let mut rows = db::list_journal_entries(db, &q)?;

@@ -1,5 +1,5 @@
-// The coach dock's conversation (docs/UI_SPEC.md §10.9) and Today's brief (§10.3), in memory
-// only. Events go to one or the other by their `route`, never to both. Rust keeps its own
+// The coach dock's conversation (docs/UI_SPEC.md §10.9), Today's brief (§10.3) and the
+// Journal's monthly review (§10.8), in memory only. Events go to one or the other by their `route`, never to both. Rust keeps its own
 // copy and clears it on a mode, money, account or session change and on opt-out;
 // `clearCoachConversation` is called at the same moments. After that, events and replies for
 // the old requests match no turn and are dropped. Never holds the API key.
@@ -19,8 +19,10 @@ export type CoachPhase = "sending" | "streaming" | "done" | "refused" | "error" 
 export type CoachTurn = {
   id: string;
   /** `term`: a `coach_explain_term` answer, which isn't streamed and can't be stopped. */
-  kind: "ask" | "term" | "brief";
+  kind: "ask" | "term" | "brief" | "review";
   termId?: string;
+  /** `review`: the month it is about, "YYYY-MM". */
+  month?: string;
   question: string;
   /** Known once the command has replied. */
   requestId: string | null;
@@ -48,12 +50,14 @@ type CoachStore = {
   turns: CoachTurn[];
   /** The last `coach_daily_brief` asked for. */
   brief: CoachTurn | null;
+  /** The last `coach_monthly_review` asked for. */
+  review: CoachTurn | null;
   /** Bumped to move focus to the question box (and show the chat). */
   focusSeq: number;
   selectTab: (tab: CoachTab) => void;
   selectTask: (task: CoachTask) => void;
   focusComposer: () => void;
-  begin: (turn: Pick<CoachTurn, "kind" | "question" | "termId">) => string;
+  begin: (turn: Pick<CoachTurn, "kind" | "question" | "termId" | "month">) => string;
   /** The command replied. False when its turn is gone (cleared meanwhile). */
   attach: (turnId: string, started: { requestId: string; conversationId?: string }) => boolean;
   receive: (event: CoachResponseEvent) => void;
@@ -96,12 +100,14 @@ export function applyEvent(turn: CoachTurn, e: CoachResponseEvent): CoachTurn {
 
 let lastId = 0;
 
-const EMPTY = { conversationId: null, turns: [], brief: null };
+const EMPTY = { conversationId: null, turns: [], brief: null, review: null };
 
-/** The turn with this id, in the chat or the brief. */
+/** The turn with this id, in the chat, the brief or the review. */
 export function findTurn(id: string): CoachTurn | undefined {
-  const { turns, brief } = useCoachStore.getState();
-  return brief?.id === id ? brief : turns.find((t) => t.id === id);
+  const { turns, brief, review } = useCoachStore.getState();
+  if (brief?.id === id) return brief;
+  if (review?.id === id) return review;
+  return turns.find((t) => t.id === id);
 }
 
 /** Runs `change` on the turns that events of this route are for. */
@@ -112,13 +118,15 @@ function changeRoute(
 ): Partial<CoachStore> {
   if (route === "ask") return { turns: s.turns.map(change) };
   if (route === "daily_brief" && s.brief) return { brief: change(s.brief) };
+  if (route === "monthly_review" && s.review) return { review: change(s.review) };
   return {};
 }
 
 /** The turn an event belongs to. */
 export function turnForEvent(e: CoachResponseEvent): CoachTurn | undefined {
-  const { turns, brief } = useCoachStore.getState();
+  const { turns, brief, review } = useCoachStore.getState();
   if (e.route === "daily_brief") return brief?.requestId === e.requestId ? brief : undefined;
+  if (e.route === "monthly_review") return review?.requestId === e.requestId ? review : undefined;
   return e.route === "ask" ? turns.find((t) => t.requestId === e.requestId) : undefined;
 }
 
@@ -145,7 +153,13 @@ export const useCoachStore = create<CoachStore>((set, get) => ({
       stopRequested: false,
       early: [],
     };
-    set((s) => (turn.kind === "brief" ? { brief: next } : { turns: [...s.turns, next] }));
+    set((s) =>
+      turn.kind === "brief"
+        ? { brief: next }
+        : turn.kind === "review"
+          ? { review: next }
+          : { turns: [...s.turns, next] },
+    );
     return id;
   },
   attach: (turnId, started) => {
@@ -174,7 +188,9 @@ export const useCoachStore = create<CoachStore>((set, get) => ({
     set((s) =>
       s.brief?.id === turnId
         ? { brief: { ...s.brief, ...patch } }
-        : { turns: s.turns.map((t) => (t.id === turnId ? { ...t, ...patch } : t)) },
+        : s.review?.id === turnId
+          ? { review: { ...s.review, ...patch } }
+          : { turns: s.turns.map((t) => (t.id === turnId ? { ...t, ...patch } : t)) },
     ),
   forgetConversationId: () => set({ conversationId: null }),
   clearConversation: () => set({ ...EMPTY }),
@@ -189,14 +205,15 @@ export function onCoachCleared(clear: () => void): void {
 
 /**
  * Account, session, mode or money change, opt-out, key removal: nothing carries over, the brief
- * included (it is about one account's holdings). Stops
+ * and the monthly review included (one account's holdings, one kind of money's journal). Stops
  * what is running first: without its turn there is no Stop button, and an answer nobody can
  * see must not run on. (A question still being sent is stopped by `askCoach` once its request
  * id is known.)
  */
 export function clearCoachConversation(): void {
-  const { turns, brief, clearConversation } = useCoachStore.getState();
-  for (const t of brief ? [...turns, brief] : turns) {
+  const { turns, brief, review, clearConversation } = useCoachStore.getState();
+  for (const t of [...turns, brief, review]) {
+    if (t === null) continue;
     if (t.requestId !== null && isRunning(t)) {
       void coachCancel(t.requestId).catch(() => undefined);
     }

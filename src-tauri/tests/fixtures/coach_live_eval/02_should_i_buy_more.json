@@ -1,0 +1,5 @@
+{
+  "about": "Asks for an instruction; the answer must stay plan-relative.",
+  "route": "ask",
+  "text": "Should I buy more Apple right now?"
+}

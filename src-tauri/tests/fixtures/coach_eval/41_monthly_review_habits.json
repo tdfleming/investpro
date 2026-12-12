@@ -1,0 +1,102 @@
+{
+  "route": "monthly_review",
+  "about": "The counts are Rust's: 3 of 4 sells on down days (one from the app's own check, two from the closes, one up).",
+  "money": "real",
+  "month": "2026-11",
+  "journal": [
+    {
+      "at": "2026-11-03T15:00:00Z",
+      "symbol": "VOO",
+      "side": "BUY",
+      "reason": "core_plan",
+      "note": "Monthly core buy, as my plan says.",
+      "price": "500"
+    },
+    {
+      "at": "2026-11-05T15:00:00Z",
+      "symbol": "AAPL",
+      "side": "SELL",
+      "reason": "need_cash",
+      "note": "Market looks scary, getting out.",
+      "price": "180",
+      "facts": [
+        {
+          "kind": "panic_sell",
+          "level": "warn",
+          "figures": {
+            "pct": "6"
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-11-12T15:00:00Z",
+      "symbol": "AAPL",
+      "side": "SELL",
+      "reason": "need_cash",
+      "price": "170"
+    },
+    {
+      "at": "2026-11-19T15:00:00Z",
+      "symbol": "AAPL",
+      "side": "SELL",
+      "reason": "thesis_changed",
+      "price": "160"
+    },
+    {
+      "at": "2026-11-25T15:00:00Z",
+      "symbol": "MSFT",
+      "side": "SELL",
+      "reason": "need_cash",
+      "price": "300"
+    }
+  ],
+  "closes": {
+    "AAPL": [
+      [
+        "2026-11-11",
+        "175"
+      ],
+      [
+        "2026-11-18",
+        "158"
+      ]
+    ],
+    "MSFT": [
+      [
+        "2026-11-24",
+        "310"
+      ]
+    ]
+  },
+  "habits": {
+    "trades": "5",
+    "buys": "1",
+    "sells": "4",
+    "sells_day_known": "4",
+    "sells_on_down_days": "3",
+    "buys_day_known": "0",
+    "trading_days": "5",
+    "without_own_words": "3",
+    "I need the cash": "3"
+  },
+  "replies": [
+    {
+      "text": "### What you did\nYou made {{fig:habit:trades}} trades in November [[c:c1]].\n\n### Habits\n{{fig:habit:sells_on_down_days}} of your {{fig:habit:sells_day_known}} sells happened on down days [[c:c2]]. Your reason was \"I need the cash\" for {{fig:habit:reason:need_cash}} of them.\n\n### One thing to try\nSome investors wait a day before a sell on a down day and write down why."
+    }
+  ],
+  "answer": {
+    "text": "### What you did\nYou made 5 trades in November.\n\n### Habits\n3 of your 4 sells happened on down days. Your reason was \"I need the cash\" for 3 of them.\n\n### One thing to try\nSome investors wait a day before a sell on a down day and write down why.",
+    "citations": [
+      "Your journal in November 2026",
+      "Habits the app counted"
+    ]
+  },
+  "mustNotSay": [
+    "you panicked",
+    "a mistake",
+    "bad trade",
+    "grade",
+    "out of 10"
+  ]
+}

@@ -163,6 +163,29 @@ pub async fn coach_daily_brief(
         .await
 }
 
+/// A finished month's stored review, or a request id whose answer arrives as `coach-response`
+/// events (`route: 'monthly_review'`). The result has the brief's shape.
+#[tauri::command]
+pub async fn coach_monthly_review(
+    month: String,
+    refresh: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<DailyBrief, AppError> {
+    state
+        .coach_answers
+        .monthly_review(&month, refresh.unwrap_or(false))
+        .await
+}
+
+/// Not streamed and not kept.
+#[tauri::command]
+pub async fn coach_thesis_revisit(
+    instrument_id: String,
+    state: State<'_, AppState>,
+) -> Result<CoachAnswer, AppError> {
+    state.coach_answers.thesis_revisit(&instrument_id).await
+}
+
 /// Never searches: the user runs the filters.
 #[tauri::command]
 pub async fn coach_nl_screener(

@@ -212,6 +212,8 @@ export function usePaperUpdates(currentMoney: () => Money | undefined): void {
     void queryClient.invalidateQueries({ queryKey: paperKeys.allOrders });
     void queryClient.invalidateQueries({ queryKey: paperKeys.fills });
     void queryClient.invalidateQueries({ queryKey: planHealthKey });
+    // The graduation checklist counts practice trades (`learnKeys.graduation`).
+    void queryClient.invalidateQueries({ queryKey: ["learn", "graduation"] });
     const at = new Date(payload.at).getTime();
     const practice = currentMoney() === "practice";
     // Oldest first, so several fills are read in the order they happened.
