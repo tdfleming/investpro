@@ -1,6 +1,6 @@
 [package]
 name = "investpro"
-version = "0.1.2"
+version = "0.2.0"
 description = "Desktop trading client for the ClearStreet Trading API"
 authors = ["Tony Fleming"]
 edition = "2024"

@@ -1,12 +1,12 @@
 # InvestPro for novice investors: redesign plan
 
-Status: **approved 2026-12-10; specified in the docs below.** The decisions are in §9
+Status: **approved 2026-12-10; built (N1–N6) and released in 0.2.0.** The decisions are in §9
 (and `PLAN.md` §12). The binding contracts now live in the build docs, which win over this
 file wherever they differ: `SAFETY.md` §9 (N-rules, coach rules), `IPC.md` § Novice
 redesign (planned commands and events), `DB_SCHEMA.md` (migrations 0003–0008),
 `UI_SPEC.md` §10 (Guided screens, copy, advice-language rules), `TESTING.md` §7 (fake LLM,
-mock coach, evals), `TASKS.md` § Novice redesign (N1-01…). No app code has changed yet
-(phase N0 is docs only).
+mock coach, evals), `TASKS.md` § Novice redesign (N1-01…). **Built:** N1–N6 were merged on
+2026-12-10 and 2026-12-11 (PRs #16–#22) and released in 0.2.0.
 
 This file stays as the rationale. App state at approval: Phases 0–8 are complete
 (release 0.1.2). Easy-to-borrow shorts and option exercise instructions exist (Phase 6),

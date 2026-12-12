@@ -4,6 +4,50 @@ All notable changes to InvestPro. Versions follow [Semantic Versioning](https://
 the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` is
 always the same (see `docs/RELEASING.md`).
 
+## 0.2.0 (2026-12-11)
+
+The novice redesign: a **Guided** mode for newer investors next to the existing **Pro**
+mode. Existing installs open in Pro, as before; new installs start in Guided with
+practice money.
+
+### Added
+
+- **Guided mode** (N1): a mode switch, "About you" questions, a plan you edit and accept
+  (core funds, limits, cash), plan health, and the **Today** screen with what needs your
+  attention. A glossary with dotted-underline terms across Guided screens.
+- **Practice** (N2): a local paper-trading account filled from real ClearStreet prices,
+  with its own orders, holdings and reset. Switching to real money asks in a native dialog.
+- **Guided trade, trading rules and journal** (N3): a five-step trade (what, why, how
+  much, checks, confirm). Rules enforced in Rust: a 10% position limit that needs your
+  acknowledgment, a 35% ceiling, a 30-second cool-off above 20%, and checks for chasing a
+  spike, selling after a drop, wash sales and day trades. The **Journal** keeps each
+  trade's reason, the checks shown and what happened next.
+- **The coach** (N4, N5), optional, using your own Anthropic API key after a consent
+  screen that lists what is sent:
+  - explains terms and companies, answers questions about your screen, and writes a note
+    on each trade's checks;
+  - a daily brief on Today, natural-language search on Discover and alerts in words;
+  - a coach-drafted plan, and rebalancing proposals that become ordinary orders you
+    preview and confirm (practice or real);
+  - a monthly spend cap ($1–$100, default $10) with a live meter, and a filter that
+    removes buy/sell instructions and over-certain claims.
+- **Learn and review** (N6): eight short lessons with quizzes, linked from glossary words
+  and checks; a "graduate to real money" checklist on Practice (a suggestion, never a
+  gate); a monthly review of your habits on Journal; and "Revisit why you bought it" on
+  Holdings after a big move.
+- Database migrations 0003–0008 (plan, practice ledger, journal, coach usage and cache,
+  reason tags, lesson progress). They run automatically on first launch.
+
+### Notes
+
+- The coach never places, changes or cancels an order. Real orders still need the live
+  trading switch, a fresh preview and the native confirm.
+- The coach costs money on your Anthropic account, within your cap. It is off until you
+  turn it on, and every screen works without it.
+- A known limit: with two real accounts, "Revisit why you bought it" can show for a buy
+  made in the other account; pressing it then says there's no saved reason (nothing is
+  charged).
+
 ## 0.1.2 (2026-12-10)
 
 Completes the original plan (Phase 8).
