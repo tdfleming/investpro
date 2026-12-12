@@ -1,7 +1,9 @@
 # InvestPro
 
 A cross-platform desktop trading client for the **ClearStreet Trading API**, built with
-**Tauri v2** (Rust core) and **React + TypeScript**.
+**Tauri v2** (Rust core) and **React + TypeScript**. It has two modes: **Pro**, a full
+order-entry terminal, and **Guided**, for newer investors, with a plan, practice money, an
+optional AI coach (Claude) and short lessons.
 
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024_edition-000000?logo=rust&logoColor=white)
@@ -58,21 +60,23 @@ A cross-platform desktop trading client for the **ClearStreet Trading API**, bui
 InvestPro is a desktop front end for a ClearStreet brokerage account. It talks to the
 REST API directly from a Rust core (there is no ClearStreet SDK and no WebSocket feed).
 
-**Built so far (Phases 0–3):**
+**Pro mode** (Phases 0–8):
 
 - **Connect and key storage.** Paste a ClearStreet API key (JWT). It goes into the OS
   keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service). On Linux
   without a Secret Service there is a passphrase-encrypted fallback file. Expiry is read
   from the JWT and warned about 7 days ahead.
-- **Portfolio dashboard.** Balances, buying power, positions, P&L, portfolio history
-  chart, account picker for multiple accounts, market status, session banners and a
-  status bar that shows poller health and "last updated".
-- **Instruments and quotes.** Search (stocks), instrument page with live ClearStreet
-  quote, friendly exchange names, shortability badges and borrow rate.
-- **Option chains.** Expiry picker, calls and puts by strike, with live quotes for the
-  rows on screen. OSI symbols are shown exactly as the API sends them (padding intact).
-- **Watchlists.** Create, delete, add and remove instruments (the API has no rename), live quotes, and a
-  watchlist in the Portfolio side rail that you can choose.
+- **Portfolio dashboard.** Balances, buying power, positions, P&L, exposure, portfolio
+  history chart, account picker for multiple accounts, market status, session banners and
+  a status bar that shows poller health and "last updated".
+- **Markets, instruments and quotes.** Market hours, index tiles, economic calendar and
+  headlines; search, instrument page with live ClearStreet quote, shortability and borrow
+  rate; research (fundamentals, news, transcripts, analysts).
+- **Options.** Option chains with live quotes, your option positions, exercise
+  instructions and contracts expiring soon. OSI symbols are shown exactly as the API sends
+  them (padding intact). Writing options is blocked.
+- **Watchlists, screeners and alerts.** Watchlists with live quotes; screeners over
+  ClearStreet's fields; client-side price and P&L alerts with desktop notifications.
 - **Charts.** A TradingView Advanced Chart widget in a **separate, permission-less
   window**, for display only. Order prices always come from ClearStreet, not the chart.
 - **Orders.**
@@ -88,27 +92,64 @@ REST API directly from a Rust core (there is no ClearStreet SDK and no WebSocket
   - Replace, cancel, and a **Cancel all** kill switch in the top bar.
   - Recovery when a submit's result is unclear: the app looks the order up by its
     client ID until it knows what happened, even across restarts.
-- **Short detection.** Every SELL is checked against live positions and open orders. A
-  sell that would open a short is split into its closing and opening parts. **All
-  shorts are currently blocked** ("short selling arrives in Phase 6").
+- **Shorts.** Every SELL is checked against live positions and open orders. A sell that
+  would open a short is split into its closing and opening parts; easy-to-borrow short
+  selling is allowed.
+- **Omni AI.** ClearStreet's own AI chat, with order, chart and screener prefill.
+- **Updates.** A signed in-app updater (one quiet check at launch; installing always asks).
 
-**Planned:** Omni AI chat with order prefill, screeners, client-side alerts, research,
-easy-to-borrow short selling, option exercise instructions. See [Roadmap](#roadmap).
+**Guided mode** (the novice redesign, N1–N6):
+
+- **A plan first.** A few questions about you, then a plan (core funds, limits per
+  position, cash) that you edit and accept. "Plan health" on **Today** says what needs
+  attention: drift, a position over its limit, big moves, earnings soon.
+- **Practice money.** A local paper-trading account with real ClearStreet prices. New
+  installs start in Guided + Practice; existing installs start in Pro. Switching to real
+  money always asks in a native dialog.
+- **A guided trade.** Five steps: what, why (your reason), how much, checks, confirm.
+  Trading rules are enforced in Rust: a 10% position limit that needs your acknowledgment,
+  a 35% hard ceiling, a 30-second cool-off above 20%, and warnings for chasing a spike,
+  selling after a drop, wash sales and day trades. Real orders still go through the same
+  preview → native confirm → submit path.
+- **Journal.** Every trade records your reason, the checks shown at the time and what
+  happened next.
+- **The coach (optional, Claude API).** Off until you add your own Anthropic key and
+  accept a consent screen that lists exactly what is sent. It explains terms and
+  companies, writes a note on each trade's checks, a daily brief, a monthly review of your
+  habits and "Revisit why you bought it"; turns words into a screener or an alert; drafts
+  a plan; and proposes rebalancing orders that you preview and confirm yourself. It never
+  places an order. A monthly spend cap ($1–$100, default $10), a live spend meter, and a
+  filter that removes buy/sell instructions and over-certain claims.
+- **Learn.** Eight short lessons with quizzes, linked from glossary words and checks, and
+  a "graduate to real money" checklist (a suggestion, never a gate).
 
 ---
 
 ## Project status
 
-| Phase | Scope                                                                                              | Status                                                                                    |
-| ----- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| 0     | Scaffold, mock servers, key storage, CI                                                            | Done                                                                                      |
-| 1     | Real connection, read-only dashboard, pollers                                                      | Done                                                                                      |
-| 2     | Instruments, quotes, option chains, watchlists, chart window                                       | Done                                                                                      |
-| 3     | Orders: validation, preview, native confirm, submit, reconciliation, lists, ticket, replace/cancel | Built; waiting on hand-run live checks ([checklist](docs/notes/phase3-live-checklist.md)) |
-| 4     | Omni AI                                                                                            | Next                                                                                      |
-| 5     | Screeners and alerts                                                                               | Planned                                                                                   |
-| 6     | Research, easy-to-borrow shorting, option instructions                                             | Planned                                                                                   |
-| 7     | Polish: updater, code signing, onboarding                                                          | Ongoing                                                                                   |
+| Phase | Scope                                                                                              | Status                                                                                |
+| ----- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 0     | Scaffold, mock servers, key storage, CI                                                            | Done                                                                                  |
+| 1     | Real connection, read-only dashboard, pollers                                                      | Done                                                                                  |
+| 2     | Instruments, quotes, option chains, watchlists, chart window                                       | Done                                                                                  |
+| 3     | Orders: validation, preview, native confirm, submit, reconciliation, lists, ticket, replace/cancel | Done; hand-run live checks pending ([checklist](docs/notes/phase3-live-checklist.md)) |
+| 4     | Omni AI                                                                                            | Done                                                                                  |
+| 5     | Screeners and alerts                                                                               | Done                                                                                  |
+| 6     | Research, easy-to-borrow shorting, option instructions                                             | Done                                                                                  |
+| 7     | Polish: updater, onboarding (OS code signing deferred)                                             | Done (v0.1.0–0.1.2 released)                                                          |
+| 8     | Plan completion                                                                                    | Done                                                                                  |
+
+The novice redesign (approved 2026-12-10, released in v0.2.0) adds Guided mode, Practice
+paper trading, the coach and Learn:
+
+| Phase | Scope                                                                                         | Status |
+| ----- | --------------------------------------------------------------------------------------------- | ------ |
+| N1    | Guided mode foundations: mode switch, plan, plan health, Today                                | Done   |
+| N2    | Practice: paper trading engine, Practice screen                                               | Done   |
+| N3    | Guided trade, trading rules and journal                                                       | Done   |
+| N4    | Coach engine: Anthropic client, consent, key, tools, spend cap, explain term, company card    | Done   |
+| N5    | Coach everywhere: pre-trade review + golden set, daily brief, NL search, NL alerts, rebalance | Done   |
+| N6    | Learn and review: lessons, monthly review, graduation checklist, pre-share review             | Done   |
 
 The full task list, with acceptance criteria for each task, is in
 [`docs/TASKS.md`](docs/TASKS.md).
@@ -120,7 +161,7 @@ The full task list, with acceptance criteria for each task, is in
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │  FRONTEND  (React + TS, main Tauri webview)                   │
-│  Dashboards, order ticket, watchlists, option chains           │
+│  Pro: dashboards, ticket, chains · Guided: plan, trade, coach  │
 │  Zustand · React Router · TanStack Query                       │
 │  Calls the core ONLY via allow-listed Tauri commands           │
 └───────────────▲───────────────────────────────┬──────────────┘
@@ -132,11 +173,13 @@ The full task list, with acceptance criteria for each task, is in
 │  - keystore: JWT in the OS keychain (Linux encrypted fallback) │
 │  - pollers → Tauri events                                      │
 │  - safety/: preview → NATIVE confirm dialog → submit           │
-│  - SQLite: audit log, unknown-outcome orders                   │
+│  - coach/: Claude API, read-only tools, consent, spend cap     │
+│  - SQLite: audit, plan, practice ledger, journal, coach usage  │
 └───────────────▲───────────────────────────────┬──────────────┘
                 │  HTTPS (REST only)              │
 ┌───────────────┴───────────────────────────────▼──────────────┐
 │  ClearStreet API  (or the local mock stack in dev builds)      │
+│  Anthropic API    (coach only, user's own key, after consent)  │
 └──────────────────────────────────────────────────────────────┘
 
         ┌───────────────────────────────────────────┐
@@ -156,44 +199,46 @@ Key ideas:
 - **One code path for money.** Order-submitting, replacing, cancelling and option
   instruction endpoints are only reachable from `src-tauri/src/safety/` (its private
   `trading.rs`), through a `TradingGuard` that nothing else can construct.
+- **The coach explains; it never acts.** Nothing under `coach/` can reach `safety::` or the
+  trading client (a test checks this). Its tools are read-only, its suggestions become
+  ordinary drafts that you preview and confirm, and the Anthropic key is stored like the
+  ClearStreet key and never leaves Rust.
 - **Third-party chart code is isolated.** The TradingView script runs in its own window,
   served from a custom `chart://` scheme with its own CSP and no command permissions.
 
 ### Rust core modules (`src-tauri/src/`)
 
-| Module                  | Responsibility                                                                                                                                                          |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clearstreet/`          | HTTP client (`reqwest` + rustls), response envelope, pagination, typed models, rate limiter, retry rules (GETs only), the `ClearStreetApi` trait used by tests          |
-| `commands/`             | Thin `#[tauri::command]` wrappers, one file per area (app, market, watchlists, orders, live, …)                                                                         |
-| `safety/`               | Everything that can move money: live trading switch, native dialogs, preview token store, submit, replace, cancel, cancel all, audit rows, and the private `trading.rs` |
-| `orders/`               | Order drafts, V-rule validation, short detection and splitting, reconciliation of unknown outcomes, order summaries                                                     |
-| `pollers/`              | Poller hub and scheduler; accounts, market clock, snapshot quotes, orders                                                                                               |
-| `keystore/`             | OS keychain access and the Linux passphrase-encrypted fallback (Argon2id + XChaCha20-Poly1305)                                                                          |
-| `session.rs`            | Connection state machine: connect, lock/unlock, 401/expiry handling, key replacement                                                                                    |
-| `db.rs` + `migrations/` | Bundled SQLite: audit log, unknown-outcome orders, startup pruning                                                                                                      |
-| `chart.rs`              | Serves the isolated TradingView chart page and maps symbols to TradingView exchanges                                                                                    |
-| `option_chain.rs`       | Option chain assembly                                                                                                                                                   |
-| `settings.rs`           | Non-secret settings via `tauri-plugin-store`                                                                                                                            |
-| `logging.rs`            | `tracing` setup with secret redaction                                                                                                                                   |
-| `config.rs`             | Base URL fixed per build profile (`mock` or `prod`)                                                                                                                     |
-| `error.rs`              | The single `AppError` enum, serialised to the UI as `{ kind, message, requestId? }`                                                                                     |
+| Module                                               | Responsibility                                                                                                                                                          |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clearstreet/`                                       | HTTP client (`reqwest` + rustls), response envelope, pagination, typed models, rate limiter, retry rules (GETs only), the `ClearStreetApi` trait used by tests          |
+| `commands/`                                          | Thin `#[tauri::command]` wrappers, one file per area                                                                                                                    |
+| `safety/`                                            | Everything that can move money: live trading switch, native dialogs, preview token store, submit, replace, cancel, cancel all, audit rows, and the private `trading.rs` |
+| `orders/`                                            | Order drafts, V-rule validation, short detection and splitting, reconciliation of unknown outcomes, order summaries                                                     |
+| `pollers/`                                           | Poller hub and scheduler; accounts, market clock, snapshot quotes, orders                                                                                               |
+| `guided/`                                            | Guided mode: profile, plan, plan health, trading rules (N-rules), the guided trade and journal                                                                          |
+| `paper/`                                             | Practice money: a local paper-trading engine filled from real ClearStreet prices                                                                                        |
+| `coach/`                                             | The Claude coach: API client (streaming), consent, key, read-only tools, routes, spend cap, cache, advice filter                                                        |
+| `learn.rs`, `mode.rs`                                | Glossary, lessons, graduation checklist; Guided/Pro and practice/real switching                                                                                         |
+| `omni/`, `research.rs`, `alerts.rs`                  | Omni AI, research, client-side alerts                                                                                                                                   |
+| `keystore/`                                          | OS keychain access and the Linux passphrase-encrypted fallback (Argon2id + XChaCha20-Poly1305)                                                                          |
+| `session.rs`                                         | Connection state machine: connect, lock/unlock, 401/expiry handling, key replacement                                                                                    |
+| `db.rs` + `migrations/`                              | Bundled SQLite (migrations 0001–0008): audit log, unknown-outcome orders, plan, practice ledger, journal, coach usage and cache, lesson progress                        |
+| `chart.rs`                                           | Serves the isolated TradingView chart page and maps symbols to TradingView exchanges                                                                                    |
+| `updater.rs`, `tray.rs`                              | Signed in-app updates; tray icon                                                                                                                                        |
+| `settings.rs`, `logging.rs`, `config.rs`, `error.rs` | Settings, redacting logs, the base URL fixed per build profile, the single `AppError`                                                                                   |
 
 ### Frontend (`src/`)
 
-| Path                   | Contents                                                                                                                                    |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `features/connect/`    | Connect (paste key), passphrase and unlock screens                                                                                          |
-| `features/shell/`      | App shell: top bar, side nav, account picker, live trading toggle, market status, banners, status bar                                       |
-| `features/dashboard/`  | Portfolio page: tiles, positions table, history chart, right rail                                                                           |
-| `features/market/`     | Search box, instrument page, quote block, "Open chart"                                                                                      |
-| `features/options/`    | Option chain page                                                                                                                           |
-| `features/watchlists/` | Watchlists page, table, add-to-watchlist                                                                                                    |
-| `features/orders/`     | Order ticket, batch preview, short callout, order lists, replace panel, cancel all, ticket store, zod schema                                |
-| `features/dev/`        | Component gallery (dev builds only, at `/dev/components`)                                                                                   |
-| `components/`          | Shared UI building blocks (buttons, inputs, badges, tables, callouts, live region, …)                                                       |
-| `lib/`                 | `ipc.ts` (typed command wrappers; the only place that calls `invoke()`), `events.ts`, `format.ts`, `exchanges.ts`, `decimal.ts`, `types.ts` |
-| `styles/tokens.css`    | Design tokens; Tailwind is configured from these variables                                                                                  |
-| `api-types/`           | Types generated from the OpenAPI spec (gitignored; see below)                                                                               |
+| Path                                                                                                                                          | Contents                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `features/connect/`, `features/shell/`                                                                                                        | Connect and unlock; app shell (top bar, nav, account picker, live trading toggle, banners, status bar)                      |
+| `features/dashboard/`, `markets/`, `market/`, `research/`, `options/`, `watchlists/`, `screener/`, `alerts/`, `orders/`, `omni/`, `settings/` | Pro screens                                                                                                                 |
+| `features/welcome/`, `plan/`, `today/`, `trade/`, `holdings/`, `discover/`, `practice/`, `journal/`, `learn/`                                 | Guided screens                                                                                                              |
+| `features/coach/`                                                                                                                             | Coach dock, consent, key and settings, answers, spend meter                                                                 |
+| `components/`                                                                                                                                 | Shared UI building blocks (buttons, inputs, badges, tables, callouts, `Term` glossary chips, `RichText`, …)                 |
+| `lib/`                                                                                                                                        | `ipc.ts` (typed command wrappers; the only place that calls `invoke()`), `events.ts`, `format.ts`, `decimal.ts`, `types.ts` |
+| `styles/tokens.css`                                                                                                                           | Design tokens; Tailwind is configured from these variables                                                                  |
+| `api-types/`                                                                                                                                  | Types generated from the OpenAPI spec (gitignored; see below)                                                               |
 
 ---
 
@@ -206,7 +251,7 @@ Key ideas:
 | `tauri` v2                                                    | Desktop shell, IPC, per-window capabilities              |
 | `tauri-plugin-dialog`                                         | Native confirm dialogs for live trading, orders, cancels |
 | `tauri-plugin-store`                                          | Non-secret settings                                      |
-| `tauri-plugin-notification`                                   | Desktop notifications (alerts, later)                    |
+| `tauri-plugin-notification`                                   | Desktop notifications for alerts                         |
 | `reqwest` (rustls, http2)                                     | REST client; built-in retries and redirects turned off   |
 | `tokio`                                                       | Async runtime, pollers, timers                           |
 | `serde`, `serde_json`                                         | (De)serialisation; unknown enum values map to `Other`    |
@@ -215,7 +260,8 @@ Key ideas:
 | `tracing`, `tracing-subscriber`, `tracing-appender`           | Structured logging with redaction, rolling log files     |
 | `keyring`                                                     | OS keychain                                              |
 | `argon2`, `chacha20poly1305`, `secrecy`, `zeroize`            | Linux encrypted key file; secrets wiped from memory      |
-| `rusqlite` (bundled)                                          | Local audit log and unknown-order records                |
+| `rusqlite` (bundled)                                          | Local database (audit, plan, practice, journal, coach)   |
+| `tauri-plugin-updater`, `tauri-plugin-single-instance`        | Signed updates; one running copy                         |
 | `uuid` (v7), `chrono`, `base64`, `rand`, `url`, `async-trait` | Client order IDs, time, JWT `exp`, misc                  |
 
 **Frontend**
@@ -270,7 +316,7 @@ The full rules, with the tests each one requires, are in
 8. **Shorts.** A SELL larger than your long position (minus shares already in open
    sells) is a short. It is split into CLOSE and OPEN legs, and the OPEN leg is checked
    against shortability, the short-sale prohibition, Rule 201 and account margin type.
-   Until Phase 6, `SHORTS_ENABLED = false` blocks every short.
+   Easy-to-borrow short selling is enabled (Phase 6).
 9. **Cancels are always allowed.** Cancel and Cancel all work with live trading off, so
    the kill switch is never locked out. Both still need a native confirm.
 
@@ -297,6 +343,12 @@ The full rules, with the tests each one requires, are in
   `https://api.clearstreet.com`. The app never points at ClearStreet's dev host.
 - **Expired or revoked keys:** a 401 stops the pollers, turns live trading off and asks
   for a new key. It is never retried.
+- **The coach's key and data:** your own Anthropic API key, stored in the OS keychain like
+  the ClearStreet key and never returned to the UI. The coach host is fixed per build
+  (`https://api.anthropic.com` in prod, the local mock in mock builds). Nothing is sent
+  until you accept the consent screen, which lists exactly what each request may include;
+  account names and numbers are never sent, and outside text (news, your notes) is marked
+  as untrusted. Chat history is kept in memory only.
 
 ---
 
@@ -369,7 +421,8 @@ pnpm tauri dev    # terminal 2: the app, using the mock build profile
 ```
 
 The mock build connects to `http://localhost:4011` and shows a "Mock build: no real
-orders, sample data." banner. Any non-empty key works against the mock (until you call
+orders, sample data." banner. Its coach is a scripted fake at `http://localhost:4011/coach`
+(canned answers, no Anthropic calls, no cost); any key works. Any non-empty key works against the mock (until you call
 `/__mock/expire-key`). Two accounts are seeded (a margin account and a
 cash account) with positions, instruments, an option chain and a watchlist.
 
@@ -381,6 +434,13 @@ pnpm tauri dev --features prod
 
 This talks to the real ClearStreet API with your real key. Live trading still starts
 off, and every order needs the native confirm, but **orders placed here are real**.
+
+### Setting up the coach (optional)
+
+In Guided mode, open the coach panel (or Settings → Coach), read the consent screen, and
+paste an Anthropic API key from a **single workspace** (a key scoped to the whole
+organization is refused). Set your monthly cap in the same place. The coach is off until
+both are done, and every screen works without it.
 
 ### If port 1420 is taken
 
@@ -399,7 +459,9 @@ pnpm tauri build                   # mock profile
 pnpm tauri build --features prod   # production profile
 ```
 
-Code signing and notarisation are not set up yet (Phase 7).
+OS code signing and notarisation are not set up yet (P7-02, deferred); see
+[`docs/RELEASING.md`](docs/RELEASING.md) for opening unsigned builds and for cutting a
+release.
 
 ---
 
@@ -412,7 +474,8 @@ Development runs against a two-process local mock (details in
 2. **Stateful mock** (`:4011`, `mock/stateful.mjs`) sits in front of Prism. It serves
    seeded accounts, balances, positions, instruments, snapshots, an option chain and
    watchlists, and keeps **order state** in memory: preview, submit, list, get,
-   replace, cancel, cancel all, executions and position instructions.
+   replace, cancel, cancel all, executions and position instructions. It also serves a
+   scripted coach at `/coach/v1/messages` (streaming included) in place of Anthropic.
 
 Control endpoints let you script tricky cases:
 
@@ -443,7 +506,8 @@ position-instruction scenarios, and `/__mock/expire-key` to simulate a revoked k
 | JS tests             | `pnpm test` (Vitest; `pnpm test:watch` to watch)                                 |
 | JS lint and types    | `pnpm lint && pnpm typecheck`                                                    |
 | Formatting           | `pnpm format:check` (`pnpm format` to fix)                                       |
-| Mock tests           | `node --test mock/stateful.test.mjs`                                             |
+| Mock tests           | `node --test mock/`                                                              |
+| Mock smoke tests     | `pnpm mock`, then `cd src-tauri && cargo test -- --ignored --test-threads=1`     |
 | Regenerate API types | `pnpm gen:api`                                                                   |
 
 - **Rust tests** use a fake `ClearStreetApi` and a local test HTTP server; timing is
@@ -452,6 +516,10 @@ position-instruction scenarios, and `/__mock/expire-key` to simulate a revoked k
   passing and a failing case.
 - **JS tests** mock `src/lib/ipc.ts` and cover conditional form fields, disabled
   choices, the preview/submit flow, order lists and formatting.
+- **Coach tests** never call Anthropic: a fake client, a 45-scenario golden set
+  (`cargo test coach_eval`), and an advice-language lint in `pnpm test` that scans every
+  UI string, lesson and prompt for buy/sell instructions and over-certain claims. A manual
+  real-model eval exists for the owner only (`docs/TESTING.md` §7.5, never in CI).
 - **No test or script places live orders.** Live checks are done by hand, using the
   checklist in [`docs/notes/phase3-live-checklist.md`](docs/notes/phase3-live-checklist.md).
 
@@ -467,6 +535,7 @@ Tauri debug build.
 ```
 InvestPro/
 ├── CLAUDE.md                 Guide for AI coding agents (hard rules, conventions)
+├── CHANGELOG.md
 ├── README.md
 ├── docs/
 │   ├── PLAN.md               Architecture, decisions, roadmap
@@ -476,7 +545,9 @@ InvestPro/
 │   ├── UI_SPEC.md            Design tokens, screens, exact UI strings
 │   ├── DB_SCHEMA.md          Local SQLite schema and retention
 │   ├── TESTING.md            Mock servers and test strategy
-│   ├── notes/                Spikes, API checks, live checklists
+│   ├── NOVICE_REDESIGN.md    Why and how Guided mode was designed
+│   ├── RELEASING.md          How to cut a release
+│   ├── notes/                Spikes, API checks, live checklists, pre-share review
 │   └── clearstreet-openapi.yaml   (gitignored, proprietary)
 ├── mock/                     Stateful mock server, seed data, tests
 ├── scripts/gen-api.mjs       Generates src/api-types from the spec
@@ -498,6 +569,8 @@ InvestPro/
 | A specific task                              | [`docs/TASKS.md`](docs/TASKS.md)                                         |
 | Rust ↔ UI calls and events                   | [`docs/IPC.md`](docs/IPC.md) (never invent a command)                    |
 | Orders, shorts, cancels, option instructions | [`docs/SAFETY.md`](docs/SAFETY.md)                                       |
+| Guided mode, practice and the coach          | [`docs/NOVICE_REDESIGN.md`](docs/NOVICE_REDESIGN.md), `SAFETY.md` §9     |
+| Cutting a release                            | [`docs/RELEASING.md`](docs/RELEASING.md)                                 |
 | Screens, styling, components, copy           | [`docs/UI_SPEC.md`](docs/UI_SPEC.md)                                     |
 | Local storage                                | [`docs/DB_SCHEMA.md`](docs/DB_SCHEMA.md)                                 |
 | Tests and the mock                           | [`docs/TESTING.md`](docs/TESTING.md), [`mock/README.md`](mock/README.md) |
@@ -557,17 +630,14 @@ from `docs/TASKS.md`. If you (or an agent) work on it:
 
 ## Roadmap
 
-- **Phase 4: Omni AI.** Entitlement check and consent; threads and polled responses;
-  structured actions that **only pre-fill** the order ticket (nothing submits without
-  the native confirm).
-- **Phase 5: Screeners and alerts.** Catalog-driven screener builder, saved screeners,
-  results to a watchlist; client-side price/move/P&L alerts with desktop notifications;
-  optional tray mode.
-- **Phase 6: Research, shorting, options.** Fundamentals, statements, analyst reports,
-  transcripts, news; easy-to-borrow short selling turned on; option exercise
-  instructions with expiry-day reminders.
-- **Phase 7: Polish.** Auto-updater, code signing (macOS notarisation, Windows signing),
-  onboarding, error UX.
+Phases 0–8 and the novice redesign (N1–N6) are done (see
+[Project status](#project-status)). Still open:
+
+- OS code signing and notarisation (P7-02).
+- Hand-run live checks for orders ([checklist](docs/notes/phase3-live-checklist.md)).
+- The manual real-model coach eval and the pre-share review
+  ([`docs/notes/pre-share-review.md`](docs/notes/pre-share-review.md)) before a build is
+  shared with anyone, and the choice of cheaper models for some coach routes (OQ-1).
 
 Out of scope for v1: private markets and locate requests.
 

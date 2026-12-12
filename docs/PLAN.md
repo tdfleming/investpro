@@ -4,8 +4,8 @@ A cross-platform desktop trading client built on **Tauri v2** (Rust core + React
 frontend) that talks to the **ClearStreet Trading API**
 (`https://api.clearstreet.com`, JWT Bearer auth, **REST only, no WebSocket**).
 
-Status: **Phases 0–8 built** (release 0.1.2). The novice redesign (Guided mode, Practice,
-the Claude coach) was approved on 2026-12-10 and is specified (phase N0, docs only): see
+Status: **Phases 0–8 and the novice redesign N0–N6 built** (release 0.2.0). The redesign
+(Guided mode, Practice, the Claude coach, Learn) was approved on 2026-12-10: see
 `NOVICE_REDESIGN.md`, §9 (N0–N6) and §12 (D-N1…D-N7). The planning-era text below is kept
 where it still describes the app.
 API facts come from ClearStreet's OpenAPI spec (`https://docs.clearstreet.com/openapi.yaml`,
@@ -320,7 +320,7 @@ src-tauri/src/
   commands/                  # thin #[tauri::command] wrappers, one file per group
   keyring.rs  settings.rs    # as built: keystore/ (keychain.rs, file.rs, jwt.rs)
   db.rs                      # SQLite: alerts, unknown orders, instructions, audit log
-  # planned (novice redesign, N-phases; SAFETY.md §9):
+  # novice redesign (built N1–N6; SAFETY.md §9):
   mode.rs                    # Guided/Pro + Practice/Real state (N-8)
   guided/                    # rules.rs (N-1…N-7), facts.rs, plan.rs, broad funds
   paper/                     # practice ledger; read-only API only (N-9)
@@ -513,7 +513,7 @@ tests.
 Markets and Options screens, Settings completion, startup update check, Omni feedback,
 exposure tiles, 403/offline banners, doc fixes. Release 0.1.2.
 
-### Novice redesign roadmap (approved 2026-12-10)
+### Novice redesign roadmap (approved 2026-12-10; built N1–N6, release 0.2.0)
 
 Design: `NOVICE_REDESIGN.md`. Contracts: `SAFETY.md` §9, `IPC.md` § Novice redesign,
 `DB_SCHEMA.md` 0003–0008, `UI_SPEC.md` §10, `TESTING.md` §7. Tasks: `TASKS.md` § Novice
