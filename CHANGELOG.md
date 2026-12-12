@@ -4,6 +4,19 @@ All notable changes to InvestPro. Versions follow [Semantic Versioning](https://
 the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` is
 always the same (see `docs/RELEASING.md`).
 
+## 0.2.1 (2026-12-11)
+
+InvestPro now belongs to Maetek Technologies and is licensed under the Apache License 2.0.
+
+### Changed
+
+- The repository moved to `github.com/Maetek-Technologies/investpro`. The in-app updater
+  now checks for updates there. Older versions still find this update through GitHub's
+  redirect from the old address.
+- Added the `LICENSE` file (Apache 2.0) and a License section in the README: the app is
+  provided as is, nothing in it (the coach included) is financial advice, and the
+  ClearStreet API specification is not included or covered by the license.
+
 ## 0.2.0 (2026-12-11)
 
 The novice redesign: a **Guided** mode for newer investors next to the existing **Pro**

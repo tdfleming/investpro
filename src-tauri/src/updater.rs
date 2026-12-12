@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(
             updater["endpoints"],
             serde_json::json!([
-                "https://github.com/tdfleming/investpro/releases/latest/download/latest.json"
+                "https://github.com/Maetek-Technologies/investpro/releases/latest/download/latest.json"
             ])
         );
         assert!(updater["pubkey"].is_string());
