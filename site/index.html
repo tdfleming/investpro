@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>InvestPro: a careful desktop trading app for ClearStreet</title>
+    <meta
+      name="description"
+      content="InvestPro is a free, open-source desktop app for trading with a ClearStreet account. Pro mode for full order entry, Guided mode with a plan, practice money, an optional AI coach and lessons."
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0b0e13" />
+    <meta property="og:title" content="InvestPro" />
+    <meta
+      property="og:description"
+      content="A careful desktop trading app for ClearStreet accounts. Free and open source."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="logo.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="brand" href="#top" aria-label="InvestPro home">
+          <img src="logo.svg" alt="" width="28" height="28" />
+          <span>InvestPro</span>
+        </a>
+        <nav aria-label="Sections">
+          <ul class="nav">
+            <li><a href="#modes">Modes</a></li>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#safety">Safety</a></li>
+            <li><a href="#download">Download</a></li>
+            <li>
+              <a href="https://github.com/Maetek-Technologies/investpro">GitHub</a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" id="top">
+        <div class="wrap">
+          <p class="eyebrow">Free and open source · Apache 2.0</p>
+          <h1>A careful desktop trading app for your ClearStreet account.</h1>
+          <p class="lede">
+            InvestPro has two modes. <strong>Pro</strong> is a full order-entry terminal.
+            <strong>Guided</strong> is for newer investors: you make a plan, practice with pretend
+            money, and can ask an optional AI coach what things mean.
+          </p>
+          <div class="cta">
+            <a
+              class="btn btn-primary"
+              id="dl-mac"
+              href="https://github.com/Maetek-Technologies/investpro/releases/latest"
+            >
+              Download for macOS
+            </a>
+            <a
+              class="btn"
+              id="dl-win"
+              href="https://github.com/Maetek-Technologies/investpro/releases/latest"
+            >
+              Download for Windows
+            </a>
+          </div>
+          <p class="fine" id="dl-note">
+            Mac with Apple silicon (M1 or later) · Windows 10 or 11, 64-bit ·
+            <a href="https://github.com/Maetek-Technologies/investpro/releases">All releases</a>
+          </p>
+
+          <div class="callout callout-live" role="note">
+            <strong>InvestPro places real orders with real money.</strong>
+            It is provided as is, with no warranty, and nothing in it is financial advice. Start in
+            Practice, and read the <a href="#safety">safety model</a> before you turn on live
+            trading.
+          </div>
+        </div>
+      </section>
+
+      <section id="modes" class="section">
+        <div class="wrap">
+          <h2>Two ways to use it</h2>
+          <div class="grid grid-2">
+            <article class="card">
+              <span class="tag tag-accent">Pro</span>
+              <h3>A full trading terminal</h3>
+              <p>
+                Portfolio dashboard, quotes, option chains, watchlists, screeners, alerts and an
+                order ticket for every order type ClearStreet supports, including batches of up to
+                50 orders.
+              </p>
+            </article>
+            <article class="card">
+              <span class="tag tag-practice">Guided</span>
+              <h3>A plan, practice money and a coach</h3>
+              <p>
+                Answer a few questions to get a plan you can edit. Practice with pretend money at
+                real prices, trade in five plain steps with sensible limits, and keep a journal of
+                why you bought.
+              </p>
+            </article>
+          </div>
+          <p class="fine">
+            New installs start in Guided mode with practice money. Switching to real money always
+            asks you first.
+          </p>
+        </div>
+      </section>
+
+      <section id="features" class="section section-alt">
+        <div class="wrap">
+          <h2>What it does</h2>
+          <div class="grid grid-3">
+            <article class="feature">
+              <h3>Portfolio at a glance</h3>
+              <p>
+                Balances, buying power, positions, profit and loss, exposure and a portfolio history
+                chart, across all your accounts.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Markets and research</h3>
+              <p>
+                Market hours, index tiles, the economic calendar, headlines, live quotes,
+                fundamentals, news, earnings-call transcripts and analyst ratings.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Options</h3>
+              <p>
+                Option chains with live quotes, your option positions, exercise instructions and
+                contracts that expire soon. Writing (selling to open) options is blocked.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Watchlists, screeners, alerts</h3>
+              <p>
+                Watchlists with live quotes, screeners over ClearStreet's data, and price and
+                profit-and-loss alerts with desktop notifications.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Charts</h3>
+              <p>
+                TradingView charts in their own window, for looking only. Order prices always come
+                from ClearStreet, never from the chart.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Practice money</h3>
+              <p>
+                A paper-trading account that lives on your computer and fills at real ClearStreet
+                prices, so you can learn without risking anything.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Trading rules that help</h3>
+              <p>
+                Position limits, a short cool-off before very large trades, and warnings for chasing
+                a spike, selling after a drop, wash sales and day trades.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>The coach <span class="optional">optional</span></h3>
+              <p>
+                Uses Claude with your own Anthropic key. It explains terms and companies, reviews
+                each trade's checks and writes a daily brief. It never places an order, and you set
+                a monthly spending cap.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>Learn</h3>
+              <p>
+                Eight short lessons with quizzes, linked from the words and checks you meet in the
+                app, and a checklist for moving to real money.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="safety" class="section">
+        <div class="wrap">
+          <h2>Built so mistakes are hard to make</h2>
+          <p class="lede">
+            Every order goes through the same checked path, written in Rust, with tests for each
+            rule.
+          </p>
+          <ol class="steps">
+            <li>
+              <h3>Live trading is off at every launch</h3>
+              <p>
+                Turning it on needs a confirm in a system dialog. It switches itself off when your
+                key changes or expires, you switch accounts, or the connection drops.
+              </p>
+            </li>
+            <li>
+              <h3>Preview, then confirm</h3>
+              <p>
+                You can only send what was previewed in the last 60 seconds, and only after a system
+                dialog lists exactly what will be sent.
+              </p>
+            </li>
+            <li>
+              <h3>Sent once, never retried</h3>
+              <p>
+                Orders are recorded before they leave and never sent twice. If the network drops,
+                the app finds out what happened instead of guessing.
+              </p>
+            </li>
+            <li>
+              <h3>Shorts are spotted</h3>
+              <p>
+                A sale bigger than what you own is split into its closing and opening parts, and the
+                opening part is checked before anything is sent.
+              </p>
+            </li>
+            <li>
+              <h3>Cancel always works</h3>
+              <p>
+                Cancel and the Cancel all button work even with live trading off, so the kill switch
+                is never locked out.
+              </p>
+            </li>
+          </ol>
+          <p class="fine">
+            The full rules and the tests behind them are in
+            <a href="https://github.com/Maetek-Technologies/investpro/blob/main/docs/SAFETY.md"
+              >SAFETY.md</a
+            >.
+          </p>
+        </div>
+      </section>
+
+      <section id="privacy" class="section section-alt">
+        <div class="wrap">
+          <h2>Your keys stay yours</h2>
+          <div class="grid grid-3">
+            <article class="feature">
+              <h3>Kept in your keychain</h3>
+              <p>
+                Your ClearStreet and Anthropic keys are stored in the macOS Keychain or Windows
+                Credential Manager. They are never written to files or logs.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>No middleman</h3>
+              <p>
+                The app talks directly to ClearStreet from your computer. There is no InvestPro
+                server and no account to create.
+              </p>
+            </article>
+            <article class="feature">
+              <h3>The coach asks first</h3>
+              <p>
+                Nothing goes to Anthropic until you accept a screen that lists exactly what is sent.
+                Account names and numbers are never sent.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="download" class="section">
+        <div class="wrap">
+          <h2>Get started</h2>
+          <div class="grid grid-2">
+            <article class="card">
+              <h3>You'll need</h3>
+              <ul class="list">
+                <li>A ClearStreet brokerage account and an API key from ClearStreet.</li>
+                <li>A Mac with Apple silicon, or a 64-bit Windows 10 or 11 PC.</li>
+                <li>
+                  Optional, for the coach: your own
+                  <a href="https://console.anthropic.com/">Anthropic API key</a>.
+                </li>
+              </ul>
+            </article>
+            <article class="card">
+              <h3>Installing</h3>
+              <p>
+                The app isn't signed by Apple or Microsoft yet, so your computer will warn you the
+                first time.
+              </p>
+              <ul class="list">
+                <li>
+                  <strong>macOS:</strong> open the <code>.dmg</code>, drag InvestPro to Applications
+                  and open it. If macOS stops it, go to System Settings → Privacy &amp; Security and
+                  click <em>Open Anyway</em>.
+                </li>
+                <li>
+                  <strong>Windows:</strong> run the <code>-setup.exe</code>. If SmartScreen appears,
+                  click <em>More info</em>, then <em>Run anyway</em>.
+                </li>
+              </ul>
+              <p class="fine">
+                After that, InvestPro checks for signed updates by itself and always asks before
+                installing one.
+              </p>
+            </article>
+          </div>
+          <div class="cta cta-center">
+            <a
+              class="btn btn-primary"
+              href="https://github.com/Maetek-Technologies/investpro/releases/latest"
+            >
+              Download the latest release
+            </a>
+            <a class="btn" href="https://github.com/Maetek-Technologies/investpro#getting-started">
+              Build from source
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>
+          © 2026 Maetek Technologies. InvestPro is licensed under the
+          <a href="https://github.com/Maetek-Technologies/investpro/blob/main/LICENSE"
+            >Apache License 2.0</a
+          >. It is provided as is, without warranties of any kind, and is not financial advice. You
+          are responsible for every order you place with it.
+        </p>
+        <p>
+          InvestPro is not affiliated with or endorsed by ClearStreet or Anthropic. TradingView is a
+          trademark of TradingView, Inc.
+        </p>
+        <p>
+          <a href="https://github.com/Maetek-Technologies/investpro">Source code</a> ·
+          <a href="https://github.com/Maetek-Technologies/investpro/blob/main/CHANGELOG.md"
+            >Changelog</a
+          >
+          ·
+          <a href="https://github.com/Maetek-Technologies/investpro/issues">Report a problem</a>
+        </p>
+      </div>
+    </footer>
+
+    <script>
+      // Point the download buttons straight at the latest release's installers. If the
+      // GitHub API can't be reached, the buttons keep linking to the release page.
+      (function () {
+        var api = "https://api.github.com/repos/Maetek-Technologies/investpro/releases/latest";
+        fetch(api, { headers: { Accept: "application/vnd.github+json" } })
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .then(function (rel) {
+            if (!rel || !rel.assets) return;
+            var find = function (re) {
+              var a = rel.assets.find(function (x) {
+                return re.test(x.name);
+              });
+              return a ? a.browser_download_url : null;
+            };
+            var mac = find(/_aarch64\.dmg$/);
+            var win = find(/_x64-setup\.exe$/);
+            if (mac) document.getElementById("dl-mac").href = mac;
+            if (win) document.getElementById("dl-win").href = win;
+            var v = (rel.tag_name || "").replace(/^v/, "");
+            if (v) {
+              var note = document.getElementById("dl-note");
+              note.insertBefore(document.createTextNode("Version " + v + " · "), note.firstChild);
+            }
+          })
+          .catch(function () {});
+      })();
+    </script>
+  </body>
+</html>

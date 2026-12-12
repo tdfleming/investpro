@@ -5,6 +5,9 @@ A cross-platform desktop trading client for the **ClearStreet Trading API**, bui
 order-entry terminal, and **Guided**, for newer investors, with a plan, practice money, an
 optional AI coach (Claude) and short lessons.
 
+**Website and downloads:** <https://maetek-technologies.github.io/investpro/> (source in
+[`site/`](site/), published by `.github/workflows/pages.yml`).
+
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024_edition-000000?logo=rust&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
